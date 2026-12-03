@@ -334,8 +334,9 @@
                 <span class="tag" style="color:#fde68a;">叠加: meeting-tech-design</span>
               </div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn" onclick="copyMinutesForEmail()">📋 一键复制纪要(邮件用)</button>
                 <button class="btn" onclick="alert('已调用当前配置的 ASR API 重新转写（原始音轨不变）')">↻ 重新转写</button>
-                <button class="btn" onclick="alert('已按 DSH 当前模型重新生成纪要与 Todo')">↻ 重新生成纪要</button>
+                <button class="btn" onclick="alert('已按当前设定的总结模型重新生成纪要与 Todo')">↻ 重新生成纪要</button>
                 <button class="btn btn-primary" onclick="openChatWithMention()">在 DSH 中继续处理 (@会议) →</button>
               </div>
             </div>
@@ -577,6 +578,31 @@ UAT => 用户验收测试, uat</textarea>
     function jumpMwTx() {
       switchMwTab("tx");
       document.getElementById("mw-tx-hl").style.background = "var(--accent-soft)";
+    }
+
+    function copyMinutesForEmail() {
+      const title = document.getElementById("mw-title").textContent;
+      const emailText = [
+        `【会议纪要】${title}`,
+        ``,
+        `一、核心摘要`,
+        `1. 二期保留现有指标口径，不改动历史数据计算逻辑（02:18-02:45）`,
+        `2. 新增华东、华南两个大区维度过滤（08:30）`,
+        `3. 首页接入 AI-Agent 入口为初步建议，暂未拍板（05:10）`,
+        ``,
+        `二、行动事项 (Todo)`,
+        `- [ ] 更新 BRD 新指标定义 | 负责人：待确认 | 截止：待确认`,
+        `- [ ] 确认 UAT 数据源可用性 | 负责人：待确认 | 截止：本周五`
+      ].join("\n");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(emailText).then(() => {
+          alert("已复制整洁的邮件格式纪要 & Todo 到剪贴板，可直接 Ctrl+V 粘贴发送！");
+        }).catch(() => {
+          prompt("请复制以下邮件格式纪要：", emailText);
+        });
+      } else {
+        prompt("请复制以下邮件格式纪要：", emailText);
+      }
     }
 
     function openImportModal() { document.getElementById("import-modal").style.display = "flex"; }
