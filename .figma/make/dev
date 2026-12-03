@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec pnpm dlx vite --config .figma/make/vite.config.mjs --port "$PORT" --host

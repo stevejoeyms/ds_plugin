@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Zero-dependency repository (Python stdlib scripts + standalone HTML prototypes in docs/).
+command -v python3 >/dev/null
+exit 0
