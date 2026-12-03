@@ -1,0 +1,32 @@
+schema: spec-driven
+
+context: |
+  Project: DSH Meeting Workspace (Personal Productivity & Agent Context)
+  Target Runtime: Windows online meetings (capture layer delegated to Windows-side plugins/recorders later).
+  Current Scope (Zero-Rework Mac Deliverables): DSH-native Meeting Skills (.dsh/skills/*), unified Meeting Artifact/Glossary contracts, progressive context loading rules, and deterministic validation + Golden sample test suite.
+  Language: Chinese (zh-CN) with mixed English business/technical terminology.
+
+rules:
+  proposal:
+    - 明确用户可观测结果、Out of Scope 与未决范围决策；局部微调 <= 15 行。
+    - 标准流编码前 SHALL 经独立审计左移审视需求边界、爆破半径与潜在盲区。
+  design:
+    - 明确模块边界、并发/锁与控制意图冲突裁决、写后故障恢复路径及共存版本/存量脏状态兼容边界。
+    - 列出不变量、所有消费点与唯一权威归属（SSOT），严禁同一规则多处漂移（状态机护栏禁止只藏 UI）。
+    - 增量解耦，严控 <= 150 行，禁止贴大段实现代码。
+  specs:
+    - 先读主规格基线再增量；每个 Requirement 含 SHALL/MUST，每个 Scenario 含 AC 编号、可观察接受结果与显式拒绝/零副作用断言。
+  tasks:
+    - 原子化拆解并显式绑定影响类别、场景 ID、测试层级（单测 / 契约校验 / Golden 回放）与证据路径。
+    - 真实 E2E 与跨仓契约（通用 P0 MVP 红线）：不得仅凭空负载 Mock 放行：(1) 穿通全链路的脱敏 Golden 回放 + 伪命中反例；(2) 共用边界夹具 + 可注入阈值；(3) 边界/脏输入/配置生效断言；高风险路径标 N/A 须附具体反例并经独立审查确认。
+    - 最终真实证据与固定 .gate/<runId>/report.json 摘要记入 verification.md。
+
+operations:
+  apply:
+    guidance:
+      - 测试先行、小步提交、边界 Fail-Closed（禁止静默吞错）。
+      - 同源二修熔断：同一不变量/失效机制复发或漏修时禁止继续打局部补丁，必须退回重审架构与权威归属。
+  archive:
+    guidance:
+      - 归档前门禁：全量 Gate + 真实 Golden 校验 + 1+1 独立只读盲审 + archive-check 全部通过。
+      - 归档后门禁：同步主规格并归档后、Git 提交前，必须复跑 openspec validate --all --strict 与主规格 ID 唯一性/悬空引用检查。

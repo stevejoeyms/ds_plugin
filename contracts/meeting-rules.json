@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0.0",
+  "progressive_char_threshold": 12000,
+  "chunk_size_chars": 4000,
+  "chunk_overlap_chars": 200,
+  "rules": {
+    "R-FACT-01": {
+      "title": "建议与讨论严禁升格为已确认决策",
+      "description": "仅当与会方明确达成一致或拍板确认时才可记入 decisions；试探性建议、单方提议或分歧讨论必须归入 open_questions 或背景说明。"
+    },
+    "R-FACT-02": {
+      "title": "未明确负责人与截止日期严禁编造",
+      "description": "行动项的 owner 与 due_date 若原文未明确指定，必须显式填写为 \"待确认\"，严禁根据说话人身份猜测或补全。"
+    },
+    "R-FACT-03": {
+      "title": "核心结论与行动项必须附带原文时间戳证据",
+      "description": "每条已确认决策（decisions）与行动项（action_items）必须附带可回溯的原文时间戳或区间（如 \"12:35\" 或 \"12:35-13:10\"），严禁无证据放行。"
+    },
+    "R-FACT-04": {
+      "title": "匿名说话人标签未核实前严禁猜名",
+      "description": "转写稿中的 \"Speaker A\"、\"Speaker B\"、\"未确认\" 等匿名标签，除非原文明确自我介绍或被点名确认，否则不得擅自替换为真实姓名。"
+    }
+  },
+  "error_codes": {
+    "ERR_EMPTY_TRANSCRIPT": "转写输入为空或仅包含空白字符",
+    "ERR_INVALID_TRANSCRIPT": "转写输入仅包含标点或缺少有效发言内容",
+    "ERR_INVALID_GLOSSARY": "术语表存在格式错误行（非空非注释行必须包含且仅包含一个 => 分隔符，且规范词与别名均非空）",
+    "ERR_NO_EXTRACTABLE_ITEMS": "会议原文无任何可提取的决策与行动项（仅允许显式声明时存在全空列表）",
+    "ERR_MISSING_EVIDENCE": "存在缺少有效时间戳证据的决策或行动项 (违反 R-FACT-03)",
+    "ERR_UNCONFIRMED_FABRICATION": "存在未显式标为待确认的空负责人/空日期或疑似编造字段 (违反 R-FACT-02)",
+    "ERR_SCHEMA_VIOLATION": "会议产物缺少必填字段或不符合契约类型",
+    "ERR_SSOT_DRIFT": "Skill 引用了未在 SSOT 注册的规则 ID 或缺失必要元数据"
+  },
+  "supported_scenes": [
+    "meeting-minutes",
+    "meeting-requirements-review",
+    "meeting-client-discovery",
+    "meeting-project-sync",
+    "meeting-tech-design"
+  ]
+}

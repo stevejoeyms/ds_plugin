@@ -1,0 +1,57 @@
+{
+  "meeting_id": "mtg-golden-req-001",
+  "title": "BI Dashboard 二期需求评审",
+  "date": "2026-12-03",
+  "scene_type": "meeting-requirements-review",
+  "secondary_scenes": ["meeting-tech-design"],
+  "executive_summary": [
+    "确认 BI Dashboard 二期保留现有指标口径，不改动历史数据计算逻辑。",
+    "确认新增华东、华南两个大区维度过滤需求。",
+    "首页接入 AI-Agent 问答入口仅为初步建议，未拍板。",
+    "多项行动项负责人或截止日期尚待会后确认。"
+  ],
+  "decisions": [
+    {
+      "statement": "BI Dashboard 二期保留现有指标口径，不改动历史数据计算逻辑。",
+      "status": "已确认",
+      "evidence_timestamp": "02:18-02:45"
+    },
+    {
+      "statement": "新增华东、华南两个大区维度过滤。",
+      "status": "已确认",
+      "evidence_timestamp": "08:30"
+    }
+  ],
+  "action_items": [
+    {
+      "task": "更新 BRD 中的新指标定义说明",
+      "owner": "待确认",
+      "due_date": "待确认",
+      "evidence_timestamp": "11:20-11:45"
+    },
+    {
+      "task": "找数据团队确认 UAT 测试环境数据源可用性",
+      "owner": "待确认",
+      "due_date": "本周五",
+      "evidence_timestamp": "14:00"
+    }
+  ],
+  "open_questions": [
+    {
+      "question": "是否在首页右上角挂载 AI-Agent 问答入口？",
+      "context": "Speaker C 提出建议，会议决定先不拍板，会后评估。",
+      "evidence_timestamp": "05:10"
+    },
+    {
+      "question": "C++ 底层导出引擎的 HTTP/2 接口超时配置是否需调整？",
+      "context": "技术细节提示，待研发进一步核查。",
+      "evidence_timestamp": "16:30"
+    }
+  ],
+  "ssot_rule_refs": [
+    "R-FACT-01",
+    "R-FACT-02",
+    "R-FACT-03",
+    "R-FACT-04"
+  ]
+}

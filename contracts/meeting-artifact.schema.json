@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DSH Meeting Artifact Contract",
+  "type": "object",
+  "required": [
+    "meeting_id",
+    "title",
+    "date",
+    "scene_type",
+    "executive_summary",
+    "decisions",
+    "action_items",
+    "open_questions",
+    "ssot_rule_refs"
+  ],
+  "properties": {
+    "meeting_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "date": { "type": "string", "minLength": 1 },
+    "scene_type": {
+      "type": "string",
+      "enum": [
+        "meeting-minutes",
+        "meeting-requirements-review",
+        "meeting-client-discovery",
+        "meeting-project-sync",
+        "meeting-tech-design"
+      ]
+    },
+    "secondary_scenes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "meeting-minutes",
+          "meeting-requirements-review",
+          "meeting-client-discovery",
+          "meeting-project-sync",
+          "meeting-tech-design"
+        ]
+      }
+    },
+    "executive_summary": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["statement", "status", "evidence_timestamp"],
+        "properties": {
+          "statement": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["已确认"] },
+          "evidence_timestamp": { "type": "string", "pattern": "\\d{1,2}:\\d{2}" }
+        }
+      }
+    },
+    "action_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["task", "owner", "due_date", "evidence_timestamp"],
+        "properties": {
+          "task": { "type": "string", "minLength": 1 },
+          "owner": { "type": "string", "minLength": 1 },
+          "due_date": { "type": "string", "minLength": 1 },
+          "evidence_timestamp": { "type": "string", "pattern": "\\d{1,2}:\\d{2}" }
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["question", "context"],
+        "properties": {
+          "question": { "type": "string", "minLength": 1 },
+          "context": { "type": "string" },
+          "evidence_timestamp": { "type": "string" }
+        }
+      }
+    },
+    "explicit_empty_reason": { "type": "string" },
+    "ssot_rule_refs": {
+      "type": "array",
+      "minItems": 4,
+      "items": { "type": "string" }
+    }
+  }
+}

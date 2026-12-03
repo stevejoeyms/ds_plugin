@@ -1,0 +1,41 @@
+{
+  "schema": "openspec-gate-report-v1",
+  "runId": "gate-v1-final",
+  "head": "UNCOMMITTED",
+  "treeDigest": "fe1b89055fbeb70c9a4e253e619cfe132224a572ee4218a937df0a04a356a873",
+  "complete": true,
+  "steps": [
+    {
+      "name": "validate-skills",
+      "status": "PASS",
+      "detail": {
+        "status": "PASS",
+        "validated_skills": [
+          "meeting-client-discovery",
+          "meeting-minutes",
+          "meeting-project-sync",
+          "meeting-requirements-review",
+          "meeting-tech-design",
+          "meeting-workspace"
+        ]
+      }
+    },
+    {
+      "name": "validate-glossary",
+      "status": "PASS",
+      "entries": 9
+    },
+    {
+      "name": "unittest-golden-and-adversarial",
+      "status": "PASS",
+      "tests_run": 8,
+      "failures": 0,
+      "errors": 0
+    }
+  ],
+  "scenarios": {
+    "SC-MS-01": "PASS",
+    "SC-MS-02": "PASS",
+    "SC-MS-03": "PASS"
+  }
+}
