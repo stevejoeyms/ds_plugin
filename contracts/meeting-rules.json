@@ -18,7 +18,7 @@
     },
     "R-FACT-04": {
       "title": "匿名说话人标签未核实前严禁猜名",
-      "description": "转写稿中的 \"Speaker A\"、\"Speaker B\"、\"未确认\" 等匿名标签，除非原文明确自我介绍或被点名确认，否则不得擅自替换为真实姓名。"
+      "description": "转写稿中的 \"Speaker A\"、\"Speaker B\"、\"未确认\" 等匿名标签，除非原文明确自我介绍或被点名确认，或由用户在界面显式核实标注（user_speaker_map），否则不得擅自替换为真实姓名；设置页 key_contacts 仅作候选提示，严禁模型擅自写入 user_speaker_map。"
     }
   },
   "error_codes": {
@@ -36,6 +36,7 @@
     "meeting-requirements-review",
     "meeting-client-discovery",
     "meeting-project-sync",
-    "meeting-tech-design"
+    "meeting-tech-design",
+    "custom"
   ]
 }

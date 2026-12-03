@@ -39,9 +39,10 @@
 | `contracts/meeting-rules.json` | 唯一权威（SSOT）防幻觉规则集、阈值默认值与错误码字典 |
 | `contracts/meeting-artifact.schema.json` | 结构化会议产物 JSON Schema 契约 |
 | `contracts/glossary.txt` | 术语规范化映射表（`规范词 => 别名1, 别名2` 语法） |
-| `scripts/meeting_guard.py` | 0 依赖 Python 3 校验与切片引擎（Skill 校验、防空载、Fail-Closed 脏输入拦截） |
-| `scripts/run_gate.py` | OpenSpec 双门禁执行器与 `archive-check` 防漂移核验 |
-| `tests/golden/` & `tests/test_meeting_guard.py` | 脱敏中英混杂需求评审 Golden 样本与对抗负例单元测试（8/8 通过） |
+| `scripts/meeting_guard.py` | 0 依赖 Python 3 校验与切片引擎（Skill 校验、v1.1 嵌套/阈值/映射白名单防绕过、Fail-Closed 脏输入拦截、Figma 原型校验） |
+| `scripts/run_gate.py` | OpenSpec 双门禁执行器与 `archive-check` 防漂移核验（覆盖 `SC-MS-01~04`） |
+| `docs/dsh-windows-flow.html` | Figma Make 对齐后的极简浅色 UI/UX 权威原型（会议助手内嵌设置、模板管理、无时间戳复制、统一悬浮微球） |
+| `tests/golden/` & `tests/test_meeting_guard.py` | 脱敏中英混杂需求评审 Golden 样本与对抗负例单元测试 |
 | `openspec/` | OpenSpec 配置、主规格基线 (`openspec/specs/meeting-skills/spec.md`) 与已归档变更 |
 
 ---
@@ -70,7 +71,7 @@
   - 一键复制纪要输出**不含时间戳的富文本**（适配邮件/文档/IM 直接粘贴）；
   - 浮窗采用可收纳拖拽的**极简微球形态**（展开仅开录/暂停/结束，Teams 开会提醒统一整合到微球气泡，暂不做重点标记/草记）；
   - **工程校验与 UI 解耦**：`scripts/meeting_guard.py` / `run_gate.py` 门禁（Gate 校验）仅作为底层工程质量与防幻觉校验机制在后台/CI 运行，**不在面向用户的纪要界面中展示「Gate 已校验」等工程状态标签**。
-- [ ] **校验器 v1.1 增强**（非阻断优化项）：在 `scripts/meeting_guard.py` 中补齐嵌套字段 `minLength` 深度校验、`explicit_empty_reason` 错误码字面量检查及非正环境变量阈值报错。
+- [ ] **UI/UX 与 Windows 宿主组件对接（遵循 Figma 极简规范）**：Windows 端 DSH 宿主视图与交互样式以 `docs/dsh-windows-flow.html` 为视觉与交互基准，如遇与 `openspec/specs/meeting-skills/spec.md` 功能契约冲突，以功能契约为准。
 
 ### 阶段 2：两周真实工作流度量
 - [ ] 记录连续两周真实会议数据：每周节省的会后整理时间、人工修正耗时、通过 `@会议` 在 DSH 中继续处理业务（更新 BRD/提取 UAT 等）的复用次数，验证 ROI。

@@ -45,5 +45,10 @@ metadata:
 2. 将次要意图列为 `secondary_scenes`，在主框架末尾**叠加副场景专属区块**，严禁丢弃非主场景的关键信息；
 3. 若置信度不足，显式降级为 `meeting-minutes` 并提示用户确认会议类型。
 
+**自定义模板、关键人与输出形态边界**：
+1. 当用户选择自定义纪要模板或通过「重新生成 ▾」切换模板纠偏时，可输出 `scene_type: "custom"`（或对应内置场景 ID）并附带 `template_id`、`template_name`、`template_source`（`"auto"` | `"manual"`），仍必须严格遵守 `R-FACT-01`~`R-FACT-04`。
+2. 设置页维护的 `key_contacts`（常用关键人名单）仅作候选上下文提示，**严禁模型擅自将 `key_contacts` 写入 `user_speaker_map`**；仅当用户显式核实标注后才可引用。
+3. 面向邮件/IM 的“复制纪要”可剥离时间戳以保持排版干净，但结构化产物 JSON 仍必须保留 `evidence_timestamp` 以满足 `R-FACT-03` 与原声定位回听。
+
 ## 5. 产物校验（Gate）
 若输出为结构化 JSON 产物，建议通过 `python3 scripts/meeting_guard.py validate-artifact --artifact <out.json>` 自检，确保无空负载放行、无缺失时间戳或违反 `R-FACT-01`~`R-FACT-04` 的情况。

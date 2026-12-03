@@ -24,6 +24,7 @@ from meeting_guard import (  # noqa: E402
     normalize_with_glossary,
     parse_glossary,
     validate_artifact,
+    validate_prototype_html,
     validate_skills,
     validate_transcript,
 )
@@ -186,7 +187,7 @@ class TestMeetingGuard(unittest.TestCase):
                         "runId": "test-run",
                         "treeDigest": "deadbeef",
                         "complete": True,
-                        "scenarios": {"SC-MS-01": "PASS", "SC-MS-02": "PASS", "SC-MS-03": "PASS"},
+                        "scenarios": {"SC-MS-01": "PASS", "SC-MS-02": "PASS", "SC-MS-03": "PASS", "SC-MS-04": "PASS"},
                     }
                 ),
                 encoding="utf-8",
@@ -203,7 +204,7 @@ class TestMeetingGuard(unittest.TestCase):
                         "runId": "test-run",
                         "treeDigest": compute_tree_digest(),
                         "complete": False,
-                        "scenarios": {"SC-MS-01": "PASS", "SC-MS-02": "FAIL", "SC-MS-03": "PASS"},
+                        "scenarios": {"SC-MS-01": "PASS", "SC-MS-02": "FAIL", "SC-MS-03": "PASS", "SC-MS-04": "PASS"},
                     }
                 ),
                 encoding="utf-8",
@@ -211,6 +212,99 @@ class TestMeetingGuard(unittest.TestCase):
             with self.assertRaises(GuardError) as ctx_inc:
                 archive_check(rep_path)
             self.assertEqual(ctx_inc.exception.code, "ERR_SCHEMA_VIOLATION")
+
+    # --- v1.1 增强与 SC-MS-04 原型校验测试 ---
+    def test_sc_ms_02_custom_template_and_user_speaker_map(self) -> None:
+        tx = GOLDEN_TX.read_text(encoding="utf-8")
+        base = json.loads(GOLDEN_ART.read_text(encoding="utf-8"))
+
+        # 正例: custom 模板 + manual 纠偏 + 真实出现在原文中的 Speaker A 映射
+        custom_art = copy.deepcopy(base)
+        custom_art["scene_type"] = "custom"
+        custom_art["template_id"] = "tpl-weekly-exec"
+        custom_art["template_name"] = "高管周报精简模板"
+        custom_art["template_source"] = "manual"
+        custom_art["user_speaker_map"] = {"Speaker A": "张伟"}
+        custom_art["action_items"][0]["owner"] = "张伟"
+        res = validate_artifact(custom_art, transcript_text=tx)
+        self.assertEqual(res["status"], "PASS")
+
+        # 反例: 伪造原文不存在的 Speaker X 试图洗白负责人
+        forged = copy.deepcopy(custom_art)
+        forged["user_speaker_map"] = {"Speaker X": "张伟"}
+        with self.assertRaises(GuardError) as ctx_forged:
+            validate_artifact(forged, transcript_text=tx)
+        self.assertEqual(ctx_forged.exception.code, "ERR_UNCONFIRMED_FABRICATION")
+
+    def test_sc_ms_02_v1_1_nested_minlength_and_explicit_empty_reason(self) -> None:
+        tx = GOLDEN_TX.read_text(encoding="utf-8")
+        base = json.loads(GOLDEN_ART.read_text(encoding="utf-8"))
+
+        # 1) 空白 title / 非字符串 summary
+        bad_title = copy.deepcopy(base)
+        bad_title["title"] = "   "
+        with self.assertRaises(GuardError) as ctx1:
+            validate_artifact(bad_title, transcript_text=tx)
+        self.assertEqual(ctx1.exception.code, "ERR_SCHEMA_VIOLATION")
+
+        bad_sum = copy.deepcopy(base)
+        bad_sum["executive_summary"] = [123]
+        with self.assertRaises(GuardError) as ctx2:
+            validate_artifact(bad_sum, transcript_text=tx)
+        self.assertEqual(ctx2.exception.code, "ERR_SCHEMA_VIOLATION")
+
+        # 2) 空负载写随意思路但未包含 ERR_NO_EXTRACTABLE_ITEMS 字面量
+        bad_empty = copy.deepcopy(base)
+        bad_empty["decisions"] = []
+        bad_empty["action_items"] = []
+        bad_empty["explicit_empty_reason"] = "这场会只是闲聊"
+        with self.assertRaises(GuardError) as ctx3:
+            validate_artifact(bad_empty, transcript_text=tx)
+        self.assertEqual(ctx3.exception.code, "ERR_NO_EXTRACTABLE_ITEMS")
+
+        # 合法显式空声明应放行
+        ok_empty = copy.deepcopy(bad_empty)
+        ok_empty["explicit_empty_reason"] = "ERR_NO_EXTRACTABLE_ITEMS: 日常寒暄无结论"
+        self.assertEqual(validate_artifact(ok_empty, transcript_text=tx)["status"], "PASS")
+
+    def test_sc_ms_03_reject_non_positive_env_threshold(self) -> None:
+        tx = GOLDEN_TX.read_text(encoding="utf-8")
+        old_env = os.environ.get("DSH_MEETING_CHUNK_THRESHOLD")
+        try:
+            for bad_val in ("0", "-5", "abc"):
+                os.environ["DSH_MEETING_CHUNK_THRESHOLD"] = bad_val
+                with self.assertRaises(GuardError) as ctx:
+                    chunk_transcript(tx)
+                self.assertEqual(ctx.exception.code, "ERR_SCHEMA_VIOLATION")
+        finally:
+            if old_env is None:
+                os.environ.pop("DSH_MEETING_CHUNK_THRESHOLD", None)
+            else:
+                os.environ["DSH_MEETING_CHUNK_THRESHOLD"] = old_env
+
+    def test_sc_ms_04_prototype_valid_and_rejects_gate_badge_or_bad_js(self) -> None:
+        res = validate_prototype_html()
+        self.assertEqual(res["status"], "PASS")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_html = Path(tmp) / "bad.html"
+            # 1) 违规暴露 Gate 徽章
+            bad_html.write_text(
+                "<html><body><span>Gate 已校验</span></body><script>function openMeetingSettings(){} function openTemplateModal(){} function buildCleanOutputs(){} function toggleRecording(){} function triggerOrbTeamsAlert(){} const x='snav-templates';</script></html>",
+                encoding="utf-8",
+            )
+            with self.assertRaises(GuardError) as ctx_badge:
+                validate_prototype_html(bad_html)
+            self.assertEqual(ctx_badge.exception.code, "ERR_SCHEMA_VIOLATION")
+
+            # 2) JS 语法错误
+            bad_html.write_text(
+                "<html><body></body><script>function openMeetingSettings(){ openTemplateModal(); buildCleanOutputs(); toggleRecording(); triggerOrbTeamsAlert(); const x='snav-templates'; const broken = (;</script></html>",
+                encoding="utf-8",
+            )
+            with self.assertRaises(GuardError) as ctx_js:
+                validate_prototype_html(bad_html)
+            self.assertEqual(ctx_js.exception.code, "ERR_SCHEMA_VIOLATION")
 
 
 if __name__ == "__main__":

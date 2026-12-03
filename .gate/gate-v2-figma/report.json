@@ -1,0 +1,51 @@
+{
+  "schema": "openspec-gate-report-v1",
+  "runId": "gate-v2-figma",
+  "head": "e649e2d3cf25a1e125980c08e49e09f872096fbb",
+  "treeDigest": "5d514602afe10179ded1a1251b7934ca0f77d32f806c929770179c2b50e1e2b9",
+  "complete": true,
+  "steps": [
+    {
+      "name": "validate-skills",
+      "status": "PASS",
+      "detail": {
+        "status": "PASS",
+        "validated_skills": [
+          "meeting-client-discovery",
+          "meeting-minutes",
+          "meeting-project-sync",
+          "meeting-requirements-review",
+          "meeting-tech-design",
+          "meeting-workspace"
+        ]
+      }
+    },
+    {
+      "name": "validate-glossary",
+      "status": "PASS",
+      "entries": 9
+    },
+    {
+      "name": "validate-prototype-html",
+      "status": "PASS",
+      "detail": {
+        "status": "PASS",
+        "prototype": "dsh-windows-flow.html",
+        "js_bytes": 63036
+      }
+    },
+    {
+      "name": "unittest-golden-and-adversarial",
+      "status": "PASS",
+      "tests_run": 12,
+      "failures": 0,
+      "errors": 0
+    }
+  ],
+  "scenarios": {
+    "SC-MS-01": "PASS",
+    "SC-MS-02": "PASS",
+    "SC-MS-03": "PASS",
+    "SC-MS-04": "PASS"
+  }
+}

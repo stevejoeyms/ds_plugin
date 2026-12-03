@@ -10,9 +10,10 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -20,6 +21,7 @@ DEFAULT_RULES_PATH = ROOT_DIR / "contracts" / "meeting-rules.json"
 DEFAULT_SCHEMA_PATH = ROOT_DIR / "contracts" / "meeting-artifact.schema.json"
 DEFAULT_GLOSSARY_PATH = ROOT_DIR / "contracts" / "glossary.txt"
 DEFAULT_SKILLS_DIR = ROOT_DIR / ".dsh" / "skills"
+DEFAULT_PROTOTYPE_PATH = ROOT_DIR / "docs" / "dsh-windows-flow.html"
 
 REQUIRED_MEETING_SKILLS = {
     "meeting-workspace",
@@ -188,10 +190,11 @@ def resolve_chunk_threshold(
     if env_val is not None:
         try:
             parsed = int(env_val)
-            if parsed > 0:
-                return parsed
         except ValueError as exc:
             raise GuardError("ERR_SCHEMA_VIOLATION", f"无效的环境变量阈值: {env_val}") from exc
+        if parsed <= 0:
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"环境变量阈值必须为正整数: {env_val}")
+        return parsed
     rules = load_rules(rules_path)
     return int(rules.get("progressive_char_threshold", 12000))
 
@@ -261,6 +264,12 @@ def chunk_transcript(
     }
 
 
+def _require_non_empty_str(val: Any, field_name: str, code: str = "ERR_SCHEMA_VIOLATION") -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise GuardError(code, f"字段 {field_name} 必须为非空字符串")
+    return val.strip()
+
+
 def validate_artifact(
     artifact: Dict[str, Any],
     transcript_text: Optional[str] = None,
@@ -271,62 +280,163 @@ def validate_artifact(
     schema = load_schema(schema_path)
     required_fields = schema.get("required", [])
     supported_scenes = set(rules.get("supported_scenes", []))
+    builtin_scenes = supported_scenes - {"custom"}
     registered_rule_ids = set(rules.get("rules", {}).keys())
 
     for field in required_fields:
         if field not in artifact:
             raise GuardError("ERR_SCHEMA_VIOLATION", f"产物缺少必填字段: {field}")
 
+    _require_non_empty_str(artifact["meeting_id"], "meeting_id")
+    _require_non_empty_str(artifact["title"], "title")
+    _require_non_empty_str(artifact["date"], "date")
+
     if artifact["scene_type"] not in supported_scenes:
         raise GuardError("ERR_SCHEMA_VIOLATION", f"不支持的 scene_type: {artifact['scene_type']}")
+
+    if "secondary_scenes" in artifact:
+        sec_scenes = artifact["secondary_scenes"]
+        if not isinstance(sec_scenes, list):
+            raise GuardError("ERR_SCHEMA_VIOLATION", "secondary_scenes 必须为列表")
+        for idx, sc in enumerate(sec_scenes):
+            if not isinstance(sc, str) or sc not in builtin_scenes:
+                raise GuardError("ERR_SCHEMA_VIOLATION", f"secondary_scenes[{idx}] 非法或不允许 custom: {sc}")
+
+    for opt_str in ("template_id", "template_name"):
+        if opt_str in artifact:
+            _require_non_empty_str(artifact[opt_str], opt_str)
+
+    if "template_source" in artifact:
+        if artifact["template_source"] not in {"auto", "manual"}:
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"template_source 必须为 'auto' 或 'manual': {artifact['template_source']}")
+
+    allowed_mapped_owners: Set[str] = set()
+    if "user_speaker_map" in artifact:
+        speaker_map = artifact["user_speaker_map"]
+        if not isinstance(speaker_map, dict):
+            raise GuardError("ERR_SCHEMA_VIOLATION", "user_speaker_map 必须为对象映射")
+        for raw_k, raw_v in speaker_map.items():
+            k = _require_non_empty_str(raw_k, "user_speaker_map.<key>")
+            v = _require_non_empty_str(raw_v, f"user_speaker_map[{k}]")
+            if transcript_text and k not in transcript_text:
+                raise GuardError(
+                    "ERR_UNCONFIRMED_FABRICATION",
+                    f"user_speaker_map 键 '{k}' 未在转写原文中出现，禁止绕过 R-FACT-04",
+                )
+            allowed_mapped_owners.add(v)
 
     exec_summary = artifact.get("executive_summary", [])
     if not isinstance(exec_summary, list) or not (1 <= len(exec_summary) <= 5):
         raise GuardError("ERR_SCHEMA_VIOLATION", "executive_summary 必须为 1~5 条非空列表")
+    for idx, line in enumerate(exec_summary):
+        _require_non_empty_str(line, f"executive_summary[{idx}]")
 
-    refs = set(artifact.get("ssot_rule_refs", []))
-    if not registered_rule_ids.issubset(refs):
-        missing_refs = registered_rule_ids - refs
+    refs = artifact.get("ssot_rule_refs", [])
+    if not isinstance(refs, list):
+        raise GuardError("ERR_SCHEMA_VIOLATION", "ssot_rule_refs 必须为列表")
+    ref_set = set(refs)
+    if not registered_rule_ids.issubset(ref_set):
+        missing_refs = registered_rule_ids - ref_set
         raise GuardError("ERR_SSOT_DRIFT", f"产物缺失 SSOT 规则声明: {sorted(missing_refs)}")
 
     decisions = artifact.get("decisions", [])
     action_items = artifact.get("action_items", [])
-    explicit_empty_reason = str(artifact.get("explicit_empty_reason", "")).strip()
+    open_questions = artifact.get("open_questions", [])
+    if not isinstance(decisions, list) or not isinstance(action_items, list) or not isinstance(open_questions, list):
+        raise GuardError("ERR_SCHEMA_VIOLATION", "decisions/action_items/open_questions 必须为列表")
 
-    # 防空负载 (Vacuous Pass) 拦截
-    if len(decisions) == 0 and len(action_items) == 0 and not explicit_empty_reason:
-        raise GuardError(
-            "ERR_NO_EXTRACTABLE_ITEMS",
-            "decisions 与 action_items 同时为空且未声明 explicit_empty_reason，禁止空负载放行",
-        )
+    raw_empty_reason = artifact.get("explicit_empty_reason")
+    explicit_empty_reason = raw_empty_reason.strip() if isinstance(raw_empty_reason, str) else ""
+
+    # 防空负载 (Vacuous Pass) 拦截：必须显式包含错误码字面量
+    if len(decisions) == 0 and len(action_items) == 0:
+        if not explicit_empty_reason or "ERR_NO_EXTRACTABLE_ITEMS" not in explicit_empty_reason:
+            raise GuardError(
+                "ERR_NO_EXTRACTABLE_ITEMS",
+                "decisions 与 action_items 同时为空且未在 explicit_empty_reason 中显式声明 ERR_NO_EXTRACTABLE_ITEMS",
+            )
 
     for idx, dec in enumerate(decisions):
+        if not isinstance(dec, dict):
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"decisions[{idx}] 必须为对象")
+        _require_non_empty_str(dec.get("statement"), f"decisions[{idx}].statement")
         if dec.get("status") != "已确认":
             raise GuardError("ERR_SCHEMA_VIOLATION", f"decisions[{idx}].status 必须为 '已确认' (R-FACT-01)")
-        ts = str(dec.get("evidence_timestamp", "")).strip()
+        ts = _require_non_empty_str(dec.get("evidence_timestamp"), f"decisions[{idx}].evidence_timestamp", "ERR_MISSING_EVIDENCE")
         if not TIMESTAMP_RE.search(ts):
             raise GuardError("ERR_MISSING_EVIDENCE", f"decisions[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
 
     for idx, item in enumerate(action_items):
-        owner = str(item.get("owner", "")).strip()
-        due_date = str(item.get("due_date", "")).strip()
-        ts = str(item.get("evidence_timestamp", "")).strip()
-        if not owner or not due_date:
+        if not isinstance(item, dict):
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"action_items[{idx}] 必须为对象")
+        _require_non_empty_str(item.get("task"), f"action_items[{idx}].task")
+        raw_owner = item.get("owner")
+        raw_due = item.get("due_date")
+        if not isinstance(raw_owner, str) or not raw_owner.strip() or not isinstance(raw_due, str) or not raw_due.strip():
             raise GuardError(
                 "ERR_UNCONFIRMED_FABRICATION",
                 f"action_items[{idx}] 的 owner/due_date 不能为空，未明确必须标为 '待确认' (R-FACT-02)",
             )
+        owner = raw_owner.strip()
+        ts = _require_non_empty_str(item.get("evidence_timestamp"), f"action_items[{idx}].evidence_timestamp", "ERR_MISSING_EVIDENCE")
         if not TIMESTAMP_RE.search(ts):
             raise GuardError("ERR_MISSING_EVIDENCE", f"action_items[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
         if transcript_text and owner != "待确认":
-            # 若原文完全未出现该负责人标识，拦截疑似编造的负责人
-            if owner not in transcript_text:
+            if owner not in transcript_text and owner not in allowed_mapped_owners:
                 raise GuardError(
                     "ERR_UNCONFIRMED_FABRICATION",
-                    f"action_items[{idx}].owner='{owner}' 未在转写原文中出现，疑似编造 (R-FACT-02/04)",
+                    f"action_items[{idx}].owner='{owner}' 未在转写原文中出现且未在 user_speaker_map 显式核实，疑似编造 (R-FACT-02/04)",
                 )
 
+    for idx, q in enumerate(open_questions):
+        if not isinstance(q, dict):
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"open_questions[{idx}] 必须为对象")
+        _require_non_empty_str(q.get("question"), f"open_questions[{idx}].question")
+        if not isinstance(q.get("context"), str):
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"open_questions[{idx}].context 必须为字符串")
+
     return {"status": "PASS", "meeting_id": artifact["meeting_id"], "scene_type": artifact["scene_type"]}
+
+
+def validate_prototype_html(html_path: Path = DEFAULT_PROTOTYPE_PATH) -> Dict[str, Any]:
+    """SC-MS-04: 校验 Figma 极简原型 JS 语法、核心交互与端侧无 Gate 标签解耦。"""
+    if not html_path.exists():
+        raise GuardError("ERR_SCHEMA_VIOLATION", f"原型文件不存在: {html_path}")
+    html_text = html_path.read_text(encoding="utf-8")
+
+    forbidden_ui_markers = ["Gate 已校验", "Gate已校验"]
+    for marker in forbidden_ui_markers:
+        if marker in html_text:
+            raise GuardError("ERR_SCHEMA_VIOLATION", f"端侧原型违规暴露工程状态标签: {marker}")
+
+    required_markers = [
+        "openMeetingSettings",
+        "openTemplateModal",
+        "buildCleanOutputs",
+        "toggleRecording",
+        "triggerOrbTeamsAlert",
+        "snav-templates",
+    ]
+    missing = [m for m in required_markers if m not in html_text]
+    if missing:
+        raise GuardError("ERR_SCHEMA_VIOLATION", f"原型缺失核心交互元素或函数: {missing}")
+
+    script_match = re.search(r"<script>([\s\S]*?)</script>", html_text)
+    if not script_match:
+        raise GuardError("ERR_SCHEMA_VIOLATION", "原型缺少内联 <script> 代码块")
+
+    js_code = script_match.group(1)
+    proc = subprocess.run(
+        ["node", "-e", "const fs=require('fs'); new Function(fs.readFileSync(0,'utf8'));"],
+        input=js_code,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise GuardError("ERR_SCHEMA_VIOLATION", f"原型内联 JS 语法校验失败: {proc.stderr.strip()}")
+
+    return {"status": "PASS", "prototype": html_path.name, "js_bytes": len(js_code)}
 
 
 def main() -> int:

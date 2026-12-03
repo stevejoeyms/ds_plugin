@@ -14,15 +14,16 @@ import sys
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "scripts"))
 
-from meeting_guard import GuardError, parse_glossary, validate_skills  # noqa: E402
+from meeting_guard import GuardError, parse_glossary, validate_prototype_html, validate_skills  # noqa: E402
 
 
 TRACKED_DIRS = ["contracts", ".dsh/skills", "scripts", "tests"]
+TRACKED_FILES = ["docs/dsh-windows-flow.html"]
 
 
 def compute_tree_digest(root: Path = ROOT_DIR) -> str:
@@ -36,6 +37,11 @@ def compute_tree_digest(root: Path = ROOT_DIR) -> str:
                 rel = p.relative_to(root).as_posix()
                 h.update(rel.encode("utf-8"))
                 h.update(p.read_bytes())
+    for rel_file in TRACKED_FILES:
+        fp = root / rel_file
+        if fp.is_file():
+            h.update(rel_file.encode("utf-8"))
+            h.update(fp.read_bytes())
     return h.hexdigest()
 
 
@@ -53,7 +59,7 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
     gate_dir.mkdir(parents=True, exist_ok=True)
 
     steps: List[Dict[str, Any]] = []
-    scenarios: Dict[str, str] = {"SC-MS-01": "FAIL", "SC-MS-02": "FAIL", "SC-MS-03": "FAIL"}
+    scenarios: Dict[str, str] = {"SC-MS-01": "FAIL", "SC-MS-02": "FAIL", "SC-MS-03": "FAIL", "SC-MS-04": "FAIL"}
 
     # Step 1: Validate Skills
     try:
@@ -72,6 +78,15 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
     except GuardError as err:
         steps.append({"name": "validate-glossary", "status": "FAIL", "error": err.code, "message": err.message})
         gl_ok = False
+
+    # Step 2.5: Validate Prototype HTML (SC-MS-04)
+    try:
+        proto_res = validate_prototype_html()
+        steps.append({"name": "validate-prototype-html", "status": "PASS", "detail": proto_res})
+        proto_ok = True
+    except GuardError as err:
+        steps.append({"name": "validate-prototype-html", "status": "FAIL", "error": err.code, "message": err.message})
+        proto_ok = False
 
     # Step 3: Run unittest suite
     loader = unittest.TestLoader()
@@ -95,6 +110,8 @@ def run_gate(run_id: Optional[str] = None) -> Dict[str, Any]:
         scenarios["SC-MS-02"] = "PASS"
     if gl_ok and tests_ok:
         scenarios["SC-MS-03"] = "PASS"
+    if proto_ok and tests_ok:
+        scenarios["SC-MS-04"] = "PASS"
 
     complete = all(v == "PASS" for v in scenarios.values()) and all(s["status"] == "PASS" for s in steps)
     report = {
@@ -127,7 +144,7 @@ def archive_check(report_path: Path, required_scenarios: Optional[List[str]] = N
             f"工作区指纹漂移: 报告={data.get('treeDigest')} 当前={current_digest}",
         )
 
-    reqs = required_scenarios or ["SC-MS-01", "SC-MS-02", "SC-MS-03"]
+    reqs = required_scenarios or ["SC-MS-01", "SC-MS-02", "SC-MS-03", "SC-MS-04"]
     scenarios = data.get("scenarios", {})
     for sc in reqs:
         if scenarios.get(sc) != "PASS":

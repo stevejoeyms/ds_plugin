@@ -24,8 +24,16 @@
         "meeting-requirements-review",
         "meeting-client-discovery",
         "meeting-project-sync",
-        "meeting-tech-design"
+        "meeting-tech-design",
+        "custom"
       ]
+    },
+    "template_id": { "type": "string", "minLength": 1 },
+    "template_name": { "type": "string", "minLength": 1 },
+    "template_source": { "type": "string", "enum": ["auto", "manual"] },
+    "user_speaker_map": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
     },
     "secondary_scenes": {
       "type": "array",
