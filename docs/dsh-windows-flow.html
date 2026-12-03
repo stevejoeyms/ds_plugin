@@ -222,6 +222,7 @@
     <div><strong>DSH 会议助手交互原型</strong></div>
     <div class="guide-steps">
       <button class="step-pill" onclick="toggleMinimizeDsh()">最小化/还原 DSH</button>
+      <button class="step-pill" onclick="showTeamsPrompt()">🔔 模拟 Teams 开会提醒</button>
       <button class="step-pill" onclick="triggerRec()">① 悬浮窗开录 / 暂停 / 结束</button>
       <button class="step-pill" onclick="openMeetingsTab()">② 会议工作台（纪要 + 原文 + 导入）</button>
       <button class="step-pill" onclick="switchRail('settings')">③ 设置（ASR API / DSH 模型）</button>
@@ -488,6 +489,20 @@ UAT => 用户验收测试, uat</textarea>
     </div>
 
     <!-- Windows Taskbar -->
+    <div id="teams-toast" class="floating-recorder hidden" style="top:auto; bottom:54px; right:20px; width:330px; border-color:rgba(34,197,94,0.5);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <strong>🔔 检测到 Microsoft Teams 正在开会</strong>
+        <button class="btn" style="padding:1px 6px;" onclick="hideTeamsPrompt()">✕</button>
+      </div>
+      <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">
+        需确认后才会开始双轨录音（不自动偷录）。
+      </div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn btn-primary" style="flex:1;" onclick="acceptTeamsRec()">▶ 立即开始录音</button>
+        <button class="btn" onclick="hideTeamsPrompt()">本次忽略</button>
+      </div>
+    </div>
+
     <div class="win-taskbar">
       <div class="taskbar-apps">
         <span style="color:var(--muted); margin-right:6px;">⊞ 开始</span>
@@ -563,6 +578,17 @@ UAT => 用户验收测试, uat</textarea>
         title.textContent = "正在双轨录制会议…";
         pauseBtn.textContent = "⏸ 暂停";
       }
+    }
+
+    function showTeamsPrompt() {
+      document.getElementById("teams-toast").classList.remove("hidden");
+    }
+    function hideTeamsPrompt() {
+      document.getElementById("teams-toast").classList.add("hidden");
+    }
+    function acceptTeamsRec() {
+      hideTeamsPrompt();
+      if (!recOn) triggerRec();
     }
 
     function switchRail(mode) {
