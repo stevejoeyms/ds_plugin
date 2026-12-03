@@ -1,0 +1,10 @@
+{
+  "description": "Provides project setup and deployment verification for imported Figma Make apps, helping teams prepare production and preview environments before launch.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
