@@ -286,15 +286,32 @@
                 <button class="btn btn-primary" style="padding:2px 6px; font-size:11px;" onclick="triggerRec()">录音</button>
               </div>
             </div>
-            <input id="meeting-search-input" class="composer-input" style="padding:6px 9px; margin-bottom:8px; font-size:12px;" placeholder="🔍 关键词搜会议 / 原文..." oninput="filterMeetings(this.value)" />
+            <input id="meeting-search-input" class="composer-input" style="padding:6px 9px; margin-bottom:6px; font-size:12px;" placeholder="🔍 关键词搜会议 / 原文..." oninput="filterMeetings()" />
+            <div style="display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap;">
+              <button class="btn time-chip btn-primary" data-time="all" style="padding:2px 7px; font-size:11px;" onclick="setTimeFilter('all', this)">全部</button>
+              <button class="btn time-chip" data-time="today" style="padding:2px 7px; font-size:11px;" onclick="setTimeFilter('today', this)">今天</button>
+              <button class="btn time-chip" data-time="yesterday" style="padding:2px 7px; font-size:11px;" onclick="setTimeFilter('yesterday', this)">昨天</button>
+              <button class="btn time-chip" data-time="earlier" style="padding:2px 7px; font-size:11px;" onclick="setTimeFilter('earlier', this)">更早</button>
+            </div>
             <div id="meeting-items-container">
-              <div class="side-item active" data-keywords="bi dashboard 二期 需求评审 指标口径 华东 华南 uat brd c++ http2" onclick="loadMeetingCard('req', this)">
+              <div class="time-group-hdr" data-group="today" style="font-size:11px; color:var(--muted); margin:4px 2px;">今天 · 2026-12-03</div>
+              <div class="side-item active" data-time="today" data-keywords="bi dashboard 二期 需求评审 指标口径 华东 华南 uat brd c++ http2" onclick="loadMeetingCard('req', this)">
                 <strong>BI Dashboard 二期评审</strong>
-                <div style="font-size:11px; color:var(--green);">需求+技术混合 · 已就绪</div>
+                <div style="font-size:11px; color:var(--green);">16:30 (48分钟) · 需求+技术</div>
               </div>
-              <div class="side-item" data-keywords="客户 数据中台 澄清会 脱敏 财务对账 内网" onclick="loadMeetingCard('client', this)">
+              <div class="side-item" data-time="today" data-keywords="客户 数据中台 澄清会 脱敏 财务对账 内网" onclick="loadMeetingCard('client', this)">
                 <strong>客户数据中台澄清会</strong>
-                <div style="font-size:11px; color:var(--muted);">客户访谈 · 已就绪</div>
+                <div style="font-size:11px; color:var(--muted);">14:00 (35分钟) · 客户访谈</div>
+              </div>
+              <div class="time-group-hdr" data-group="yesterday" style="font-size:11px; color:var(--muted); margin:10px 2px 4px;">昨天 · 2026-12-02</div>
+              <div class="side-item" data-time="yesterday" data-keywords="导出引擎 http2 超时 复盘 异步任务" onclick="loadMeetingCard('tech', this)">
+                <strong>导出引擎 HTTP/2 超时复盘</strong>
+                <div style="font-size:11px; color:var(--muted);">10:00 (42分钟) · 技术复盘</div>
+              </div>
+              <div class="time-group-hdr" data-group="earlier" style="font-size:11px; color:var(--muted); margin:10px 2px 4px;">更早 · 2026-11-28</div>
+              <div class="side-item" data-time="earlier" data-keywords="项目周会 例会 进度 阻塞 排期" onclick="loadMeetingCard('sync', this)">
+                <strong>Q4 项目交付周例会</strong>
+                <div style="font-size:11px; color:var(--muted);">11-28 15:00 (25分钟) · 项目例会</div>
               </div>
             </div>
           </div>
@@ -563,17 +580,40 @@ UAT => 用户验收测试, uat</textarea>
 
     function openMeetingsTab() { switchRail("meetings"); }
 
+    let currentTimeFilter = "all";
+
     function loadMeetingCard(key, el) {
       document.querySelectorAll("#meeting-items-container .side-item").forEach(i => i.classList.remove("active"));
       el.classList.add("active");
-      document.getElementById("mw-title").textContent = key === "req" ? "BI Dashboard 二期需求评审" : "客户数据中台澄清会";
+      const titles = {
+        req: "BI Dashboard 二期需求评审",
+        client: "客户数据中台澄清会",
+        tech: "导出引擎 HTTP/2 超时复盘",
+        sync: "Q4 项目交付周例会"
+      };
+      document.getElementById("mw-title").textContent = titles[key] || "新导入会议记录";
     }
 
-    function filterMeetings(q) {
-      const kw = q.trim().toLowerCase();
+    function setTimeFilter(tp, btn) {
+      currentTimeFilter = tp;
+      document.querySelectorAll(".time-chip").forEach(b => b.classList.remove("btn-primary"));
+      btn.classList.add("btn-primary");
+      filterMeetings();
+    }
+
+    function filterMeetings() {
+      const kw = (document.getElementById("meeting-search-input").value || "").trim().toLowerCase();
       document.querySelectorAll("#meeting-items-container .side-item").forEach(item => {
         const text = (item.textContent + " " + (item.dataset.keywords || "")).toLowerCase();
-        item.classList.toggle("hidden", kw && !text.includes(kw));
+        const matchKw = !kw || text.includes(kw);
+        const matchTime = currentTimeFilter === "all" || item.dataset.time === currentTimeFilter;
+        item.classList.toggle("hidden", !(matchKw && matchTime));
+      });
+      document.querySelectorAll("#meeting-items-container .time-group-hdr").forEach(hdr => {
+        const grp = hdr.dataset.group;
+        const hasVisible = Array.from(document.querySelectorAll(`#meeting-items-container .side-item[data-time="${grp}"]`))
+          .some(el => !el.classList.contains("hidden"));
+        hdr.classList.toggle("hidden", !hasVisible);
       });
     }
 
