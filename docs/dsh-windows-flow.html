@@ -428,6 +428,9 @@
             🎙️<span class="lbl">会议</span>
             <span id="new-meeting-dot" class="badge-new"></span>
           </button>
+          <button id="rail-settings" class="rail-btn" onclick="switchRail('settings')" title="会议插件设置 (ASR/模型/术语表)">
+            ⚙️<span class="lbl">设置</span>
+          </button>
           <button class="rail-btn" onclick="alert('这里通常是知识库/文件面板')" title="文件">
             📁<span class="lbl">文件</span>
           </button>
@@ -454,6 +457,13 @@
               <strong>客户数据中台澄清会</strong>
               <div style="font-size:11px; color:var(--muted);">客户访谈 · 已就绪</div>
             </div>
+          </div>
+
+          <div id="side-settings-list" class="hidden">
+            <div class="side-hdr"><span>插件设置</span></div>
+            <div class="side-item active"><strong>ASR 与总结模型</strong><div style="font-size:11px; color:var(--muted);">本地 / 外部 API 合规路由</div></div>
+            <div class="side-item"><strong>录音与热键</strong><div style="font-size:11px; color:var(--muted);">WASAPI 双轨 / Ctrl+Shift+M</div></div>
+            <div class="side-item"><strong>术语热词表</strong><div style="font-size:11px; color:var(--muted);">contracts/glossary.txt</div></div>
           </div>
         </aside>
 
@@ -490,7 +500,7 @@
 
           <!-- Mode B: Meeting Workspace Plugin View -->
           <div id="panel-meetings" class="content-scroll hidden">
-            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px;">
               <div>
                 <h2 id="mw-title" style="margin:0 0 6px; font-size:17px;">BI Dashboard 二期需求评审</h2>
                 <span class="tag" style="color:#93c5fd;">主场景: meeting-requirements-review</span>
@@ -499,20 +509,107 @@
               <button class="btn btn-primary" onclick="openChatWithMention()">在 DSH 中继续处理 (@会议) →</button>
             </div>
 
+            <!-- Subtabs: 纪要 / 转写原文 / 音频 -->
+            <div style="display:flex; gap:10px; border-bottom:1px solid var(--border); padding-bottom:8px; margin-bottom:14px;">
+              <button id="mw-tab-btn-summary" class="btn btn-primary" onclick="switchMwTab('summary')">执行纪要 &amp; Todo</button>
+              <button id="mw-tab-btn-tx" class="btn" onclick="switchMwTab('tx')">ASR 转写原文（只读证据）</button>
+              <button id="mw-tab-btn-audio" class="btn" onclick="switchMwTab('audio')">双轨音频与重处理</button>
+            </div>
+
+            <div id="mw-tab-summary">
+              <div class="card">
+                <strong>核心摘要（R-FACT-01~04 校验通过）</strong>
+                <ul style="margin:8px 0 0; padding-left:18px; line-height:1.7;">
+                  <li>二期保留现有指标口径，不改动历史数据计算逻辑（<a href="#" style="color:#93c5fd;" onclick="jumpMwTx(); return false;">02:18-02:45</a>）。</li>
+                  <li>新增华东、华南两个大区维度过滤（<a href="#" style="color:#93c5fd;" onclick="jumpMwTx(); return false;">08:30</a>）。</li>
+                  <li>首页接入 AI-Agent 入口为建议未拍板，未写入已确认决策（<a href="#" style="color:#93c5fd;" onclick="jumpMwTx(); return false;">05:10</a>）。</li>
+                </ul>
+              </div>
+
+              <div class="card">
+                <strong>行动事项 / Todo（未明确不编造）</strong>
+                <div style="margin-top:8px; font-size:12px; line-height:1.8;">
+                  • <label><input type="checkbox" /> 更新 BRD 新指标定义</label> —— 负责人：<span class="tag">待确认</span> 截止：<span class="tag">待确认</span>（<code>11:20</code>）<br>
+                  • <label><input type="checkbox" /> 确认 UAT 数据源可用性</label> —— 负责人：<span class="tag">待确认</span> 截止：<span class="tag">本周五</span>（<code>14:00</code>）
+                </div>
+              </div>
+            </div>
+
+            <div id="mw-tab-tx" class="hidden">
+              <div class="card" style="line-height:1.8; font-size:12.5px;">
+                <div style="display:flex; justify-content:space-between; margin-bottom:8px;">
+                  <strong>ASR 转写原文（已应用术语表 · SHA-256 只读保护）</strong>
+                  <span class="tag" style="color:#86efac;">双轨区分：我方 / 远端</span>
+                </div>
+                <div><code style="color:#93c5fd;">[00:05]</code> <strong style="color:#86efac;">Speaker A (我方):</strong> 大家早上好，今天主要做 BI Dashboard 二期的需求评审，顺便对齐一下 BRD 里的业务规则。</div>
+                <div id="mw-tx-hl" style="padding:4px 6px; border-radius:6px;"><code style="color:#93c5fd;">[02:18]</code> <strong style="color:#93c5fd;">Speaker B (远端):</strong> 确认一下，二期报表必须保留现有的指标口径，不能改动历史数据的计算逻辑。</div>
+                <div><code style="color:#93c5fd;">[05:10]</code> <strong style="color:#93c5fd;">Speaker C (远端):</strong> 我建议后面可以把 AI-Agent 的问答入口也挂在首页右上角，不过今天先不拍板。</div>
+                <div><code style="color:#93c5fd;">[08:30]</code> <strong style="color:#93c5fd;">Speaker B (远端):</strong> 另外，关于大区维度的权限隔离，今天确认新增华东、华南两个区域维度过滤。</div>
+                <div><code style="color:#93c5fd;">[11:20]</code> <strong style="color:#86efac;">Speaker A (我方):</strong> 收到。那会后需要把新的指标定义更新到文档，这块谁来跟进、什么时候给？</div>
+                <div><code style="color:#93c5fd;">[14:00]</code> <strong style="color:#86efac;">Speaker A (我方):</strong> 还有 UAT 测试环境的数据源可用性需要找数据团队确认，尽量这周五前给个准信。</div>
+              </div>
+            </div>
+
+            <div id="mw-tab-audio" class="hidden">
+              <div class="card" style="font-size:12.5px; line-height:1.8;">
+                <strong>三层可重处理控制</strong><br>
+                • 音轨文件：<code>mic_track.wav</code>（我方） + <code>system_loopback.wav</code>（远端）<br>
+                • 更换 ASR 或修改术语表后，可单独重跑转写或重生成纪要，绝不破坏原始音频。<br><br>
+                <button class="btn" onclick="alert('已调用设置中配置的 ASR Provider 重新转写（模拟）')">↻ 重新转写</button>
+                <button class="btn" onclick="alert('已按当前场景 Skill 重新生成纪要与 Todo（模拟）')">↻ 重新生成纪要</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode C: Plugin Settings View -->
+          <div id="panel-settings" class="content-scroll hidden">
+            <h2 style="margin:0 0 12px; font-size:17px;">会议插件设置（ASR / 总结模型 / 合规策略）</h2>
+
             <div class="card">
-              <strong>核心摘要（R-FACT-01~04 校验通过）</strong>
-              <ul style="margin:8px 0 0; padding-left:18px; line-height:1.7;">
-                <li>二期保留现有指标口径，不改动历史数据计算逻辑（<code>02:18-02:45</code>）。</li>
-                <li>新增华东、华南两个大区维度过滤（<code>08:30</code>）。</li>
-                <li>首页接入 AI-Agent 入口为建议未拍板，未写入已确认决策（<code>05:10</code>）。</li>
-              </ul>
+              <strong>1. 转写引擎（ASR Provider）与说话人区分</strong>
+              <div style="margin-top:10px; display:grid; gap:10px; font-size:12.5px;">
+                <div>
+                  <label style="color:var(--muted); display:block; margin-bottom:4px;">转写模式选择</label>
+                  <select class="composer-input" style="padding:7px 10px;">
+                    <option>全本地：DSH 内置 SenseVoice + CAM++（音频不出本机）</option>
+                    <option>自定义外部 ASR API（如公司内网或获批商业语音服务）</option>
+                    <option>本地 Whisper 量化模型（离线）</option>
+                  </select>
+                </div>
+                <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+                  <div>
+                    <label style="color:var(--muted); display:block; margin-bottom:4px;">外部 ASR API Endpoint（选填）</label>
+                    <input class="composer-input" style="padding:6px 10px;" value="https://asr.internal.example/v1/transcribe" />
+                  </div>
+                  <div>
+                    <label style="color:var(--muted); display:block; margin-bottom:4px;">API Key（加密存储）</label>
+                    <input type="password" class="composer-input" style="padding:6px 10px;" value="sk-xxxxxxxxxxxx" />
+                  </div>
+                </div>
+                <label style="color:#fde68a;"><input type="checkbox" checked /> <strong>合规红线：</strong>禁止本地转写失败后自动静默切换为外部云端 ASR</label>
+              </div>
             </div>
 
             <div class="card">
-              <strong>行动事项（未明确不编造）</strong>
-              <div style="margin-top:8px; font-size:12px; line-height:1.8;">
-                • 更新 BRD 新指标定义 —— 负责人：<span class="tag">待确认</span> 截止：<span class="tag">待确认</span>（<code>11:20</code>）<br>
-                • 确认 UAT 数据源可用性 —— 负责人：<span class="tag">待确认</span> 截止：<span class="tag">本周五</span>（<code>14:00</code>）
+              <strong>2. 会议总结与 Agent 模型（LLM）</strong>
+              <div style="margin-top:10px; display:grid; gap:10px; font-size:12.5px;">
+                <div>
+                  <label style="color:var(--muted); display:block; margin-bottom:4px;">会后自动生成纪要模型</label>
+                  <select class="composer-input" style="padding:7px 10px;">
+                    <option>使用 DSH 当前默认模型（混合模式：音频本地，文本总结走获批模型）</option>
+                    <option>本地 LLM（全链路本地，数据零出域）</option>
+                    <option>指定外部 LLM API</option>
+                  </select>
+                </div>
+                <div>
+                  <label style="color:var(--muted); display:block; margin-bottom:4px;">项目术语热词表（<code>contracts/glossary.txt</code>）</label>
+                  <textarea class="composer-input" rows="3">DSH => DeepSeek Harness, dsh
+BRD => 商业需求文档, brd
+UAT => 用户验收测试, uat</textarea>
+                </div>
+                <div>
+                  <button class="btn btn-primary" onclick="alert('设置已保存！将在下次录音转写与纪要生成时立即生效。')">保存配置</button>
+                </div>
               </div>
             </div>
           </div>
@@ -608,13 +705,29 @@
     function switchRail(mode) {
       document.getElementById("rail-chat").classList.toggle("active", mode === "chat");
       document.getElementById("rail-meetings").classList.toggle("active", mode === "meetings");
+      document.getElementById("rail-settings").classList.toggle("active", mode === "settings");
       document.getElementById("side-chat-list").classList.toggle("hidden", mode !== "chat");
       document.getElementById("side-meeting-list").classList.toggle("hidden", mode !== "meetings");
+      document.getElementById("side-settings-list").classList.toggle("hidden", mode !== "settings");
       document.getElementById("panel-chat").classList.toggle("hidden", mode !== "chat");
       document.getElementById("panel-meetings").classList.toggle("hidden", mode !== "meetings");
+      document.getElementById("panel-settings").classList.toggle("hidden", mode !== "settings");
       if (mode === "meetings") {
         document.getElementById("new-meeting-dot").style.display = "none";
       }
+    }
+
+    function switchMwTab(tab) {
+      ["summary", "tx", "audio"].forEach(k => {
+        document.getElementById("mw-tab-" + k).classList.toggle("hidden", k !== tab);
+        document.getElementById("mw-tab-btn-" + k).classList.toggle("btn-primary", k === tab);
+      });
+    }
+
+    function jumpMwTx() {
+      switchMwTab("tx");
+      const hl = document.getElementById("mw-tx-hl");
+      hl.style.background = "var(--accent-soft)";
     }
 
     function openMeetingsTab() {
