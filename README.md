@@ -62,6 +62,11 @@
 - [ ] **ASR 默认外部 API + 固定总结模型选择**：默认优先使用外部 ASR API（本地 ASR 作为后续可选）；插件设置页支持从 DSH 已配置模型中**固定选择**会后自动总结模型（避免随不同会话模型漂移），设置页单面配置即可。
 - [ ] **对接 `@会议` Tools**：在 Windows 端实现或适配标准会议读取接口（`meeting_list`、`meeting_read_transcript`、`meeting_search`、`meeting_get_evidence`），使 `meeting-workspace` 自动从本地文件回退模式切换为 Tools 模式。
 - [ ] **自定义 ASR Provider & 术语表接入**：支持将 `contracts/glossary.txt` 注入 ASR 热词/后处理管线。
+- [ ] **纪要准确性与回溯增强（非阻塞体验）**：
+  - 支持在转写原文中**会后非阻塞批量重命名说话人**（如将 `Speaker B` 改为真实姓名后一键重生成纪要，不增加会前/会后阻塞步骤）；
+  - 支持原文时间戳旁**点击回听对应原声**（基于 `<audio>.currentTime` 定位）；
+  - 浮窗提供轻量 **`★ 重点标记`**（会中可选打锚点，作为总结模型的高权重信号防漏提）；
+  - 支持**切换 5 大场景模板**一键重生成纪要。
 - [ ] **校验器 v1.1 增强**（非阻断优化项）：在 `scripts/meeting_guard.py` 中补齐嵌套字段 `minLength` 深度校验、`explicit_empty_reason` 错误码字面量检查及非正环境变量阈值报错。
 
 ### 阶段 2：两周真实工作流度量
