@@ -473,6 +473,7 @@
       </div>
       <div class="rec-actions">
         <button id="btn-toggle-rec" class="btn btn-primary" onclick="toggleRecording()">▶ 开始录音 (Ctrl+Shift+M)</button>
+        <button id="btn-pause" class="btn" onclick="togglePause()" disabled>⏸ 暂停</button>
         <button id="btn-mark" class="btn" onclick="addHighlight()" disabled>★ 重点标记</button>
         <button id="btn-sim-bt" class="btn btn-warn" onclick="simulateBluetoothSwitch()">⚡ 模拟蓝牙切换</button>
         <button id="btn-sim-close" class="btn" onclick="showToast('Windows 独立 Recorder 保活中：关闭 DSH 页面不会丢失当前录音！')">✕ 模拟关闭 DSH 窗口</button>
@@ -765,6 +766,7 @@
 
     let currentMeetingKey = "req";
     let isRecording = false;
+    let isPaused = false;
     let seconds = 0;
     let timerHandle = null;
 
@@ -841,24 +843,30 @@
 
     function toggleRecording() {
       isRecording = !isRecording;
+      isPaused = false;
       const btn = document.getElementById("btn-toggle-rec");
+      const pauseBtn = document.getElementById("btn-pause");
       const dot = document.getElementById("rec-dot");
       const statusText = document.getElementById("rec-status-text");
       const markBtn = document.getElementById("btn-mark");
 
       if (isRecording) {
-        btn.textContent = "■ 结束录音并触发转写";
+        btn.textContent = "■ 结束录音";
         btn.classList.remove("btn-primary");
         btn.classList.add("btn-danger");
-        dot.classList.add("recording");
+        pauseBtn.disabled = false;
+        pauseBtn.textContent = "⏸ 暂停";
+        dot.className = "dot recording";
         statusText.textContent = "正在双轨录制中 · 独立进程保活";
         markBtn.disabled = false;
         timerHandle = setInterval(() => {
-          seconds++;
-          const h = String(Math.floor(seconds / 3600)).padStart(2, "0");
-          const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
-          const s = String(seconds % 60).padStart(2, "0");
-          document.getElementById("rec-timer").textContent = `${h}:${m}:${s}`;
+          if (!isPaused) {
+            seconds++;
+            const h = String(Math.floor(seconds / 3600)).padStart(2, "0");
+            const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0");
+            const s = String(seconds % 60).padStart(2, "0");
+            document.getElementById("rec-timer").textContent = `${h}:${m}:${s}`;
+          }
         }, 1000);
         showToast("已启动 Windows WASAPI 系统声音 + 麦克风双轨录制");
       } else {
@@ -866,12 +874,33 @@
         btn.textContent = "▶ 开始录音 (Ctrl+Shift+M)";
         btn.classList.remove("btn-danger");
         btn.classList.add("btn-primary");
-        dot.classList.remove("recording");
+        pauseBtn.disabled = true;
+        pauseBtn.textContent = "⏸ 暂停";
+        dot.className = "dot";
         statusText.textContent = "已安全落盘 · 正在执行会后 ASR 与 Skill 汇总";
         markBtn.disabled = true;
         seconds = 0;
         document.getElementById("rec-timer").textContent = "00:00:00";
         showToast("双轨音频已保存，会后 ASR 与纪要已自动入库");
+      }
+    }
+
+    function togglePause() {
+      if (!isRecording) return;
+      isPaused = !isPaused;
+      const pauseBtn = document.getElementById("btn-pause");
+      const dot = document.getElementById("rec-dot");
+      const statusText = document.getElementById("rec-status-text");
+      if (isPaused) {
+        pauseBtn.textContent = "▶ 继续";
+        dot.className = "dot warn";
+        statusText.textContent = "已暂停 · 已录音频已安全暂存，随时可续录";
+        showToast("录音已暂停（同一场会议文件保持打开，点击「继续」无缝拼接）");
+      } else {
+        pauseBtn.textContent = "⏸ 暂停";
+        dot.className = "dot recording";
+        statusText.textContent = "正在双轨录制中 · 独立进程保活";
+        showToast("已恢复录制");
       }
     }
 

@@ -404,6 +404,7 @@
       </div>
       <div style="display:flex; gap:8px;">
         <button id="float-rec-btn" class="btn btn-primary" style="flex:1;" onclick="triggerRec()">▶ 一键开录 (Ctrl+Shift+M)</button>
+        <button id="float-pause-btn" class="btn hidden" onclick="toggleFloatPause()">⏸ 暂停</button>
         <button id="float-jump-btn" class="btn hidden" onclick="openMeetingsTab()">查看纪要 →</button>
       </div>
     </div>
@@ -535,6 +536,7 @@
 
   <script>
     let recOn = false;
+    let floatPaused = false;
     let sec = 0;
     let tmr = null;
 
@@ -548,23 +550,29 @@
 
     function triggerRec() {
       recOn = !recOn;
+      floatPaused = false;
       const dot = document.getElementById("float-dot");
       const title = document.getElementById("float-title");
       const btn = document.getElementById("float-rec-btn");
+      const pauseBtn = document.getElementById("float-pause-btn");
       const jump = document.getElementById("float-jump-btn");
 
       if (recOn) {
         dot.className = "dot live";
         title.textContent = "正在双轨录制会议…";
-        btn.textContent = "■ 结束录音";
+        btn.textContent = "■ 结束";
         btn.className = "btn btn-danger";
+        pauseBtn.textContent = "⏸ 暂停";
+        pauseBtn.classList.remove("hidden");
         jump.classList.add("hidden");
         sec = 0;
         tmr = setInterval(() => {
-          sec++;
-          const m = String(Math.floor(sec / 60)).padStart(2, "0");
-          const s = String(sec % 60).padStart(2, "0");
-          document.getElementById("float-timer").textContent = `${m}:${s}`;
+          if (!floatPaused) {
+            sec++;
+            const m = String(Math.floor(sec / 60)).padStart(2, "0");
+            const s = String(sec % 60).padStart(2, "0");
+            document.getElementById("float-timer").textContent = `${m}:${s}`;
+          }
         }, 1000);
       } else {
         clearInterval(tmr);
@@ -572,8 +580,28 @@
         title.textContent = "已落盘并生成纪要！";
         btn.textContent = "▶ 一键开录 (Ctrl+Shift+M)";
         btn.className = "btn btn-primary";
+        pauseBtn.classList.add("hidden");
         jump.classList.remove("hidden");
         document.getElementById("new-meeting-dot").style.display = "block";
+      }
+    }
+
+    function toggleFloatPause() {
+      if (!recOn) return;
+      floatPaused = !floatPaused;
+      const dot = document.getElementById("float-dot");
+      const title = document.getElementById("float-title");
+      const pauseBtn = document.getElementById("float-pause-btn");
+      if (floatPaused) {
+        dot.className = "dot";
+        dot.style.background = "var(--amber)";
+        title.textContent = "已暂停（同场会议可续录）";
+        pauseBtn.textContent = "▶ 继续";
+      } else {
+        dot.style.background = "";
+        dot.className = "dot live";
+        title.textContent = "正在双轨录制会议…";
+        pauseBtn.textContent = "⏸ 暂停";
       }
     }
 
