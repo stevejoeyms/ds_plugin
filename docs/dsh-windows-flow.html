@@ -564,6 +564,23 @@
     }
 
     .micro-tag.verified { background: var(--emerald-soft); border-color: var(--emerald-border); color: var(--emerald); }
+    .micro-tag.source-auto { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); cursor: pointer; }
+    .micro-tag.source-fallback { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); cursor: pointer; }
+    .micro-tag.source-manual { background: var(--surface-subtle); border-color: var(--border-strong); color: var(--ink-primary); cursor: pointer; }
+
+    .tpl-list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--canvas-bg); }
+    .tpl-row { padding: 11px 13px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); }
+    .tpl-row:last-child { border-bottom: none; }
+    .tpl-info { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .tpl-name-row { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--ink-primary); }
+    .tpl-badge { font-size: 10.5px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: var(--surface-subtle); color: var(--ink-secondary); border: 1px solid var(--border); }
+    .tpl-badge.default { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .tpl-badge.custom { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .tpl-desc { font-size: 12px; color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .btn-danger-ghost { height: 31px; padding: 0 12px; border-radius: 8px; border: 1px solid #fecdd3; background: var(--crimson-soft); color: var(--crimson); font-size: 12.5px; font-weight: 500; }
+    .btn-danger-ghost:hover { background: #ffe4e6; }
+    .pop-menu-head { padding: 6px 10px 5px; font-size: 11px; font-weight: 600; color: var(--ink-muted); }
+    .pop-menu-sep { height: 1px; background: var(--border); margin: 5px 4px; }
 
     .mh-bar {
       display: flex;
@@ -1319,15 +1336,9 @@
                   <h1 class="mh-title" id="mh-title">BI Dashboard 二期需求评审</h1>
                   <div class="mh-meta">
                     <span class="mono" id="mh-time">2026-12-03 16:30 · 48分钟</span>
-                    <select class="clean-select" id="mh-scene" onchange="changeMeetingScene(this.value)" title="切换 5 大场景模板重新生成纪要">
-                      <option value="meeting-requirements-review">模板：需求评审</option>
-                      <option value="meeting-minutes">模板：通用纪要</option>
-                      <option value="meeting-client-discovery">模板：客户澄清</option>
-                      <option value="meeting-project-sync">模板：项目例会</option>
-                      <option value="meeting-tech-design">模板：技术复盘</option>
-                    </select>
+                    <button class="micro-tag source-auto" id="mh-template-source" onclick="toggleRegenMenu(event)" title="点击可切换其他模板重新生成纠偏">自动匹配：需求评审</button>
                     <span class="micro-tag" id="mh-secondary">+ 技术设计</span>
-                    <span class="micro-tag verified" title="已通过 R-FACT-01~04 与防幻觉门禁校验">Gate 已校验</span>
+                    <span class="micro-tag verified" title="已自动核验：区分已确认决策与讨论建议、未编造负责人与截止日期、结论均附原文证据">事实已核验</span>
                   </div>
                 </div>
               </div>
@@ -1342,6 +1353,12 @@
                 </div>
 
                 <div class="mh-actions">
+                  <button class="btn" id="btn-regen" onclick="toggleRegenMenu(event)" title="选择其他模板重新生成纪要以纠偏">
+                    <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    <span>重新生成</span>
+                    <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+
                   <button class="btn" id="btn-split-toggle" onclick="toggleSplitDrawer()" title="在右侧分栏对照原文与原声">
                     <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="14" y1="4" x2="14" y2="20"/></svg>
                     <span>分栏对照</span>
@@ -1366,6 +1383,8 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                   </button>
 
+                  <div class="pop-menu hidden" id="regen-menu" style="left:0;right:auto;min-width:264px;"></div>
+
                   <div class="pop-menu hidden" id="copy-menu">
                     <button class="pop-menu-item" onclick="copyCleanRichText()">
                       <span>复制富文本（无时间戳）</span>
@@ -1380,7 +1399,6 @@
                   </div>
 
                   <div class="pop-menu hidden" id="more-menu">
-                    <button class="pop-menu-item" onclick="reprocess('summary')">按固定模型重新生成纪要</button>
                     <button class="pop-menu-item" onclick="reprocess('asr')">应用术语表重新转写</button>
                     <button class="pop-menu-item" onclick="exportTranscript()">导出只读原文 (.txt)</button>
                   </div>
@@ -1522,10 +1540,19 @@ WASAPI => Windows音频会话API, wasapi</textarea>
             </div>
           </div>
 
+          <div class="s-card" id="sec-templates">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div class="s-title">4. 纪要模板管理</div>
+              <button class="btn" style="height:28px;font-size:12px;" onclick="openTemplateModal(null)">+ 新建模板</button>
+            </div>
+            <div class="s-sub">录音结束后由模型自动识别会议类型并匹配对应模板；若无法判断，默认使用「通用纪要」兜底。</div>
+            <div class="tpl-list" id="template-list"></div>
+          </div>
+
           <div class="s-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
               <div>
-                <div class="s-title">4. Microsoft Teams 开会提醒</div>
+                <div class="s-title">5. Microsoft Teams 开会提醒</div>
                 <div style="font-size:12.5px;color:var(--ink-muted);margin-top:3px;">检测到 Teams 通话时通过悬浮微球轻提醒，仅在确认后开启双轨录音，绝不自动偷录。</div>
               </div>
               <button class="toggle-switch on" id="teams-toggle" onclick="toggleTeamsSetting(this)" aria-label="开关 Teams 提醒"></button>
@@ -1610,6 +1637,38 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     </div>
   </div>
 
+  <!-- TEMPLATE EDIT / CREATE MODAL -->
+  <div class="modal-mask hidden" id="template-modal" onclick="if(event.target===this) closeTemplateModal()">
+    <div class="modal-box" style="max-width:520px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:15px;font-weight:600;" id="tpl-modal-title">编辑纪要模板</span>
+        <button class="ghost-icon-btn" onclick="closeTemplateModal()">×</button>
+      </div>
+      <div>
+        <label class="field-lbl">模板名称</label>
+        <input class="inp" id="tpl-form-name" placeholder="例如：高管周报汇报 / 面试评估" />
+      </div>
+      <div>
+        <label class="field-lbl">适用触发描述（供模型自动识别匹配）</label>
+        <input class="inp" id="tpl-form-trigger" placeholder="例如：需求变更清单、业务规则 vs 假设、UAT 线索" />
+      </div>
+      <div>
+        <label class="field-lbl">输出结构与提示词指令</label>
+        <textarea class="ta" id="tpl-form-prompt" style="min-height:124px;" placeholder="描述该模板需要重点提取的字段与结构，所有输出自动遵守事实防幻觉规则..."></textarea>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div>
+          <button class="btn hidden" id="tpl-btn-reset" onclick="resetCurrentTemplate()">恢复默认</button>
+          <button class="btn-danger-ghost hidden" id="tpl-btn-delete" onclick="deleteCurrentTemplate()">删除模板</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn" onclick="closeTemplateModal()">取消</button>
+          <button class="btn btn-primary" onclick="saveTemplateForm()">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="inline-pop hidden" id="inline-pop"></div>
   <div class="toast" id="toast"></div>
 
@@ -1662,13 +1721,60 @@ WASAPI => Windows音频会话API, wasapi</textarea>
   </template>
 
   <script>
-    const SCENE_LABELS = {
-      "meeting-requirements-review": "需求评审",
-      "meeting-minutes": "通用纪要",
-      "meeting-client-discovery": "客户澄清",
-      "meeting-project-sync": "项目例会",
-      "meeting-tech-design": "技术复盘"
-    };
+    const DEFAULT_TEMPLATES = [
+      {
+        id: "meeting-minutes",
+        name: "通用纪要",
+        builtin: true,
+        isDefaultFallback: true,
+        trigger: "核心摘要、决策、Todo、未决问题（常规对齐或模型置信度低时兜底）",
+        prompt: "按【核心摘要 / 已确认决策 / 行动事项 / 未决问题】结构输出；严格区分建议与拍板决策，未明确负责人或日期标为「待确认」。"
+      },
+      {
+        id: "meeting-requirements-review",
+        name: "需求评审",
+        builtin: true,
+        isDefaultFallback: false,
+        trigger: "需求变更清单、业务规则 vs 假设、UAT 线索",
+        prompt: "重点提炼 PRD/BRD 变更点、已拍板业务规则与未拍板假设的边界，以及 UAT 验收前置条件与测试数据依赖。"
+      },
+      {
+        id: "meeting-client-discovery",
+        name: "客户澄清",
+        builtin: true,
+        isDefaultFallback: false,
+        trigger: "客户痛点、显性诉求 vs 隐性约束、待确认清单",
+        prompt: "区分客户核心业务痛点、显性功能诉求与安全/合规/预算等隐性约束，单独输出需二次确认的问题清单。"
+      },
+      {
+        id: "meeting-project-sync",
+        name: "项目例会",
+        builtin: true,
+        isDefaultFallback: false,
+        trigger: "进度偏差、阻塞与风险、跨团队依赖",
+        prompt: "聚焦里程碑偏差、阻塞项与风险等级、跨团队依赖与明确的时间节点，避免流水账。"
+      },
+      {
+        id: "meeting-tech-design",
+        name: "技术复盘",
+        builtin: true,
+        isDefaultFallback: false,
+        trigger: "ADR 架构选型、NFR 约束、故障根因与技术债",
+        prompt: "提炼架构决策记录（ADR）、性能/可用性等 NFR 约束、故障根因证据链以及遗留技术债。"
+      }
+    ];
+
+    let templates = DEFAULT_TEMPLATES.map(t => ({ ...t }));
+    let editingTemplateId = null;
+
+    function getTemplateById(id) {
+      return templates.find(t => t.id === id) || templates[0];
+    }
+
+    function getTemplateName(id) {
+      const t = templates.find(x => x.id === id);
+      return t ? t.name : "通用纪要";
+    }
 
     let keyPeople = [
       { name: "林致远", role: "产品负责人" },
@@ -1686,6 +1792,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         fullTime: "2026-12-03 16:30 · 48分钟",
         durationSec: 2880,
         scene: "meeting-requirements-review",
+        matchSource: "auto",
         secondaryScene: "技术设计",
         summaryByScene: {
           "meeting-requirements-review": [
@@ -1746,6 +1853,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         fullTime: "2026-12-03 14:00 · 35分钟",
         durationSec: 2100,
         scene: "meeting-client-discovery",
+        matchSource: "auto",
         secondaryScene: "",
         summaryByScene: {
           "meeting-client-discovery": [
@@ -1778,6 +1886,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         fullTime: "2026-12-02 10:00 · 42分钟",
         durationSec: 2520,
         scene: "meeting-tech-design",
+        matchSource: "auto",
         secondaryScene: "",
         summaryByScene: {
           "meeting-tech-design": [
@@ -1809,6 +1918,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         fullTime: "2026-11-28 15:00 · 25分钟",
         durationSec: 1500,
         scene: "meeting-project-sync",
+        matchSource: "auto",
         secondaryScene: "",
         summaryByScene: {
           "meeting-project-sync": [
@@ -1894,7 +2004,10 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       document.getElementById("sess-new").classList.toggle("active", view === "chat" && !chatHasMessages);
       document.getElementById("sess-brd").classList.toggle("active", view === "chat" && chatHasMessages);
 
-      if (view === "settings") renderKeyPeople();
+      if (view === "settings") {
+        renderKeyPeople();
+        renderTemplateList();
+      }
       if (view === "chat") mountComposer();
     }
 
@@ -1937,7 +2050,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
               </div>
               <div class="m-item-meta">
                 <span class="mono">${esc(m.timeLabel)}</span>
-                <span>${esc(SCENE_LABELS[m.scene] || "通用纪要")}</span>
+                <span>${esc(getTemplateName(m.scene))}</span>
               </div>
             </button>
           `;
@@ -2002,7 +2115,18 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       const m = getActiveMeeting();
       document.getElementById("mh-title").textContent = m.title;
       document.getElementById("mh-time").textContent = m.fullTime;
-      document.getElementById("mh-scene").value = m.scene;
+      const srcEl = document.getElementById("mh-template-source");
+      const tplName = getTemplateName(m.scene);
+      if (m.matchSource === "fallback") {
+        srcEl.className = "micro-tag source-fallback";
+        srcEl.textContent = "默认兜底：" + tplName;
+      } else if (m.matchSource === "manual") {
+        srcEl.className = "micro-tag source-manual";
+        srcEl.textContent = "已切换模板：" + tplName;
+      } else {
+        srcEl.className = "micro-tag source-auto";
+        srcEl.textContent = "自动匹配：" + tplName;
+      }
       const secTag = document.getElementById("mh-secondary");
       if (m.secondaryScene) {
         secTag.textContent = "+ " + m.secondaryScene;
@@ -2217,16 +2341,54 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       document.querySelectorAll(".audio-icon-pause").forEach(el => el.classList.toggle("hidden", !audioPlaying));
     }
 
-    function changeMeetingScene(scene) {
+    function toggleRegenMenu(e) {
+      e.stopPropagation();
+      document.getElementById("copy-menu").classList.add("hidden");
+      document.getElementById("more-menu").classList.add("hidden");
+      const menu = document.getElementById("regen-menu");
       const m = getActiveMeeting();
-      m.scene = scene;
-      if (!m.summaryByScene[scene]) {
+      menu.innerHTML = `
+        <div class="pop-menu-head">选择模板重新生成（纠偏）</div>
+        ${templates.map(t => `
+          <button class="pop-menu-item" onclick="regenerateWithTemplate('${t.id}')">
+            <div style="min-width:0;display:flex;flex-direction:column;gap:1px;">
+              <span style="font-weight:${t.id === m.scene ? "600" : "500"};color:var(--ink-primary);">${esc(t.name)}${t.isDefaultFallback ? ' <span style="font-size:10.5px;color:var(--amber);font-weight:500;">兜底</span>' : ""}</span>
+              <span style="font-size:11px;color:var(--ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:205px;">${esc(t.trigger)}</span>
+            </div>
+            ${t.id === m.scene ? '<span style="color:var(--accent);font-weight:700;">✓</span>' : ""}
+          </button>
+        `).join("")}
+        <div class="pop-menu-sep"></div>
+        <button class="pop-menu-item" style="color:var(--accent);" onclick="jumpToTemplateSettings()">
+          <span>管理纪要模板 →</span>
+        </button>
+      `;
+      menu.classList.toggle("hidden");
+    }
+
+    function regenerateWithTemplate(templateId) {
+      document.getElementById("regen-menu").classList.add("hidden");
+      const m = getActiveMeeting();
+      const tpl = getTemplateById(templateId);
+      const model = document.getElementById("summary-model-select").value;
+      m.scene = tpl.id;
+      m.matchSource = "manual";
+      if (!m.summaryByScene[tpl.id]) {
         const base = Object.values(m.summaryByScene)[0] || [];
-        m.summaryByScene[scene] = base.map(x => ({ ...x, text: `[${SCENE_LABELS[scene]}视角] ` + x.text }));
+        m.summaryByScene[tpl.id] = base.map(x => ({ ...x, text: `[${tpl.name}视角] ` + x.text }));
       }
       renderMeetingList();
       renderMeetingStage();
-      showToast("已切换至「" + SCENE_LABELS[scene] + "」模板重新生成纪要");
+      showToast(`已用固定模型 (${model}) 按「${tpl.name}」模板重新生成纪要`);
+    }
+
+    function jumpToTemplateSettings() {
+      document.getElementById("regen-menu").classList.add("hidden");
+      switchView("settings");
+      setTimeout(() => {
+        const el = document.getElementById("sec-templates");
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 40);
     }
 
     function toggleTodo(id) {
@@ -2347,12 +2509,14 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     function toggleCopyMenu(e) {
       e.stopPropagation();
       document.getElementById("more-menu").classList.add("hidden");
+      document.getElementById("regen-menu").classList.add("hidden");
       document.getElementById("copy-menu").classList.toggle("hidden");
     }
 
     function toggleMoreMenu(e) {
       e.stopPropagation();
       document.getElementById("copy-menu").classList.add("hidden");
+      document.getElementById("regen-menu").classList.add("hidden");
       document.getElementById("more-menu").classList.toggle("hidden");
     }
 
@@ -2703,6 +2867,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
           fullTime: `今天 刚刚 · ${Math.max(1, Math.ceil(recSec / 60))}分钟`,
           durationSec: Math.max(30, recSec),
           scene: "meeting-minutes",
+          matchSource: "fallback",
           secondaryScene: "",
           isNew: true,
           summaryByScene: {
@@ -2863,6 +3028,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         fullTime: isMedia ? "今天 · 录像自动抽音 ASR 导入" : "今天 · 文字稿直出纪要",
         durationSec: 600,
         scene: "meeting-requirements-review",
+        matchSource: "auto",
         secondaryScene: "",
         isNew: true,
         summaryByScene: {
@@ -2950,7 +3116,123 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       showToast("设置已保存");
     }
 
+    function renderTemplateList() {
+      const box = document.getElementById("template-list");
+      if (!box) return;
+      box.innerHTML = templates.map(t => `
+        <div class="tpl-row">
+          <div class="tpl-info">
+            <div class="tpl-name-row">
+              <span>${esc(t.name)}</span>
+              ${t.isDefaultFallback ? '<span class="tpl-badge default">默认兜底</span>' : (t.builtin ? '<span class="tpl-badge">内置</span>' : '<span class="tpl-badge custom">自定义</span>')}
+            </div>
+            <div class="tpl-desc">${esc(t.trigger)}</div>
+          </div>
+          <button class="mini-btn" style="flex-shrink:0;" onclick="openTemplateModal('${t.id}')">编辑</button>
+        </div>
+      `).join("");
+    }
+
+    function openTemplateModal(id) {
+      editingTemplateId = id;
+      const titleEl = document.getElementById("tpl-modal-title");
+      const nameEl = document.getElementById("tpl-form-name");
+      const trigEl = document.getElementById("tpl-form-trigger");
+      const promptEl = document.getElementById("tpl-form-prompt");
+      const resetBtn = document.getElementById("tpl-btn-reset");
+      const delBtn = document.getElementById("tpl-btn-delete");
+
+      if (!id) {
+        titleEl.textContent = "新建自定义纪要模板";
+        nameEl.value = "";
+        trigEl.value = "";
+        promptEl.value = "";
+        resetBtn.classList.add("hidden");
+        delBtn.classList.add("hidden");
+      } else {
+        const tpl = getTemplateById(id);
+        titleEl.textContent = tpl.builtin ? `编辑内置模板：${tpl.name}` : `编辑自定义模板：${tpl.name}`;
+        nameEl.value = tpl.name;
+        trigEl.value = tpl.trigger;
+        promptEl.value = tpl.prompt;
+        resetBtn.classList.toggle("hidden", !tpl.builtin);
+        delBtn.classList.toggle("hidden", tpl.builtin);
+      }
+      document.getElementById("template-modal").classList.remove("hidden");
+    }
+
+    function closeTemplateModal() {
+      document.getElementById("template-modal").classList.add("hidden");
+    }
+
+    function saveTemplateForm() {
+      const name = document.getElementById("tpl-form-name").value.trim();
+      const trigger = document.getElementById("tpl-form-trigger").value.trim();
+      const prompt = document.getElementById("tpl-form-prompt").value.trim();
+      if (!name || !trigger) {
+        showToast("请填写模板名称和适用触发描述");
+        return;
+      }
+      if (!editingTemplateId) {
+        const newId = "custom-" + Date.now();
+        templates.push({
+          id: newId,
+          name,
+          builtin: false,
+          isDefaultFallback: false,
+          trigger,
+          prompt: prompt || "按结构化纪要输出，并严格遵守事实防幻觉规则。"
+        });
+        showToast(`已新建模板「${name}」，可在会议详情「重新生成 ▾」中直接使用`);
+      } else {
+        const tpl = templates.find(t => t.id === editingTemplateId);
+        if (tpl) {
+          tpl.name = name;
+          tpl.trigger = trigger;
+          tpl.prompt = prompt;
+        }
+        showToast(`已更新模板「${name}」`);
+      }
+      closeTemplateModal();
+      renderTemplateList();
+      renderMeetingList();
+      renderMeetingStage();
+    }
+
+    function resetCurrentTemplate() {
+      const def = DEFAULT_TEMPLATES.find(t => t.id === editingTemplateId);
+      const cur = templates.find(t => t.id === editingTemplateId);
+      if (def && cur) {
+        cur.name = def.name;
+        cur.trigger = def.trigger;
+        cur.prompt = def.prompt;
+        closeTemplateModal();
+        renderTemplateList();
+        renderMeetingList();
+        renderMeetingStage();
+        showToast(`已将「${def.name}」恢复为默认配置`);
+      }
+    }
+
+    function deleteCurrentTemplate() {
+      const idx = templates.findIndex(t => t.id === editingTemplateId && !t.builtin);
+      if (idx === -1) return;
+      const removed = templates.splice(idx, 1)[0];
+      meetings.forEach(m => {
+        if (m.scene === removed.id) {
+          m.scene = "meeting-minutes";
+          m.matchSource = "fallback";
+        }
+      });
+      closeTemplateModal();
+      renderTemplateList();
+      renderMeetingList();
+      renderMeetingStage();
+      showToast(`已删除自定义模板「${removed.name}」`);
+    }
+
     document.addEventListener("click", () => {
+      document.getElementById("regen-menu").classList.add("hidden");
       document.getElementById("copy-menu").classList.add("hidden");
       document.getElementById("more-menu").classList.add("hidden");
       const mp = document.getElementById("mention-pop");
@@ -2963,6 +3245,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     renderMeetingList();
     renderMeetingStage();
     renderKeyPeople();
+    renderTemplateList();
     syncOrbUI();
   </script>
 </body>
