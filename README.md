@@ -58,7 +58,7 @@
 
 ### 阶段 1：最小差异化改造与能力对接（按阶段 0 结果分流）
 - [ ] **分流决策**：若现成插件满足采集可靠性但缺工作流，优先基于本仓库 `.dsh/skills/` 做能力对接；若插件无法保活或仅混音，则采用 `DSH Plugin/Skill + 独立 Windows Recorder (如 OMR)` 架构。
-- [ ] **外部素材导入与邮件一键复制**：支持导入 `.mp4`/`.wav`/`.mp3`（抽音走默认 ASR API）以及 `.txt`/`.md` 会议文字（跳过 ASR 直接生成纪要与 Todo）；支持**一键复制邮件/IM 格式的执行纪要 & Todo**。
+- [ ] **外部素材导入、搜索与邮件一键复制**：支持导入 `.mp4`/`.wav`/`.mp3`（抽音走默认 ASR API）以及 `.txt`/`.md` 会议文字（跳过 ASR 直接生成纪要与 Todo）；支持**会议库关键词搜索（匹配标题、纪要与转写原文）**；支持**一键复制邮件/IM 格式的执行纪要 & Todo**。
 - [ ] **ASR 默认外部 API + 固定总结模型选择**：默认优先使用外部 ASR API（本地 ASR 作为后续可选）；插件设置页支持从 DSH 已配置模型中**固定选择**会后自动总结模型（避免随不同会话模型漂移），设置页单面配置即可。
 - [ ] **对接 `@会议` Tools**：在 Windows 端实现或适配标准会议读取接口（`meeting_list`、`meeting_read_transcript`、`meeting_search`、`meeting_get_evidence`），使 `meeting-workspace` 自动从本地文件回退模式切换为 Tools 模式。
 - [ ] **自定义 ASR Provider & 术语表接入**：支持将 `contracts/glossary.txt` 注入 ASR 热词/后处理管线。
