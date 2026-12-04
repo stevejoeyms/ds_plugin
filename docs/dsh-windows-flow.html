@@ -395,6 +395,67 @@
 
     .rail-actions { display: flex; align-items: center; gap: 4px; }
 
+    .rail-record-btn {
+      width: 100%;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--ink-primary);
+      background: var(--ink-primary);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 550;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: all 0.14s ease;
+    }
+
+    .rail-record-btn:hover { background: #232836; border-color: #232836; }
+
+    .rail-record-btn.live {
+      background: var(--crimson-soft);
+      border-color: #fecdd3;
+      color: var(--crimson);
+      justify-content: space-between;
+    }
+
+    .rail-record-btn.live:hover { background: #ffe4e6; }
+
+    .rail-record-btn.paused {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+      justify-content: space-between;
+    }
+
+    .rail-record-btn.paused:hover { background: #fef3c7; }
+
+    .rail-rec-left { display: inline-flex; align-items: center; gap: 7px; }
+
+    .processing-badge {
+      font-size: 11px;
+      color: var(--accent);
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .processing-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: pulseDot 1.2s ease-in-out infinite;
+    }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.1); }
+    }
+
     .mini-btn {
       height: 26px;
       padding: 0 9px;
@@ -503,7 +564,7 @@
     }
 
     .meeting-header {
-      padding: 20px 32px 0;
+      padding: 42px 32px 0;
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
     }
@@ -512,12 +573,22 @@
       display: flex;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 16px;
-      padding-right: 236px;
+      gap: 20px;
+    }
+
+    .mh-top-left { min-width: 0; flex: 1; position: relative; }
+
+    .mh-top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      position: relative;
+      padding-top: 2px;
     }
 
     .mh-title {
-      margin: 0 0 8px;
+      margin: 0 0 6px;
       font-size: 20px;
       font-weight: 650;
       letter-spacing: -0.025em;
@@ -529,10 +600,29 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px;
-      font-size: 12px;
+      gap: 6px;
+      font-size: 12.5px;
       color: var(--ink-muted);
     }
+
+    .meta-dot { color: var(--border-strong); }
+
+    .meta-tpl-btn {
+      border: none;
+      background: transparent;
+      padding: 2px 6px;
+      margin: -2px 0;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .meta-tpl-btn:hover { background: var(--surface-subtle); color: var(--ink-primary); }
 
     .clean-select {
       height: 25px;
@@ -588,10 +678,30 @@
       justify-content: space-between;
       gap: 12px;
       margin-top: 14px;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
     }
 
-    .mode-tabs { display: flex; align-items: center; gap: 20px; }
+    .mode-tabs { display: flex; align-items: center; gap: 22px; flex-shrink: 0; }
+
+    .ghost-split-btn {
+      height: 28px;
+      padding: 0 9px;
+      margin-bottom: 5px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      transition: all 0.12s ease;
+    }
+
+    .ghost-split-btn:hover { background: var(--surface-subtle); color: var(--ink-primary); }
+    .ghost-split-btn.active-soft { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
 
     .mode-tab {
       position: relative;
@@ -631,86 +741,37 @@
       font-weight: 500;
     }
 
-    /* ================= IN-MEETING NOTES FUSION & TAB ================= */
-    .fusion-bar {
+    /* ================= IN-MEETING HANDNOTES TAB & PROCESSING STATE ================= */
+    .hn-sync-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      padding: 9px 14px;
-      border-radius: 10px;
+      justify-content: flex-end;
+      margin-top: -14px;
+    }
+
+    .processing-card {
       border: 1px solid var(--border);
+      border-radius: 14px;
       background: var(--rail-bg);
-    }
-
-    .fusion-left {
+      padding: 36px 24px;
+      text-align: center;
       display: flex;
+      flex-direction: column;
       align-items: center;
-      gap: 8px;
-      min-width: 0;
-      font-size: 12.5px;
-      color: var(--ink-secondary);
+      gap: 10px;
     }
 
-    .fusion-left svg { color: var(--ink-muted); flex-shrink: 0; }
-    .fusion-bar:not(.off) .fusion-left { color: var(--ink-primary); }
-    .fusion-bar:not(.off) .fusion-left svg { color: var(--accent); }
-
-    .fusion-right {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex-shrink: 0;
+    .processing-spinner {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      border-top-color: var(--accent);
+      animation: spin 0.9s linear infinite;
     }
 
-    .fusion-link {
-      border: none;
-      background: transparent;
-      padding: 2px 4px;
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--ink-secondary);
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      transition: color 0.12s ease;
-    }
-
-    .fusion-link:hover { color: var(--accent); }
-
-    .fusion-toggle-wrap {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--ink-muted);
-    }
-
-    .toggle-switch.sm { width: 32px; height: 18px; }
-    .toggle-switch.sm::after { top: 2px; left: 2px; width: 14px; height: 14px; }
-    .toggle-switch.sm.on::after { transform: translateX(14px); }
-
-    .source-note-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.5px 5.5px;
-      margin-right: 6px;
-      border-radius: 5px;
-      border: 1px solid var(--border);
-      background: var(--surface-subtle);
-      color: var(--ink-secondary);
-      font-size: 10.5px;
-      font-weight: 550;
-      vertical-align: 1px;
-      cursor: pointer;
-      transition: all 0.12s ease;
-    }
-
-    .source-note-pill:hover {
-      background: var(--accent-soft);
-      border-color: var(--accent-border);
-      color: var(--accent);
+    @keyframes spin {
+      to { transform: rotate(360deg); }
     }
 
     .handnote-sheet {
@@ -1375,8 +1436,12 @@
       right: 26px;
       bottom: 26px;
       z-index: 86;
-      width: 332px;
-      max-height: 416px;
+      width: 368px;
+      height: 388px;
+      min-width: 300px;
+      max-width: 580px;
+      min-height: 240px;
+      max-height: 78vh;
       background: rgba(255, 255, 255, 0.98);
       backdrop-filter: blur(18px);
       border: 1px solid var(--border-strong);
@@ -1393,6 +1458,53 @@
       animation: none;
       box-shadow: 0 22px 52px rgba(20, 23, 31, 0.20), 0 0 0 1px rgba(77, 107, 254, 0.22);
     }
+
+    .pad-resize-n {
+      position: absolute;
+      top: 0;
+      left: 14px;
+      right: 14px;
+      height: 5px;
+      cursor: ns-resize;
+      z-index: 4;
+    }
+
+    .pad-resize-s {
+      position: absolute;
+      bottom: 0;
+      left: 14px;
+      right: 18px;
+      height: 5px;
+      cursor: ns-resize;
+      z-index: 4;
+    }
+
+    .pad-resize-w {
+      position: absolute;
+      left: 0;
+      top: 14px;
+      bottom: 14px;
+      width: 5px;
+      cursor: ew-resize;
+      z-index: 4;
+    }
+
+    .pad-resize-se {
+      position: absolute;
+      right: 3px;
+      bottom: 3px;
+      width: 14px;
+      height: 14px;
+      cursor: nwse-resize;
+      z-index: 5;
+      color: #c2cbd9;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: color 0.12s ease;
+    }
+
+    .pad-resize-se:hover { color: var(--accent); }
 
     @keyframes padIn {
       from { opacity: 0; transform: translateY(10px) scale(0.97); }
@@ -1465,8 +1577,7 @@
 
     .note-pad-body {
       flex: 1;
-      min-height: 132px;
-      max-height: 248px;
+      min-height: 120px;
       overflow-y: auto;
       padding: 6px 12px;
       display: flex;
@@ -1800,7 +1911,7 @@
         </button>
         <button class="dsh-nav-item active" id="nav-meetings" onclick="openMeetingsMain()">
           <span class="dsh-nav-left">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="7" x2="8" y2="17"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="16" y1="8" x2="16" y2="16"/><line x1="20" y1="10" x2="20" y2="14"/></svg>
             <span>会议助手</span>
           </span>
           <span class="dsh-nav-badge mono" id="nav-meeting-count">4</span>
@@ -1850,10 +1961,6 @@
         <button class="ghost-icon-btn hidden" id="btn-expand-sidebar" onclick="toggleSidebar()" title="展开侧栏">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
-        <button class="subtle-trigger" onclick="openQuickNoteDemo()" title="打开右下角可置顶的会中速记浮窗（快捷键 Alt+N）">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
-          <span>会中速记窗</span>
-        </button>
         <button class="subtle-trigger" onclick="triggerOrbTeamsAlert()" title="模拟 Microsoft Teams 会议开始，在右下角悬浮微球弹出确认提醒">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
           <span>模拟 Teams 提醒</span>
@@ -1874,6 +1981,10 @@
                 </button>
               </div>
             </div>
+            <button class="rail-record-btn" id="rail-record-btn" onclick="handleRailRecordClick()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              <span>开始录音</span>
+            </button>
             <div class="search-wrap">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
               <input class="search-field" id="meeting-search" type="text" placeholder="搜索标题、纪要或原文..." oninput="renderMeetingList()" />
@@ -1892,50 +2003,27 @@
           <section class="meeting-stage">
             <header class="meeting-header">
               <div class="mh-top">
-                <div>
+                <div class="mh-top-left">
                   <h1 class="mh-title" id="mh-title">BI Dashboard 二期需求评审</h1>
                   <div class="mh-meta">
                     <span class="mono" id="mh-time">2026-12-03 16:30 · 48分钟</span>
-                    <button class="micro-tag source-auto" id="mh-template-source" onclick="toggleRegenMenu(event)" title="点击可切换其他模板重新生成纠偏">自动匹配：需求评审</button>
-                    <span class="micro-tag" id="mh-secondary">+ 技术设计</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="mh-bar">
-                <div class="mode-tabs">
-                  <button class="mode-tab active" id="tab-summary" onclick="setDetailMode('summary')">执行纪要</button>
-                  <button class="mode-tab" id="tab-handnotes" onclick="setDetailMode('handnotes')">会中手记</button>
-                  <button class="mode-tab" id="tab-transcript" onclick="setDetailMode('transcript')">
-                    <span>ASR 转写原文</span>
-                    <span class="readonly-pill">只读</span>
-                  </button>
-                </div>
-
-                <div class="mh-actions">
-                  <button class="btn" id="btn-regen" onclick="toggleRegenMenu(event)" title="选择其他模板重新生成纪要以纠偏">
-                    <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-                    <span>重新生成</span>
-                    <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-
-                  <button class="btn" id="btn-split-toggle" onclick="toggleSplitDrawer()" title="在右侧分栏对照原文与原声">
-                    <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="14" y1="4" x2="14" y2="20"/></svg>
-                    <span>分栏对照</span>
-                  </button>
-
-                  <div class="btn-split-group">
-                    <button class="btn" onclick="copyCleanRichText()" title="复制为不含时间戳的富文本，可直接粘贴进邮件、Word 或 IM">
-                      <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                      <span>复制纪要</span>
-                    </button>
-                    <button class="btn" onclick="toggleCopyMenu(event)" aria-label="更多复制选项">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                    <span class="meta-dot">·</span>
+                    <button class="meta-tpl-btn" id="mh-template-source" onclick="toggleRegenMenu(event)" title="切换纪要模板重新生成">
+                      <span id="mh-template-label">需求评审</span>
+                      <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
                     </button>
                   </div>
+                  <div class="pop-menu hidden" id="regen-menu" style="left:0;right:auto;top:62px;min-width:264px;"></div>
+                </div>
+
+                <div class="mh-top-actions">
+                  <button class="btn" onclick="copyCleanRichText()" title="复制无时间戳富文本，可直接粘贴至邮件或文档">
+                    <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>复制纪要</span>
+                  </button>
 
                   <button class="btn btn-primary" onclick="continueChatWithCurrentMeeting()">
-                    <span>基于此会议继续对话</span>
+                    <span>继续对话</span>
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
                   </button>
 
@@ -1943,26 +2031,28 @@
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                   </button>
 
-                  <div class="pop-menu hidden" id="regen-menu" style="left:0;right:auto;min-width:264px;"></div>
-
-                  <div class="pop-menu hidden" id="copy-menu">
-                    <button class="pop-menu-item" onclick="copyCleanRichText()">
-                      <span>复制富文本（无时间戳）</span>
-                      <span style="font-size:11px;color:var(--accent);">推荐</span>
-                    </button>
-                    <button class="pop-menu-item" onclick="openRichTextPreview()">
-                      <span>预览富文本输出效果</span>
-                    </button>
-                    <button class="pop-menu-item" onclick="copyCleanPlainText()">
-                      <span>仅复制纯净文本（无时间戳）</span>
-                    </button>
-                  </div>
-
-                  <div class="pop-menu hidden" id="more-menu">
+                  <div class="pop-menu hidden" id="more-menu" style="top:36px;">
+                    <button class="pop-menu-item" onclick="openRichTextPreview()">预览富文本输出效果</button>
+                    <button class="pop-menu-item" onclick="copyCleanPlainText()">复制纯净文本（无时间戳）</button>
+                    <div class="pop-menu-sep"></div>
+                    <button class="pop-menu-item" onclick="toggleRegenMenu(event)">切换模板重新生成</button>
                     <button class="pop-menu-item" onclick="reprocess('asr')">应用术语表重新转写</button>
-                    <button class="pop-menu-item" onclick="exportTranscript()">导出只读原文 (.txt)</button>
+                    <button class="pop-menu-item" onclick="exportTranscript()">导出转写原文 (.txt)</button>
                   </div>
                 </div>
+              </div>
+
+              <div class="mh-bar">
+                <div class="mode-tabs">
+                  <button class="mode-tab active" id="tab-summary" onclick="setDetailMode('summary')">会议纪要</button>
+                  <button class="mode-tab" id="tab-handnotes" onclick="setDetailMode('handnotes')">会中手记</button>
+                  <button class="mode-tab" id="tab-transcript" onclick="setDetailMode('transcript')">转写原文</button>
+                </div>
+
+                <button class="ghost-split-btn" id="btn-split-toggle" onclick="toggleSplitDrawer()" title="在右侧分栏对照原文与原声">
+                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="14" y1="4" x2="14" y2="20"/></svg>
+                  <span>分栏对照</span>
+                </button>
               </div>
             </header>
 
@@ -1974,8 +2064,7 @@
           <aside class="split-drawer hidden" id="split-drawer">
             <div class="split-head">
               <div style="display:flex;align-items:center;gap:7px;">
-                <span style="font-size:13px;font-weight:600;">ASR 转写原文与原声</span>
-                <span class="readonly-pill">只读</span>
+                <span style="font-size:13px;font-weight:600;">转写原文与原声</span>
               </div>
               <button class="ghost-icon-btn" style="width:26px;height:26px;" onclick="closeSplitDrawer()">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -2183,6 +2272,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
   <div class="orb-anchor" id="orb-anchor">
     <!-- ALWAYS-ON-TOP FLOATING IN-MEETING NOTE PAD -->
     <section class="note-pad hidden" id="note-pad" aria-label="会中速记">
+      <div class="pad-resize-n" data-resize="n" title="拖拽调整高度"></div>
+      <div class="pad-resize-s" data-resize="s" title="拖拽调整高度"></div>
+      <div class="pad-resize-w" data-resize="w" title="拖拽调整宽度"></div>
       <div class="note-pad-head" id="note-pad-head" title="按住顶部可自由拖动位置">
         <div class="note-pad-title-wrap">
           <span class="cap-dot" id="pad-dot"></span>
@@ -2192,7 +2284,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         </div>
         <div class="note-pad-head-actions">
           <div style="display:flex;align-items:center;gap:3px;" id="pad-rec-controls"></div>
-          <button class="pad-icon-btn" onclick="minimizeNotePad()" title="缩小为悬浮球" aria-label="缩小为悬浮球">
+          <button class="pad-icon-btn" onclick="minimizeNotePad()" title="缩小为长条" aria-label="缩小为长条">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
         </div>
@@ -2208,6 +2300,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
           </button>
         </div>
       </div>
+      <div class="pad-resize-se" data-resize="se" title="拖拽调整大小">
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><line x1="9" y1="4" x2="4" y2="9"/><line x1="9" y1="7.5" x2="7.5" y2="9"/></svg>
+      </div>
     </section>
 
     <div class="orb-dock-row">
@@ -2217,12 +2312,12 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         <span class="cap-dot" id="cap-dot"></span>
         <span class="mono" style="font-size:13px;font-weight:600;min-width:42px;" id="cap-timer">00:00</span>
         <span class="vol-meter hidden" id="cap-vol-meter" title="音量正常"><span></span><span></span><span></span><span></span><span></span></span>
-        <button class="cap-btn primary" id="cap-primary" onclick="toggleRecording()">开始录音</button>
-        <button class="cap-btn hidden" id="cap-pause" onclick="togglePause()">暂停</button>
-        <button class="cap-btn" id="cap-note-btn" onclick="openNotePad(true)" title="打开会中速记（Alt+N）">
+        <button class="cap-btn hidden" id="cap-note-btn" onclick="openNotePad(true)" title="打开会中速记（Alt+N）">
           <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
           <span>速记</span>
         </button>
+        <button class="cap-btn hidden" id="cap-pause" onclick="togglePause()">暂停</button>
+        <button class="cap-btn primary" id="cap-primary" onclick="toggleRecording()">开始录音</button>
         <button class="cap-collapse" onclick="collapseOrb()" title="收起成微球">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
@@ -2346,7 +2441,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
           <div class="composer-left">
             <button class="circle-plus" onclick="toggleMentionPop(event)" title="关联会议或添加上下文">+</button>
             <button class="composer-meta-btn" style="color:var(--ink-secondary);" onclick="toggleMentionPop(event)">
-              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="10" x2="4" y2="14"/><line x1="8" y1="7" x2="8" y2="17"/><line x1="12" y1="4" x2="12" y2="20"/><line x1="16" y1="8" x2="16" y2="16"/><line x1="20" y1="10" x2="20" y2="14"/></svg>
               <span>关联会议</span>
             </button>
             <button class="composer-meta-btn" style="color:var(--ink-secondary);" onclick="showToast('权限：工作区内修改')">
@@ -2438,6 +2533,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         title: "BI Dashboard 二期需求评审",
         group: "today",
         timeLabel: "16:30",
+        durationLabel: "48分钟",
         fullTime: "2026-12-03 16:30 · 48分钟",
         durationSec: 2880,
         scene: "meeting-requirements-review",
@@ -2445,9 +2541,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         secondaryScene: "技术设计",
         summaryByScene: {
           "meeting-requirements-review": [
-            { text: "二期报表保留现有指标口径，不改动历史数据计算逻辑。", ts: "02:18-02:45", lineId: "tx-2" },
+            { text: "二期报表保留现有指标口径，不改动历史数据计算逻辑，发布前需额外完成财务部季度口径的 T-1 回归校验。", ts: "02:18-02:45", lineId: "tx-2" },
             { text: "新增华东、华南两个大区维度权限过滤。", ts: "08:30", lineId: "tx-5" },
-            { text: "首页右上角挂载 AI-Agent 问答入口仅为初步建议，未拍板确认。", ts: "05:10", lineId: "tx-4" },
+            { text: "首页右上角挂载 AI-Agent 问答入口仅为初步建议，未拍板确认；若三期落地需同步评估大模型问答的大区数据隔离。", ts: "05:10", lineId: "tx-4" },
             { text: "两项会后行动项存在负责人或截止时间待确认，已按事实规则显式标注。", ts: "11:20", lineId: "tx-6" }
           ],
           "meeting-minutes": [
@@ -2475,7 +2571,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         ],
         actions: [
           { id: "a-1", task: "更新 BRD 中的新指标定义说明", owner: "待确认", due: "待确认", ts: "11:20-11:45", lineId: "tx-6", done: false },
-          { id: "a-2", task: "找数据团队确认 UAT 测试环境数据源可用性", owner: "待确认", due: "本周五", ts: "14:00", lineId: "tx-8", done: false }
+          { id: "a-2", task: "找数据团队确认 UAT 测试环境数据源可用性及脱敏测试库权限申请流程", owner: "陈明", due: "本周五", ts: "14:00", lineId: "tx-8", done: false }
         ],
         notes: [
           { tag: "未拍板建议", caution: true, text: "是否在首页右上角挂载 AI-Agent 问答入口？（Speaker C 建议，会后评估）", ts: "05:10", lineId: "tx-4" },
@@ -2505,6 +2601,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         title: "某客户数据中台澄清会",
         group: "today",
         timeLabel: "14:00",
+        durationLabel: "35分钟",
         fullTime: "2026-12-03 14:00 · 35分钟",
         durationSec: 2100,
         scene: "meeting-client-discovery",
@@ -2513,7 +2610,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         summaryByScene: {
           "meeting-client-discovery": [
             { text: "客户核心痛点：跨区域财务对账依赖手工导出 CSV，每月耗时 3 天。", ts: "03:12", lineId: "c-1" },
-            { text: "强合规约束：生产库只允许走只读备库，严禁白天高峰期全表扫描。", ts: "12:40", lineId: "c-2" },
+            { text: "强合规约束：生产库只允许走只读备库，严禁白天慢查询与全表扫描，ETL 调度窗口锁定 01:00–05:00。", ts: "12:40", lineId: "c-2" },
             { text: "确认下周二交付第一版字段映射清单供客户 IT 复核。", ts: "26:10", lineId: "c-3" }
           ]
         },
@@ -2543,6 +2640,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         title: "导出引擎 HTTP/2 超时复盘",
         group: "yesterday",
         timeLabel: "昨天 10:00",
+        durationLabel: "42分钟",
         fullTime: "2026-12-02 10:00 · 42分钟",
         durationSec: 2520,
         scene: "meeting-tech-design",
@@ -2551,7 +2649,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         summaryByScene: {
           "meeting-tech-design": [
             { text: "根因定位：网关 HTTP/2 空闲流超时为 60s，低于大报表同步导出峰值耗时 95s。", ts: "06:20", lineId: "t-1" },
-            { text: "架构决策：超 10 万行导出改为异步任务 + 轮询下载，同步接口上限锁定 30s。", ts: "18:45", lineId: "t-2" }
+            { text: "架构决策：超 10 万行导出改为异步任务 + 轮询下载（附带进度条与失败重试通知），同步接口上限锁定 30s。", ts: "18:45", lineId: "t-2" }
           ]
         },
         decisions: [
@@ -2579,6 +2677,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         title: "Q4 项目交付周例会",
         group: "earlier",
         timeLabel: "11-28 15:00",
+        durationLabel: "25分钟",
         fullTime: "2026-11-28 15:00 · 25分钟",
         durationSec: 1500,
         scene: "meeting-project-sync",
@@ -2639,6 +2738,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     let focusedUserNoteId = null;
     let editingUserNoteId = null;
     let volMeterInterval = null;
+    let pendingGenTimers = {};
 
     function getActiveMeeting() {
       return meetings.find(m => m.id === activeMeetingId) || meetings[0];
@@ -2751,6 +2851,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         if (!items.length) return;
         html += `<div class="group-cap">${g.label}</div>`;
         items.forEach(m => {
+          const isProc = m.status === "processing";
           html += `
             <button class="m-item ${m.id === activeMeetingId ? "active" : ""}" onclick="selectMeeting('${m.id}')">
               <div class="m-item-title">
@@ -2758,8 +2859,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
                 ${m.isNew ? '<span class="blue-dot"></span>' : ""}
               </div>
               <div class="m-item-meta">
-                <span class="mono">${esc(m.timeLabel)}</span>
-                <span>${esc(getTemplateName(m.scene))}</span>
+                ${isProc
+                  ? `<span class="processing-badge"><span class="processing-dot"></span>纪要生成中…</span>`
+                  : `<span class="mono">${esc(m.timeLabel)}${m.durationLabel ? " · " + esc(m.durationLabel) : ""}</span>`}
               </div>
             </button>
           `;
@@ -2792,6 +2894,8 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         splitOpen = false;
         syncSplitUI();
       }
+      const splitBtn = document.getElementById("btn-split-toggle");
+      if (splitBtn) splitBtn.classList.toggle("hidden", mode === "transcript");
       renderMeetingStage();
     }
 
@@ -2831,59 +2935,65 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       return "summary";
     }
 
-    function getIncludedUserNotes(m) {
-      if (m.includeUserNotes === false) return [];
-      return m.userNotes || [];
-    }
-
     function getEffectiveSummaryItems(m) {
-      const base = (m.summaryByScene[m.scene] || Object.values(m.summaryByScene)[0] || []).map(s => ({ ...s, fromUserNote: false }));
-      const extra = getIncludedUserNotes(m)
-        .filter(n => inferNoteBucket(n.text) === "summary")
-        .map(n => ({ text: n.text, ts: n.ts, lineId: n.lineId, fromUserNote: true, userNoteId: n.id }));
-      return [...base, ...extra];
+      return m.summaryByScene[m.scene] || Object.values(m.summaryByScene)[0] || [];
     }
 
     function getEffectiveDecisions(m) {
-      const base = (m.decisions || []).map(d => ({ ...d, fromUserNote: false }));
-      const extra = getIncludedUserNotes(m)
-        .filter(n => inferNoteBucket(n.text) === "decision")
-        .map(n => ({ statement: n.text.replace(/^已确定[：:]\s*/, ""), ts: n.ts, lineId: n.lineId, fromUserNote: true, userNoteId: n.id }));
-      return [...base, ...extra];
+      return m.decisions || [];
     }
 
     function getEffectiveActions(m) {
-      const base = (m.actions || []).map(a => ({ ...a, fromUserNote: false }));
-      const extra = getIncludedUserNotes(m)
-        .filter(n => inferNoteBucket(n.text) === "action")
-        .map(n => ({
-          id: "un-act-" + n.id,
-          userNoteId: n.id,
-          task: n.text,
-          owner: n.owner || "待确认",
-          due: n.due || "待确认",
-          ts: n.ts,
-          lineId: n.lineId,
-          done: !!n.done,
-          fromUserNote: true
-        }));
-      return [...base, ...extra];
+      return m.actions || [];
     }
 
     function getEffectiveOpenNotes(m) {
-      const base = (m.notes || []).map(n => ({ ...n, fromUserNote: false }));
-      const extra = getIncludedUserNotes(m)
-        .filter(n => inferNoteBucket(n.text) === "question")
-        .map(n => ({
-          tag: "手记",
-          caution: false,
-          text: n.text,
-          ts: n.ts,
-          lineId: n.lineId,
-          fromUserNote: true,
-          userNoteId: n.id
-        }));
-      return [...base, ...extra];
+      return m.notes || [];
+    }
+
+    function foldNotesIntoMeetingSummary(m) {
+      const notes = m.userNotes || [];
+      if (!notes.length) return;
+      const curSum = m.summaryByScene[m.scene] || Object.values(m.summaryByScene)[0] || [];
+      const existingSum = new Set(curSum.map(x => x.text));
+      const existingDec = new Set((m.decisions || []).map(x => x.statement));
+      const existingAct = new Set((m.actions || []).map(x => x.task));
+      const existingOpen = new Set((m.notes || []).map(x => x.text));
+
+      notes.forEach(n => {
+        const bucket = inferNoteBucket(n.text);
+        if (bucket === "decision") {
+          const stmt = n.text.replace(/^已确定[：:]\s*/, "");
+          if (!existingDec.has(stmt)) {
+            m.decisions.push({ statement: stmt, ts: n.ts, lineId: n.lineId });
+            existingDec.add(stmt);
+          }
+        } else if (bucket === "action") {
+          if (!existingAct.has(n.text)) {
+            m.actions.push({
+              id: "act-" + n.id,
+              task: n.text,
+              owner: n.owner || "待确认",
+              due: n.due || "待确认",
+              ts: n.ts,
+              lineId: n.lineId,
+              done: !!n.done
+            });
+            existingAct.add(n.text);
+          }
+        } else if (bucket === "question") {
+          if (!existingOpen.has(n.text)) {
+            m.notes.push({ tag: "待确认", caution: true, text: n.text, ts: n.ts, lineId: n.lineId });
+            existingOpen.add(n.text);
+          }
+        } else {
+          if (!existingSum.has(n.text)) {
+            curSum.push({ text: n.text, ts: n.ts, lineId: n.lineId });
+            existingSum.add(n.text);
+          }
+        }
+      });
+      m.summaryByScene[m.scene] = curSum;
     }
 
     function findClosestLineId(m, sec) {
@@ -2901,29 +3011,22 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       const m = getActiveMeeting();
       document.getElementById("mh-title").textContent = m.title;
       document.getElementById("mh-time").textContent = m.fullTime;
-      const srcEl = document.getElementById("mh-template-source");
-      const tplName = getTemplateName(m.scene);
-      if (m.matchSource === "fallback") {
-        srcEl.className = "micro-tag source-fallback";
-        srcEl.textContent = "默认兜底：" + tplName;
-      } else if (m.matchSource === "manual") {
-        srcEl.className = "micro-tag source-manual";
-        srcEl.textContent = "已切换模板：" + tplName;
-      } else {
-        srcEl.className = "micro-tag source-auto";
-        srcEl.textContent = "自动匹配：" + tplName;
-      }
-      const secTag = document.getElementById("mh-secondary");
-      if (m.secondaryScene) {
-        secTag.textContent = "+ " + m.secondaryScene;
-        secTag.classList.remove("hidden");
-      } else {
-        secTag.classList.add("hidden");
-      }
+      const tplLbl = document.getElementById("mh-template-label");
+      if (tplLbl) tplLbl.textContent = m.status === "processing" ? "生成中" : getTemplateName(m.scene);
 
       const body = document.getElementById("stage-body");
 
       if (detailMode === "transcript") {
+        if (m.status === "processing") {
+          body.innerHTML = `
+            <div class="processing-card">
+              <div class="processing-spinner"></div>
+              <div style="font-size:14px;font-weight:600;color:var(--ink-primary);">正在转写录音原文…</div>
+              <div style="font-size:12.5px;color:var(--ink-muted);">完成后可查看完整逐字稿并回听原声</div>
+            </div>
+          `;
+          return;
+        }
         const filtered = m.transcript.filter(line => !txSearchQuery || line.text.toLowerCase().includes(txSearchQuery.toLowerCase()));
         body.innerHTML = `
           <div class="asr-toolbar">
@@ -2994,6 +3097,23 @@ WASAPI => Windows音频会话API, wasapi</textarea>
               <button class="mini-btn" onclick="addPostMeetingNote()">添加</button>
             </div>
           </div>
+          ${m.notesDirty && m.status !== "processing" ? `
+            <div class="hn-sync-row">
+              <button class="btn" onclick="syncNotesToSummary()">根据最新手记更新纪要</button>
+            </div>
+          ` : ""}
+        `;
+        return;
+      }
+
+      if (m.status === "processing") {
+        body.innerHTML = `
+          <div class="processing-card">
+            <div class="processing-spinner"></div>
+            <div style="font-size:14.5px;font-weight:600;color:var(--ink-primary);">正在转写并生成会议纪要…</div>
+            <div style="font-size:12.5px;color:var(--ink-muted);">你可以先查看会中手记或切去处理其他任务，生成完成后会主动提醒</div>
+            ${(m.userNotes || []).length ? `<button class="btn" style="margin-top:4px;" onclick="setDetailMode('handnotes')">先看会中手记</button>` : ""}
+          </div>
         `;
         return;
       }
@@ -3002,26 +3122,8 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       const decisions = getEffectiveDecisions(m);
       const actions = getEffectiveActions(m);
       const openNotes = getEffectiveOpenNotes(m);
-      const allUserNotes = m.userNotes || [];
-      const fusionOn = m.includeUserNotes !== false;
 
       body.innerHTML = `
-        ${allUserNotes.length ? `
-          <div class="fusion-bar ${fusionOn ? "" : "off"}">
-            <div class="fusion-left">
-              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
-              <span>${fusionOn ? "已融入会中手记" : "未融入会中手记"}</span>
-            </div>
-            <div class="fusion-right">
-              <button class="fusion-link" onclick="setDetailMode('handnotes')">查看手记 →</button>
-              <div class="fusion-toggle-wrap">
-                <span>融入纪要</span>
-                <button class="toggle-switch sm ${fusionOn ? "on" : ""}" onclick="toggleMeetingNotesFusion()" aria-label="开关会中手记融入纪要"></button>
-              </div>
-            </div>
-          </div>
-        ` : ""}
-
         <div>
           <div class="sec-head">
             <span class="sec-label">核心摘要</span>
@@ -3031,7 +3133,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
             ${summaries.map(s => `
               <li class="bullet-row">
                 <span class="bullet-dot"></span>
-                <span>${s.fromUserNote ? `<button class="source-note-pill" onclick="jumpToUserNote('${s.userNoteId}')" title="查看原始手记">手记</button>` : ""}${esc(s.text)}${s.lineId ? `<button class="ts-anchor" onclick="jumpToEvidence('${s.lineId}', '${esc(s.ts)}')">${esc(s.ts)}</button>` : `<span class="ts-anchor" style="cursor:default;">${esc(s.ts)}</span>`}</span>
+                <span>${esc(s.text)}${s.lineId ? `<button class="ts-anchor" onclick="jumpToEvidence('${s.lineId}', '${esc(s.ts)}')">${esc(s.ts)}</button>` : `<span class="ts-anchor" style="cursor:default;">${esc(s.ts)}</span>`}</span>
               </li>
             `).join("")}
           </ul>
@@ -3047,7 +3149,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
               <div class="stack-row">
                 <div class="stack-left">
                   <span class="ok-pill">已确认</span>
-                  <span>${d.fromUserNote ? `<button class="source-note-pill" onclick="jumpToUserNote('${d.userNoteId}')" title="查看原始手记">手记</button>` : ""}${esc(d.statement)}</span>
+                  <span>${esc(d.statement)}</span>
                 </div>
                 ${d.lineId ? `<button class="ts-anchor" onclick="jumpToEvidence('${d.lineId}', '${esc(d.ts)}')">${esc(d.ts)}</button>` : `<span class="ts-anchor" style="cursor:default;">${esc(d.ts)}</span>`}
               </div>
@@ -3066,7 +3168,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
                 <div class="stack-left">
                   <input type="checkbox" class="todo-cb" ${a.done ? "checked" : ""} onchange="toggleTodo('${a.id}')" />
                   <div>
-                    <div class="todo-title ${a.done ? "done" : ""}">${a.fromUserNote ? `<button class="source-note-pill" onclick="jumpToUserNote('${a.userNoteId}')" title="查看原始手记">手记</button>` : ""}${esc(a.task)}</div>
+                    <div class="todo-title ${a.done ? "done" : ""}">${esc(a.task)}</div>
                     <div class="todo-meta-row">
                       <button class="inline-chip ${a.owner === "待确认" ? "warn" : ""}" onclick="openFieldPop(event, '${a.id}', 'owner')">负责人：${esc(a.owner)}</button>
                       <button class="inline-chip ${a.due === "待确认" ? "warn" : ""}" onclick="openFieldPop(event, '${a.id}', 'due')">截止：${esc(a.due)}</button>
@@ -3089,9 +3191,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
               ${openNotes.map(n => `
                 <div class="note-row">
                   <div>
-                    ${n.fromUserNote
-                      ? `<button class="source-note-pill" onclick="jumpToUserNote('${n.userNoteId}')" title="查看原始手记">手记</button>`
-                      : `<span class="note-badge ${n.caution ? "warn" : ""}">${esc(n.tag)}</span>`}
+                    <span class="note-badge ${n.caution ? "warn" : ""}">${esc(n.tag)}</span>
                     <span>${esc(n.text)}</span>
                   </div>
                   ${n.lineId ? `<button class="ts-anchor" onclick="jumpToEvidence('${n.lineId}', '${esc(n.ts)}')">${esc(n.ts)}</button>` : `<span class="ts-anchor" style="cursor:default;">${esc(n.ts)}</span>`}
@@ -3184,12 +3284,12 @@ WASAPI => Windows音频会话API, wasapi</textarea>
 
     function toggleRegenMenu(e) {
       e.stopPropagation();
-      document.getElementById("copy-menu").classList.add("hidden");
       document.getElementById("more-menu").classList.add("hidden");
       const menu = document.getElementById("regen-menu");
       const m = getActiveMeeting();
+      if (m.status === "processing") return;
       menu.innerHTML = `
-        <div class="pop-menu-head">选择模板重新生成（纠偏）</div>
+        <div class="pop-menu-head">切换模板重新生成</div>
         ${templates.map(t => `
           <button class="pop-menu-item" onclick="regenerateWithTemplate('${t.id}')">
             <div style="min-width:0;display:flex;flex-direction:column;gap:1px;">
@@ -3220,9 +3320,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       }
       renderMeetingList();
       renderMeetingStage();
-      showToast(getIncludedUserNotes(m).length
-        ? `已结合会中手记，按「${tpl.name}」重新生成纪要`
-        : `已用固定模型 (${model}) 按「${tpl.name}」模板重新生成纪要`);
+      showToast(`已按「${tpl.name}」模板重新生成纪要（${model}）`);
     }
 
     function jumpToTemplateSettings() {
@@ -3307,7 +3405,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     }
 
     async function copyCleanRichText() {
-      document.getElementById("copy-menu").classList.add("hidden");
+      document.getElementById("more-menu").classList.add("hidden");
       const { html, plain } = buildCleanOutputs(getActiveMeeting());
       try {
         if (navigator.clipboard && window.ClipboardItem) {
@@ -3338,14 +3436,14 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     }
 
     async function copyCleanPlainText() {
-      document.getElementById("copy-menu").classList.add("hidden");
+      document.getElementById("more-menu").classList.add("hidden");
       const { plain } = buildCleanOutputs(getActiveMeeting());
       try { await navigator.clipboard.writeText(plain); } catch {}
       showToast("已复制纯净文本纪要（无时间戳）");
     }
 
     function openRichTextPreview() {
-      document.getElementById("copy-menu").classList.add("hidden");
+      document.getElementById("more-menu").classList.add("hidden");
       const { html } = buildCleanOutputs(getActiveMeeting());
       document.getElementById("richtext-preview-body").innerHTML = html;
       document.getElementById("richtext-modal").classList.remove("hidden");
@@ -3355,16 +3453,8 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       document.getElementById("richtext-modal").classList.add("hidden");
     }
 
-    function toggleCopyMenu(e) {
-      e.stopPropagation();
-      document.getElementById("more-menu").classList.add("hidden");
-      document.getElementById("regen-menu").classList.add("hidden");
-      document.getElementById("copy-menu").classList.toggle("hidden");
-    }
-
     function toggleMoreMenu(e) {
       e.stopPropagation();
-      document.getElementById("copy-menu").classList.add("hidden");
       document.getElementById("regen-menu").classList.add("hidden");
       document.getElementById("more-menu").classList.toggle("hidden");
     }
@@ -3435,14 +3525,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       closeInlinePop();
     }
 
-    /* ================= HANDNOTES TAB & SUMMARY FUSION ACTIONS ================= */
-    function toggleMeetingNotesFusion() {
-      const m = getActiveMeeting();
-      m.includeUserNotes = m.includeUserNotes === false ? true : false;
-      renderMeetingStage();
-      showToast(m.includeUserNotes ? "已融入会中手记" : "已关闭手记融入");
-    }
-
+    /* ================= HANDNOTES TAB ACTIONS ================= */
     function autoResizeInlineTa(el) {
       el.style.height = "auto";
       el.style.height = Math.min(120, el.scrollHeight) + "px";
@@ -3488,8 +3571,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         const txt = ta.value.trim();
         if (txt && txt !== note.text) {
           note.text = txt;
+          m.notesDirty = true;
           renderMeetingList();
-          showToast("已更新并同步至纪要");
+          showToast("手记已更新");
         }
       }
       renderMeetingStage();
@@ -3498,6 +3582,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     function deleteUserNote(noteId) {
       const m = getActiveMeeting();
       m.userNotes = (m.userNotes || []).filter(n => n.id !== noteId);
+      m.notesDirty = true;
       if (editingUserNoteId === noteId) editingUserNoteId = null;
       renderMeetingList();
       renderMeetingStage();
@@ -3522,10 +3607,18 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         ...(inferNoteBucket(txt) === "action" ? { owner: "待确认", due: "待确认", done: false } : {})
       };
       m.userNotes.push(newNote);
-      m.includeUserNotes = true;
+      m.notesDirty = true;
       focusedUserNoteId = newNote.id;
       renderMeetingList();
       renderMeetingStage();
+    }
+
+    function syncNotesToSummary() {
+      const m = getActiveMeeting();
+      foldNotesIntoMeetingSummary(m);
+      m.notesDirty = false;
+      setDetailMode("summary");
+      showToast("已结合最新手记更新会议纪要");
     }
 
     function openSpeakerPop(e, rawSpeaker) {
@@ -3774,6 +3867,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       const capDot = document.getElementById("cap-dot");
       const capPrimary = document.getElementById("cap-primary");
       const capPause = document.getElementById("cap-pause");
+      const capNoteBtn = document.getElementById("cap-note-btn");
       const capVol = document.getElementById("cap-vol-meter");
       const orbNoteDot = document.getElementById("orb-note-dot");
 
@@ -3793,6 +3887,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         capPrimary.className = "cap-btn danger";
         capPause.textContent = "暂停";
         capPause.classList.remove("hidden");
+        if (capNoteBtn) capNoteBtn.classList.remove("hidden");
         if (capVol) { capVol.classList.remove("hidden", "paused"); capVol.title = "音量正常"; }
       } else if (recState === "paused") {
         orb.classList.add("paused");
@@ -3802,6 +3897,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         capPrimary.className = "cap-btn danger";
         capPause.textContent = "继续";
         capPause.classList.remove("hidden");
+        if (capNoteBtn) capNoteBtn.classList.remove("hidden");
         if (capVol) { capVol.classList.remove("hidden"); capVol.classList.add("paused"); capVol.title = "已暂停"; }
       } else {
         micIcon.classList.remove("hidden");
@@ -3809,11 +3905,52 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         capPrimary.textContent = "开始录音";
         capPrimary.className = "cap-btn primary";
         capPause.classList.add("hidden");
+        if (capNoteBtn) capNoteBtn.classList.add("hidden");
         if (capVol) capVol.classList.add("hidden");
       }
 
       if (orbNoteDot) orbNoteDot.classList.toggle("hidden", liveNotes.length === 0);
+      syncRailRecordBtn();
       renderNotePad();
+    }
+
+    function syncRailRecordBtn() {
+      const btn = document.getElementById("rail-record-btn");
+      if (!btn) return;
+      if (recState === "recording") {
+        btn.className = "rail-record-btn live";
+        btn.innerHTML = `
+          <span class="rail-rec-left">
+            <span class="cap-dot live"></span>
+            <span>录音中 <span class="mono" id="rail-rec-timer">${fmt(recSec)}</span></span>
+          </span>
+          <span class="vol-meter" title="音量正常"><span></span><span></span><span></span><span></span><span></span></span>
+        `;
+      } else if (recState === "paused") {
+        btn.className = "rail-record-btn paused";
+        btn.innerHTML = `
+          <span class="rail-rec-left">
+            <span class="cap-dot paused"></span>
+            <span>已暂停 <span class="mono" id="rail-rec-timer">${fmt(recSec)}</span></span>
+          </span>
+          <span class="vol-meter paused" title="已暂停"><span></span><span></span><span></span><span></span><span></span></span>
+        `;
+      } else {
+        btn.className = "rail-record-btn";
+        btn.innerHTML = `
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span>开始录音</span>
+        `;
+      }
+    }
+
+    function handleRailRecordClick() {
+      if (recState === "idle" || recState === "done") {
+        toggleRecording();
+        openNotePad(true);
+      } else {
+        openNotePad(true);
+      }
     }
 
     /* ================= ALWAYS-ON-TOP FLOATING NOTE PAD ================= */
@@ -3823,6 +3960,10 @@ WASAPI => Windows音频会话API, wasapi</textarea>
     }
 
     function openNotePad(shouldFocus = true) {
+      if (recState !== "recording" && recState !== "paused") {
+        showToast("请先开始录音，即可随时打开会中速记");
+        return;
+      }
       hideOrbBubble();
       notePadOpen = true;
       orbExpanded = false;
@@ -3837,16 +3978,9 @@ WASAPI => Windows音频会话API, wasapi</textarea>
 
     function minimizeNotePad() {
       notePadOpen = false;
-      orbExpanded = false;
+      orbExpanded = true;
       editingLiveNoteId = null;
       syncOrbUI();
-    }
-
-    function openQuickNoteDemo() {
-      if (recState === "idle" || recState === "done") {
-        toggleRecording();
-      }
-      openNotePad(true);
     }
 
     function autoResizePadInput(el) {
@@ -3997,6 +4131,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       if (recState === "idle" || recState === "done") {
         recState = "recording";
         recSec = 0;
+        orbExpanded = true;
         document.getElementById("cap-timer").textContent = "00:00";
         document.getElementById("orb-mini-timer").textContent = "00:00";
         document.getElementById("micro-orb").classList.remove("teams-ping");
@@ -4009,6 +4144,8 @@ WASAPI => Windows音频会话API, wasapi</textarea>
             const t = fmt(recSec);
             document.getElementById("cap-timer").textContent = t;
             document.getElementById("orb-mini-timer").textContent = t;
+            const railTimer = document.getElementById("rail-rec-timer");
+            if (railTimer) railTimer.textContent = t;
             if (notePadOpen) {
               const padTimer = document.getElementById("pad-timer");
               if (padTimer) padTimer.textContent = t;
@@ -4019,6 +4156,8 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       } else {
         clearInterval(recInterval);
         stopVolMeter();
+        const totalSec = Math.max(30, recSec);
+        const mins = Math.max(1, Math.ceil(recSec / 60));
         recState = "done";
         orbExpanded = false;
         const capturedNotes = liveNotes.map(n => ({ ...n }));
@@ -4029,68 +4168,110 @@ WASAPI => Windows音频会话API, wasapi</textarea>
 
         const newId = "m-rec-" + Date.now();
         lastRecordedId = newId;
-        const baseTranscript = [
-          { id: "r-1", ts: "00:04", sec: 4, speaker: "Speaker A", text: "双轨录音测试正常，系统声音和麦克风已经独立保存。" },
-          { id: "r-2", ts: "00:12", sec: 12, speaker: "Speaker B", text: "好的，会后直接把纪要和手记整理在一起发邮件就行。" }
-        ];
-        capturedNotes.forEach(n => {
-          let best = baseTranscript[0];
-          let diff = Math.abs(best.sec - (n.sec || 0));
-          baseTranscript.forEach(line => {
-            const d = Math.abs(line.sec - (n.sec || 0));
-            if (d < diff) { best = line; diff = d; }
-          });
-          n.lineId = best.id;
-        });
 
         meetings.unshift({
           id: newId,
-          title: "刚刚录制的线上会议",
+          title: "处理中的会议",
+          status: "processing",
           group: "today",
           timeLabel: "刚刚",
-          fullTime: `今天 刚刚 · ${Math.max(1, Math.ceil(recSec / 60))}分钟`,
-          durationSec: Math.max(30, recSec),
+          durationLabel: `${mins}分钟`,
+          fullTime: `今天 刚刚 · ${mins}分钟`,
+          durationSec: totalSec,
           scene: "meeting-minutes",
           matchSource: "fallback",
           secondaryScene: "",
-          isNew: true,
-          summaryByScene: {
-            "meeting-minutes": [
-              { text: "双轨音频（系统声 + 麦克风）已独立落盘，并通过外部 ASR API 完成转写与术语表校准。", ts: "00:04", lineId: "r-1" },
-              { text: "已按固定总结模型生成结构化纪要，支持随时切换场景模板重生成。", ts: "00:12", lineId: "r-2" }
-            ]
-          },
-          decisions: [
-            { statement: "原始双轨录音与 ASR 原文保持只读保护。", ts: "00:04", lineId: "r-1" }
-          ],
-          actions: [
-            { id: "ra-" + Date.now(), task: "审阅新会议纪要并发送给与会成员", owner: "待确认", due: "今天下班前", ts: "00:12", lineId: "r-2", done: false }
-          ],
+          isNew: false,
+          summaryByScene: { "meeting-minutes": [] },
+          decisions: [],
+          actions: [],
           notes: [],
-          includeUserNotes: true,
           userNotes: capturedNotes,
           speakerMap: {},
-          transcript: baseTranscript
+          transcript: []
         });
         renderMeetingList();
+        showToast("录音已保存，正在后台生成会议纪要…");
 
-        const noteSub = capturedNotes.length
-          ? `录音与会中手记已合并生成纪要。`
-          : `录音已保存并生成纪要。`;
-
-        showOrbBubble(`
-          <div class="orb-bubble-title">
-            <span>纪要已生成</span>
-            <button class="ghost-icon-btn" style="width:22px;height:22px;" onclick="hideOrbBubble()">×</button>
-          </div>
-          <div class="orb-bubble-sub">${noteSub}</div>
-          <div class="orb-bubble-actions">
-            <button class="btn" style="height:27px;" onclick="hideOrbBubble()">稍后</button>
-            ${capturedNotes.length ? `<button class="btn" style="height:27px;" onclick="openLastRecorded('handnotes')">查看手记</button>` : ""}
-            <button class="btn btn-primary" style="height:27px;" onclick="openLastRecorded('summary')">查看纪要</button>
-          </div>
-        `);
+        pendingGenTimers[newId] = setTimeout(() => {
+          completeMeetingGeneration(newId);
+        }, 3500);
       }
+    }
+
+    function completeMeetingGeneration(meetingId) {
+      delete pendingGenTimers[meetingId];
+      const m = meetings.find(x => x.id === meetingId);
+      if (!m) return;
+
+      const baseTranscript = [
+        { id: "r-1", ts: "00:04", sec: 4, speaker: "Speaker A", text: "今天主要同步一下下阶段的交付节奏与关键依赖，大家把风险点都摆到桌面上。" },
+        { id: "r-2", ts: "00:14", sec: 14, speaker: "Speaker B", text: "好的，会后直接把会议纪要和行动项发出来，各团队按节点跟进。" }
+      ];
+      (m.userNotes || []).forEach(n => {
+        let best = baseTranscript[0];
+        let diff = Math.abs(best.sec - (n.sec || 0));
+        baseTranscript.forEach(line => {
+          const d = Math.abs(line.sec - (n.sec || 0));
+          if (d < diff) { best = line; diff = d; }
+        });
+        n.lineId = best.id;
+      });
+
+      const firstNote = (m.userNotes || [])[0];
+      const inferredTitle = firstNote
+        ? (firstNote.text.replace(/[，。！？：:,.!?].*$/, "").slice(0, 14) + "同步会")
+        : "线上同步会议";
+
+      m.title = inferredTitle;
+      m.status = "ready";
+      m.isNew = activeMeetingId !== meetingId;
+      m.transcript = baseTranscript;
+      m.summaryByScene = {
+        "meeting-minutes": [
+          { text: "对齐了下一阶段交付节奏与关键跨团队依赖，并梳理了当前主要关注点。", ts: "00:04", lineId: "r-1" },
+          { text: "确认会后按统一纪要同步行动项，由各相关负责人按节点推进。", ts: "00:14", lineId: "r-2" }
+        ]
+      };
+      m.decisions = [
+        { statement: "各团队按本次同步的交付节奏推进，风险点提前在周内拉齐。", ts: "00:04", lineId: "r-1" }
+      ];
+      m.actions = [
+        { id: "ra-" + Date.now(), task: "审阅并同步本次会议纪要给与会成员", owner: "待确认", due: "今天下班前", ts: "00:14", lineId: "r-2", done: false }
+      ];
+      m.notes = [];
+      foldNotesIntoMeetingSummary(m);
+      m.notesDirty = false;
+
+      renderMeetingList();
+      if (activeMeetingId === meetingId) renderMeetingStage();
+
+      if (recState !== "recording" && recState !== "paused") {
+        document.getElementById("micro-orb").classList.add("teams-ping");
+      }
+      showOrbBubble(`
+        <div class="orb-bubble-title">
+          <span>纪要已生成</span>
+          <button class="ghost-icon-btn" style="width:22px;height:22px;" onclick="dismissGeneratedBubble()">×</button>
+        </div>
+        <div class="orb-bubble-sub">「${esc(m.title)}」的会议纪要已准备好。</div>
+        <div class="orb-bubble-actions">
+          <button class="btn" style="height:27px;" onclick="dismissGeneratedBubble()">稍后</button>
+          <button class="btn btn-primary" style="height:27px;" onclick="openGeneratedMeeting('${meetingId}')">查看纪要</button>
+        </div>
+      `);
+    }
+
+    function dismissGeneratedBubble() {
+      document.getElementById("micro-orb").classList.remove("teams-ping");
+      hideOrbBubble();
+    }
+
+    function openGeneratedMeeting(meetingId) {
+      dismissGeneratedBubble();
+      openMeetingsMain();
+      selectMeeting(meetingId);
+      setDetailMode("summary");
     }
 
     function togglePause() {
@@ -4224,6 +4405,68 @@ WASAPI => Windows音频会话API, wasapi</textarea>
       });
     })();
 
+    (function initNotePadResize() {
+      const pad = document.getElementById("note-pad");
+      let mode = null, startX = 0, startY = 0, startRect = null;
+
+      pad.querySelectorAll("[data-resize]").forEach(handle => {
+        handle.addEventListener("mousedown", e => {
+          mode = handle.getAttribute("data-resize");
+          startX = e.clientX;
+          startY = e.clientY;
+          startRect = pad.getBoundingClientRect();
+          pad.style.left = startRect.left + "px";
+          pad.style.top = startRect.top + "px";
+          pad.style.width = startRect.width + "px";
+          pad.style.height = startRect.height + "px";
+          pad.style.right = "auto";
+          pad.style.bottom = "auto";
+          pad.classList.add("dragging");
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      });
+
+      window.addEventListener("mousemove", e => {
+        if (!mode || !startRect) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const minW = 300, maxW = Math.min(580, window.innerWidth - 24);
+        const minH = 240, maxH = Math.min(Math.round(window.innerHeight * 0.78), window.innerHeight - 24);
+
+        if (mode === "se") {
+          const w = Math.max(minW, Math.min(maxW, Math.min(startRect.width + dx, window.innerWidth - startRect.left - 12)));
+          const h = Math.max(minH, Math.min(maxH, Math.min(startRect.height + dy, window.innerHeight - startRect.top - 12)));
+          pad.style.width = w + "px";
+          pad.style.height = h + "px";
+        } else if (mode === "s") {
+          const h = Math.max(minH, Math.min(maxH, Math.min(startRect.height + dy, window.innerHeight - startRect.top - 12)));
+          pad.style.height = h + "px";
+        } else if (mode === "n") {
+          const maxGrow = startRect.top - 12;
+          const delta = Math.max(-maxGrow, Math.min(startRect.height - minH, dy));
+          const nextH = Math.min(maxH, startRect.height - delta);
+          const actualDelta = startRect.height - nextH;
+          pad.style.top = (startRect.top + actualDelta) + "px";
+          pad.style.height = nextH + "px";
+        } else if (mode === "w") {
+          const maxGrow = startRect.left - 12;
+          const delta = Math.max(-maxGrow, Math.min(startRect.width - minW, dx));
+          const nextW = Math.min(maxW, startRect.width - delta);
+          const actualDelta = startRect.width - nextW;
+          pad.style.left = (startRect.left + actualDelta) + "px";
+          pad.style.width = nextW + "px";
+        }
+      });
+
+      window.addEventListener("mouseup", () => {
+        if (!mode) return;
+        mode = null;
+        startRect = null;
+        pad.classList.remove("dragging");
+      });
+    })();
+
     document.addEventListener("keydown", e => {
       if (e.altKey && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
@@ -4259,6 +4502,7 @@ WASAPI => Windows音频会话API, wasapi</textarea>
         title: isMedia ? "Q1 架构同步会（导入录像）" : "移动端离线缓存评审（导入文字）",
         group: "today",
         timeLabel: "刚刚导入",
+        durationLabel: "10分钟",
         fullTime: isMedia ? "今天 · 录像自动抽音 ASR 导入" : "今天 · 文字稿直出纪要",
         durationSec: 600,
         scene: "meeting-requirements-review",
@@ -4469,7 +4713,6 @@ WASAPI => Windows音频会话API, wasapi</textarea>
 
     document.addEventListener("click", () => {
       document.getElementById("regen-menu").classList.add("hidden");
-      document.getElementById("copy-menu").classList.add("hidden");
       document.getElementById("more-menu").classList.add("hidden");
       const mp = document.getElementById("mention-pop");
       if (mp) mp.classList.add("hidden");
