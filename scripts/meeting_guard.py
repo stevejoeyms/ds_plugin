@@ -33,6 +33,7 @@ REQUIRED_MEETING_SKILLS = {
 }
 
 TIMESTAMP_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
+USER_NOTE_TS_RE = re.compile(r"^(\d{1,2}:\d{2}(-\d{1,2}:\d{2})?|会前|会后)$")
 MEANINGFUL_TEXT_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
 
 
@@ -270,6 +271,32 @@ def _require_non_empty_str(val: Any, field_name: str, code: str = "ERR_SCHEMA_VI
     return val.strip()
 
 
+def _validate_evidence(item: Dict[str, Any], idx: int, kind: str, has_user_notes: bool) -> None:
+    raw_source = item.get("evidence_source")
+    if raw_source is None:
+        source = "transcript"
+    elif raw_source not in {"transcript", "user_note"}:
+        raise GuardError("ERR_SCHEMA_VIOLATION", f"{kind}[{idx}].evidence_source 必须为 'transcript' 或 'user_note'")
+    else:
+        source = raw_source
+
+    if source == "user_note" and not has_user_notes:
+        raise GuardError(
+            "ERR_MISSING_EVIDENCE",
+            f"{kind}[{idx}] 声明 evidence_source='user_note' 但产物缺少有效 user_notes (R-FACT-05)",
+        )
+
+    ts = _require_non_empty_str(item.get("evidence_timestamp"), f"{kind}[{idx}].evidence_timestamp", "ERR_MISSING_EVIDENCE")
+    if source == "user_note":
+        if not USER_NOTE_TS_RE.fullmatch(ts):
+            raise GuardError(
+                "ERR_MISSING_EVIDENCE",
+                f"{kind}[{idx}] 的手记时间戳仅允许 MM:SS、MM:SS-MM:SS、'会前' 或 '会后' (R-FACT-03/05)",
+            )
+    elif not TIMESTAMP_RE.search(ts):
+        raise GuardError("ERR_MISSING_EVIDENCE", f"{kind}[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
+
+
 def validate_artifact(
     artifact: Dict[str, Any],
     transcript_text: Optional[str] = None,
@@ -356,15 +383,30 @@ def validate_artifact(
                 "decisions 与 action_items 同时为空且未在 explicit_empty_reason 中显式声明 ERR_NO_EXTRACTABLE_ITEMS",
             )
 
+    user_notes_texts: List[str] = []
+    if "user_notes" in artifact:
+        raw_notes = artifact["user_notes"]
+        if not isinstance(raw_notes, list):
+            raise GuardError("ERR_SCHEMA_VIOLATION", "user_notes 必须为列表")
+        for idx, note in enumerate(raw_notes):
+            if not isinstance(note, dict):
+                raise GuardError("ERR_SCHEMA_VIOLATION", f"user_notes[{idx}] 必须为对象")
+            _require_non_empty_str(note.get("id"), f"user_notes[{idx}].id")
+            _require_non_empty_str(note.get("ts"), f"user_notes[{idx}].ts")
+            note_text = _require_non_empty_str(note.get("text"), f"user_notes[{idx}].text")
+            if "line_id" in note and note["line_id"] is not None:
+                _require_non_empty_str(note["line_id"], f"user_notes[{idx}].line_id")
+            user_notes_texts.append(note_text)
+    combined_user_notes_text = "\n".join(user_notes_texts)
+    has_user_notes = bool(user_notes_texts)
+
     for idx, dec in enumerate(decisions):
         if not isinstance(dec, dict):
             raise GuardError("ERR_SCHEMA_VIOLATION", f"decisions[{idx}] 必须为对象")
         _require_non_empty_str(dec.get("statement"), f"decisions[{idx}].statement")
         if dec.get("status") != "已确认":
             raise GuardError("ERR_SCHEMA_VIOLATION", f"decisions[{idx}].status 必须为 '已确认' (R-FACT-01)")
-        ts = _require_non_empty_str(dec.get("evidence_timestamp"), f"decisions[{idx}].evidence_timestamp", "ERR_MISSING_EVIDENCE")
-        if not TIMESTAMP_RE.search(ts):
-            raise GuardError("ERR_MISSING_EVIDENCE", f"decisions[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
+        _validate_evidence(dec, idx, "decisions", has_user_notes)
 
     for idx, item in enumerate(action_items):
         if not isinstance(item, dict):
@@ -378,14 +420,12 @@ def validate_artifact(
                 f"action_items[{idx}] 的 owner/due_date 不能为空，未明确必须标为 '待确认' (R-FACT-02)",
             )
         owner = raw_owner.strip()
-        ts = _require_non_empty_str(item.get("evidence_timestamp"), f"action_items[{idx}].evidence_timestamp", "ERR_MISSING_EVIDENCE")
-        if not TIMESTAMP_RE.search(ts):
-            raise GuardError("ERR_MISSING_EVIDENCE", f"action_items[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
+        _validate_evidence(item, idx, "action_items", has_user_notes)
         if transcript_text and owner != "待确认":
-            if owner not in transcript_text and owner not in allowed_mapped_owners:
+            if owner not in transcript_text and owner not in allowed_mapped_owners and owner not in combined_user_notes_text:
                 raise GuardError(
                     "ERR_UNCONFIRMED_FABRICATION",
-                    f"action_items[{idx}].owner='{owner}' 未在转写原文中出现且未在 user_speaker_map 显式核实，疑似编造 (R-FACT-02/04)",
+                    f"action_items[{idx}].owner='{owner}' 未在转写原文、user_speaker_map 或 user_notes 中出现，疑似编造 (R-FACT-02/04/05)",
                 )
 
     for idx, q in enumerate(open_questions):
@@ -416,6 +456,14 @@ def validate_prototype_html(html_path: Path = DEFAULT_PROTOTYPE_PATH) -> Dict[st
         "toggleRecording",
         "triggerOrbTeamsAlert",
         "snav-templates",
+        "openNotePad",
+        "minimizeNotePad",
+        "foldNotesIntoMeetingSummary",
+        "completeMeetingGeneration",
+        "syncRailRecordBtn",
+        "initNotePadResize",
+        "tab-handnotes",
+        "note-pad",
     ]
     missing = [m for m in required_markers if m not in html_text]
     if missing:

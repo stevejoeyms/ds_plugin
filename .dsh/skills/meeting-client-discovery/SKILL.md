@@ -12,7 +12,7 @@ metadata:
 本技能面向咨询、BA 与售前沟通场景，重点区分“客户陈述的痛点/现状”与“客户真正需要的结果”，并沉淀高质量的二次澄清问题清单。
 
 ## 1. SSOT 规则遵循
-严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`，输出字段对齐 `contracts/meeting-artifact.schema.json`。
+严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`，输出字段对齐 `contracts/meeting-artifact.schema.json`。若提供 `user_notes`，自然融合进纪要与访谈区块并保持与转写原文隔离。
 
 ## 2. 场景专属输出区块
 除标准执行摘要、已确认决策、行动事项与未决问题外，必须额外输出：

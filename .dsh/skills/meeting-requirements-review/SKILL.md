@@ -12,7 +12,7 @@ metadata:
 本技能面向产品经理、BA 与业务分析场景，核心目标是将评审讨论精准拆解为“已确认基线”与“待澄清假设”，防止把未拍板的口头想法直接写入正式需求文档。
 
 ## 1. SSOT 规则遵循
-严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`，输出字段对齐 `contracts/meeting-artifact.schema.json`。
+严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`，输出字段对齐 `contracts/meeting-artifact.schema.json`。若提供 `user_notes`，自然融合进纪要与需求区块并保持与转写原文隔离。
 
 ## 2. 场景专属输出区块
 除标准执行摘要、已确认决策、行动事项与未决问题外，必须额外输出以下需求专属区块：

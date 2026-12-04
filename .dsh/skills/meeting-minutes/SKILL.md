@@ -12,7 +12,7 @@ metadata:
 本技能负责生成面向执行的短纪要，不平均流水账式概括所有闲聊，而是沉淀可直接用于后续追踪的事实资产。
 
 ## 1. SSOT 规则遵循
-严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`，输出结构对齐 `contracts/meeting-artifact.schema.json`。
+严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`，输出结构对齐 `contracts/meeting-artifact.schema.json`。若提供 `user_notes`，自然融合进纪要各区块并保持与转写原文隔离。
 
 ## 2. 默认输出结构（执行导向）
 1. **核心摘要（Executive Summary）**：3～5 条高密度结论，说明会议目的、核心结论与当前状态。

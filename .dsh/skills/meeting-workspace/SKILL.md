@@ -13,7 +13,7 @@ metadata:
 
 ## 1. 唯一权威契约（SSOT）
 在任何处理前，必须读取并严格遵守以下项目基线文件（禁止自行编造或覆盖规则）：
-- 事实防幻觉与错误码字典：`contracts/meeting-rules.json`（强制执行规则：`R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`）
+- 事实防幻觉与错误码字典：`contracts/meeting-rules.json`（强制执行规则：`R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`）
 - 结构化产物契约：`contracts/meeting-artifact.schema.json`
 - 术语规范化映射表：`contracts/glossary.txt`（仅使用 `=>` 分隔符）
 
@@ -21,7 +21,7 @@ metadata:
 按以下优先级获取会议内容，严禁在工具缺失时编造内容：
 1. **环境工具优先**：探测当前 DSH 会话是否已注入会议读取/检索工具（如会议列表、转写读取、证据片段检索等）；若可用，**先读取会议元数据与摘要**，仅在需要核对细节时按时间段/关键词按需拉取原文。
 2. **本地文件回退**：若当前环境尚无会议插件工具（例如离线处理或 Mac 开发阶段），直接读取用户提供的本地 `.md` / `.txt` / `.json` 转写文件或对话内粘贴文本。
-3. **只读保护**：严禁修改、覆盖或删除原始音频与原始转写文本文件。
+3. **只读保护与会中手记双源隔离**：严禁修改、覆盖或删除原始音频与原始转写原文（`transcript`）；若同时传入用户会前/会中/会后手记（`user_notes`），须作为第二输入源独立保留，自然融合进「会议纪要」的摘要、决策、行动项或未决问题，不额外堆砌来源徽章；若手记仅为疑问或未定想法，严禁升格为已确认决策（`R-FACT-01` / `R-FACT-05`）。
 
 ## 3. 脏输入拦截与渐进式读取（Fail-Closed）
 - 若输入为空、仅含空白或无有效发言内容，立即中止并报告 `ERR_EMPTY_TRANSCRIPT` / `ERR_INVALID_TRANSCRIPT`。
@@ -46,9 +46,10 @@ metadata:
 3. 若置信度不足，显式降级为 `meeting-minutes` 并提示用户确认会议类型。
 
 **自定义模板、关键人与输出形态边界**：
-1. 当用户选择自定义纪要模板或通过「重新生成 ▾」切换模板纠偏时，可输出 `scene_type: "custom"`（或对应内置场景 ID）并附带 `template_id`、`template_name`、`template_source`（`"auto"` | `"manual"`），仍必须严格遵守 `R-FACT-01`~`R-FACT-04`。
+1. 当用户选择自定义纪要模板或通过「重新生成 ▾」切换模板纠偏时，可输出 `scene_type: "custom"`（或对应内置场景 ID）并附带 `template_id`、`template_name`、`template_source`（`"auto"` | `"manual"`），仍必须严格遵守 `R-FACT-01`~`R-FACT-05`。
 2. 设置页维护的 `key_contacts`（常用关键人名单）仅作候选上下文提示，**严禁模型擅自将 `key_contacts` 写入 `user_speaker_map`**；仅当用户显式核实标注后才可引用。
-3. 面向邮件/IM 的“复制纪要”可剥离时间戳以保持排版干净，但结构化产物 JSON 仍必须保留 `evidence_timestamp` 以满足 `R-FACT-03` 与原声定位回听。
+3. 面向邮件/IM 的“复制纪要”可剥离时间戳以保持排版干净，但结构化产物 JSON 仍必须保留 `evidence_timestamp`（转写来源强制 `MM:SS`，`evidence_source="user_note"` 允许 `"会前"`/`"会后"`/`MM:SS`）以满足 `R-FACT-03`、`R-FACT-05` 与原声定位回听。
+4. 端侧呈现对齐「会议纪要 / 会中手记 / 转写原文」三标签极简结构。
 
 ## 5. 产物校验（Gate）
-若输出为结构化 JSON 产物，建议通过 `python3 scripts/meeting_guard.py validate-artifact --artifact <out.json>` 自检，确保无空负载放行、无缺失时间戳或违反 `R-FACT-01`~`R-FACT-04` 的情况。
+若输出为结构化 JSON 产物，建议通过 `python3 scripts/meeting_guard.py validate-artifact --artifact <out.json>` 自检，确保无空负载放行、无缺失时间戳或违反 `R-FACT-01`~`R-FACT-05` 的情况。

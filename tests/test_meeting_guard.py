@@ -56,13 +56,13 @@ class TestMeetingGuard(unittest.TestCase):
                 d = skills_dir / name
                 d.mkdir(parents=True)
                 (d / "SKILL.md").write_text(
-                    f"---\nname: {name}\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04\n",
+                    f"---\nname: {name}\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04 R-FACT-05\n",
                     encoding="utf-8",
                 )
             # 1) 制造悬空规则 ID
             bad = skills_dir / "meeting-minutes" / "SKILL.md"
             bad.write_text(
-                "---\nname: meeting-minutes\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04 R-FACT-99\n",
+                "---\nname: meeting-minutes\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04 R-FACT-05 R-FACT-99\n",
                 encoding="utf-8",
             )
             with self.assertRaises(GuardError) as ctx:
@@ -71,12 +71,21 @@ class TestMeetingGuard(unittest.TestCase):
 
             # 2) 制造 name 与目录名不匹配
             bad.write_text(
-                "---\nname: wrong-name\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04\n",
+                "---\nname: wrong-name\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04 R-FACT-05\n",
                 encoding="utf-8",
             )
             with self.assertRaises(GuardError) as ctx2:
                 validate_skills(skills_dir=skills_dir)
             self.assertEqual(ctx2.exception.code, "ERR_SSOT_DRIFT")
+
+            # 3) 缺失已注册规则 R-FACT-05
+            bad.write_text(
+                "---\nname: meeting-minutes\ndescription: ok\n---\nR-FACT-01 R-FACT-02 R-FACT-03 R-FACT-04\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(GuardError) as ctx3:
+                validate_skills(skills_dir=skills_dir)
+            self.assertEqual(ctx3.exception.code, "ERR_SSOT_DRIFT")
 
     # --- SC-MS-02: Golden 正例与防空载/防幻觉反例 ---
     def test_sc_ms_02_golden_artifact_pass(self) -> None:
@@ -288,23 +297,95 @@ class TestMeetingGuard(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             bad_html = Path(tmp) / "bad.html"
+            markers_stub = (
+                "function openMeetingSettings(){} function openTemplateModal(){} "
+                "function buildCleanOutputs(){} function toggleRecording(){} "
+                "function triggerOrbTeamsAlert(){} function openNotePad(){} "
+                "function minimizeNotePad(){} function foldNotesIntoMeetingSummary(){} "
+                "function completeMeetingGeneration(){} function syncRailRecordBtn(){} "
+                "function initNotePadResize(){} const x='snav-templates tab-handnotes note-pad';"
+            )
             # 1) 违规暴露 Gate 徽章
             bad_html.write_text(
-                "<html><body><span>Gate 已校验</span></body><script>function openMeetingSettings(){} function openTemplateModal(){} function buildCleanOutputs(){} function toggleRecording(){} function triggerOrbTeamsAlert(){} const x='snav-templates';</script></html>",
+                f"<html><body><span>Gate 已校验</span></body><script>{markers_stub}</script></html>",
                 encoding="utf-8",
             )
             with self.assertRaises(GuardError) as ctx_badge:
                 validate_prototype_html(bad_html)
             self.assertEqual(ctx_badge.exception.code, "ERR_SCHEMA_VIOLATION")
+            self.assertIn("工程状态标签", ctx_badge.exception.message)
 
             # 2) JS 语法错误
             bad_html.write_text(
-                "<html><body></body><script>function openMeetingSettings(){ openTemplateModal(); buildCleanOutputs(); toggleRecording(); triggerOrbTeamsAlert(); const x='snav-templates'; const broken = (;</script></html>",
+                f"<html><body></body><script>{markers_stub} const broken = (;</script></html>",
                 encoding="utf-8",
             )
             with self.assertRaises(GuardError) as ctx_js:
                 validate_prototype_html(bad_html)
             self.assertEqual(ctx_js.exception.code, "ERR_SCHEMA_VIOLATION")
+            self.assertIn("语法校验失败", ctx_js.exception.message)
+
+    def test_sc_ms_02_user_notes_fusion_and_adversarial(self) -> None:
+        tx = GOLDEN_TX.read_text(encoding="utf-8")
+        base = json.loads(GOLDEN_ART.read_text(encoding="utf-8"))
+
+        # 正例: user_notes 含手记人名 "陈明" 且允许 evidence_source="user_note" 使用 "会后"
+        fused = copy.deepcopy(base)
+        fused["user_notes"] = [
+            {"id": "un-1", "ts": "会后", "text": "跟进：找陈明拿测试库脱敏数据申请流程"}
+        ]
+        fused["action_items"].append(
+            {
+                "task": "找陈明拿测试库脱敏数据申请流程",
+                "owner": "陈明",
+                "due_date": "待确认",
+                "evidence_source": "user_note",
+                "evidence_timestamp": "会后",
+            }
+        )
+        self.assertEqual(validate_artifact(fused, transcript_text=tx)["status"], "PASS")
+
+        # 反例 1: 无 user_notes 时伪造 evidence_source="user_note"
+        spoof_empty = copy.deepcopy(fused)
+        del spoof_empty["user_notes"]
+        with self.assertRaises(GuardError) as ctx_spoof:
+            validate_artifact(spoof_empty, transcript_text=tx)
+        self.assertEqual(ctx_spoof.exception.code, "ERR_MISSING_EVIDENCE")
+
+        # 反例 2: transcript 来源写 "会后"
+        bad_tx_ts = copy.deepcopy(fused)
+        bad_tx_ts["action_items"][-1]["evidence_source"] = "transcript"
+        with self.assertRaises(GuardError) as ctx_tx_ts:
+            validate_artifact(bad_tx_ts, transcript_text=tx)
+        self.assertEqual(ctx_tx_ts.exception.code, "ERR_MISSING_EVIDENCE")
+
+        # 反例 3: 非法 evidence_source 枚举
+        bad_src = copy.deepcopy(fused)
+        bad_src["action_items"][-1]["evidence_source"] = "guess"
+        with self.assertRaises(GuardError) as ctx_src:
+            validate_artifact(bad_src, transcript_text=tx)
+        self.assertEqual(ctx_src.exception.code, "ERR_SCHEMA_VIOLATION")
+
+        # 反例 4: 畸形 user_notes（空 text）
+        bad_note = copy.deepcopy(fused)
+        bad_note["user_notes"][0]["text"] = "   "
+        with self.assertRaises(GuardError) as ctx_note:
+            validate_artifact(bad_note, transcript_text=tx)
+        self.assertEqual(ctx_note.exception.code, "ERR_SCHEMA_VIOLATION")
+
+        # 反例 5: 编造既不在转写也不在手记中的 owner
+        bad_owner = copy.deepcopy(fused)
+        bad_owner["action_items"][-1]["owner"] = "王五"
+        with self.assertRaises(GuardError) as ctx_owner:
+            validate_artifact(bad_owner, transcript_text=tx)
+        self.assertEqual(ctx_owner.exception.code, "ERR_UNCONFIRMED_FABRICATION")
+
+        # 反例 6: user_note 宽松模糊时间戳字符串 ("会后大概") 必须拒绝
+        fuzzy_ts = copy.deepcopy(fused)
+        fuzzy_ts["action_items"][-1]["evidence_timestamp"] = "会后大概"
+        with self.assertRaises(GuardError) as ctx_fuzzy:
+            validate_artifact(fuzzy_ts, transcript_text=tx)
+        self.assertEqual(ctx_fuzzy.exception.code, "ERR_MISSING_EVIDENCE")
 
 
 if __name__ == "__main__":

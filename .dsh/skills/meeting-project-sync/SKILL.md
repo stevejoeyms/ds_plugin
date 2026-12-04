@@ -12,7 +12,7 @@ metadata:
 本技能面向项目推进与交付例会，聚焦“偏差、阻塞、依赖与承诺”，过滤纯状态播报中的冗余信息。
 
 ## 1. SSOT 规则遵循
-严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`，输出字段对齐 `contracts/meeting-artifact.schema.json`。
+严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`，输出字段对齐 `contracts/meeting-artifact.schema.json`。若提供 `user_notes`，自然融合进纪要与进度区块并保持与转写原文隔离。
 
 ## 2. 场景专属输出区块
 除标准执行摘要、已确认决策、行动事项与未决问题外，必须额外输出：

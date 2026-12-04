@@ -19,6 +19,10 @@
     "R-FACT-04": {
       "title": "匿名说话人标签未核实前严禁猜名",
       "description": "转写稿中的 \"Speaker A\"、\"Speaker B\"、\"未确认\" 等匿名标签，除非原文明确自我介绍或被点名确认，或由用户在界面显式核实标注（user_speaker_map），否则不得擅自替换为真实姓名；设置页 key_contacts 仅作候选提示，严禁模型擅自写入 user_speaker_map。"
+    },
+    "R-FACT-05": {
+      "title": "会中手记独立隔离、可信融合与防升格",
+      "description": "用户会中/会前/会后手记（user_notes）必须与只读转写原文隔离存储；作为显式人工输入，手记允许补充背景、行动项负责人与截止日期（evidence_source=\"user_note\" 时时间戳可为 \"会前\"、\"会后\" 或 MM:SS），自然融合进纪要且不在界面堆砌来源徽章；但手记中的疑问或未定想法严禁升格为已确认决策。"
     }
   },
   "error_codes": {

@@ -62,7 +62,18 @@
         "properties": {
           "statement": { "type": "string", "minLength": 1 },
           "status": { "type": "string", "enum": ["已确认"] },
-          "evidence_timestamp": { "type": "string", "pattern": "\\d{1,2}:\\d{2}" }
+          "evidence_source": { "type": "string", "enum": ["transcript", "user_note"] },
+          "evidence_timestamp": { "type": "string", "minLength": 1 }
+        },
+        "if": {
+          "properties": { "evidence_source": { "const": "user_note" } },
+          "required": ["evidence_source"]
+        },
+        "then": {
+          "properties": { "evidence_timestamp": { "pattern": "^(\\d{1,2}:\\d{2}(-\\d{1,2}:\\d{2})?|会前|会后)$" } }
+        },
+        "else": {
+          "properties": { "evidence_timestamp": { "pattern": "\\d{1,2}:\\d{2}" } }
         }
       }
     },
@@ -75,7 +86,18 @@
           "task": { "type": "string", "minLength": 1 },
           "owner": { "type": "string", "minLength": 1 },
           "due_date": { "type": "string", "minLength": 1 },
-          "evidence_timestamp": { "type": "string", "pattern": "\\d{1,2}:\\d{2}" }
+          "evidence_source": { "type": "string", "enum": ["transcript", "user_note"] },
+          "evidence_timestamp": { "type": "string", "minLength": 1 }
+        },
+        "if": {
+          "properties": { "evidence_source": { "const": "user_note" } },
+          "required": ["evidence_source"]
+        },
+        "then": {
+          "properties": { "evidence_timestamp": { "pattern": "^(\\d{1,2}:\\d{2}(-\\d{1,2}:\\d{2})?|会前|会后)$" } }
+        },
+        "else": {
+          "properties": { "evidence_timestamp": { "pattern": "\\d{1,2}:\\d{2}" } }
         }
       }
     },
@@ -91,10 +113,23 @@
         }
       }
     },
+    "user_notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "ts", "text"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "ts": { "type": "string", "minLength": 1 },
+          "text": { "type": "string", "minLength": 1 },
+          "line_id": { "type": ["string", "null"], "minLength": 1 }
+        }
+      }
+    },
     "explicit_empty_reason": { "type": "string" },
     "ssot_rule_refs": {
       "type": "array",
-      "minItems": 4,
+      "minItems": 5,
       "items": { "type": "string" }
     }
   }

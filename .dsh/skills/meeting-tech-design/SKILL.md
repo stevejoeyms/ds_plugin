@@ -12,7 +12,7 @@ metadata:
 本技能面向研发架构评审与故障复盘场景，重点沉淀“为什么选 A 不选 B”的决策依据、接口/性能/安全硬约束以及可落地的改进项。
 
 ## 1. SSOT 规则遵循
-严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`，输出字段对齐 `contracts/meeting-artifact.schema.json`。
+严格遵守 `contracts/meeting-rules.json` 中的 `R-FACT-01`、`R-FACT-02`、`R-FACT-03`、`R-FACT-04`、`R-FACT-05`，输出字段对齐 `contracts/meeting-artifact.schema.json`。若提供 `user_notes`，自然融合进纪要与架构区块并保持与转写原文隔离。
 
 ## 2. 场景专属输出区块
 除标准执行摘要、已确认决策、行动事项与未决问题外，必须额外输出：
