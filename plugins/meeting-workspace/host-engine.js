@@ -98,6 +98,39 @@ export async function transcribeWave(ctx, data, signal) {
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const selected = (snapshot, id) => snapshot?.providers?.find(p => p.id === id);
 
+function externalAsrConfig(settings) {
+  const baseUrl = nonempty(settings?.externalAsrBaseUrl) ? settings.externalAsrBaseUrl.trim().replace(/\/+$/, '') : '';
+  const apiKey = nonempty(settings?.externalAsrApiKey) ? settings.externalAsrApiKey.trim() : '';
+  const model = nonempty(settings?.externalAsrModel) ? settings.externalAsrModel.trim() : '';
+  if (!/^https?:\/\//i.test(baseUrl)) throw Error('请在会议设置中填写有效的外部 ASR API Base URL（http/https）。');
+  if (!apiKey) throw Error('请在会议设置中填写外部 ASR API Key。');
+  if (!model) throw Error('请在会议设置中填写外部 ASR 模型名称（如 whisper-1）。');
+  return { baseUrl, apiKey, model };
+}
+
+async function transcribeExternalChunk(cfg, wavBuffer, signal) {
+  const form = new FormData();
+  form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'chunk.wav');
+  form.append('model', cfg.model);
+  form.append('response_format', 'json');
+  const res = await fetch(cfg.baseUrl + '/audio/transcriptions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + cfg.apiKey },
+    body: form,
+    signal,
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw Error('外部 ASR 请求失败（HTTP ' + res.status + '）：' + body.slice(0, 180));
+  }
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('application/json')) {
+    const data = await res.json();
+    return typeof data?.text === 'string' ? data.text : '';
+  }
+  return await res.text();
+}
+
 export async function listEngineOptions(ctx) {
   const speech = ctx.get('speechToText');
   const asrProviders = (speech?.listProviders?.() ?? speech?.snapshot?.()?.providers ?? [])
@@ -185,9 +218,13 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
   });
   const id = settings?.asrProvider;
   if (!nonempty(id)) throw Error('请在会议设置中选择 ASR 提供方。');
+  const isExternalApi = id === 'external-api';
+  const extCfg = isExternalApi ? externalAsrConfig(settings) : null;
   const allowAudioUpload = settings.allowAudioUpload === true, mix = settings.mixTracks === true && inputs.length > 1;
-  const speech = ctx.get('speechToText');
-  const initial = requireSpeechProvider(selected(speech?.snapshot?.(), id), id, allowAudioUpload);
+  const speech = isExternalApi ? null : ctx.get('speechToText');
+  const initial = isExternalApi
+    ? { id: 'external-api', location: 'external-api', languages: ['auto'] }
+    : requireSpeechProvider(selected(speech?.snapshot?.(), id), id, allowAudioUpload);
   const location = initial.location;
   const language = initial.languages?.includes('auto') ? 'auto' : initial.languages?.[0] ?? 'auto';
   const opened = [];
@@ -199,6 +236,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
     }
     const key = createHash('sha256').update(JSON.stringify([
       id, location, language, mix, SAMPLE_RATE, CHUNK_SAMPLES,
+      ...(extCfg ? [extCfg.baseUrl, extCfg.model] : []),
       opened.map(t => [t.id, t.offset, t.identity]),
     ])).digest('hex');
     const cp = checkpoint && Object.keys(checkpoint).length ? checkpoint : { version: 1, key, next: 0, lines: [] };
@@ -207,7 +245,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       throw Error('转写检查点不匹配。音轨、设置或格式已更改，请重新开始转写。');
     }
     const lines = [...cp.lines];
-    let cursor = 0, ready = false;
+    let cursor = 0, ready = isExternalApi;
     for (const window of (mix ? mixedWindows(opened) : separateWindows(opened))) {
       signal.throwIfAborted();
       const current = cursor++;
@@ -223,11 +261,16 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
         pcm = await track.read(first - track.offset, count, signal);
       } else pcm = await mixWindow(opened, first, count, signal);
       signal.throwIfAborted();
-      const spec = speech.resolve({ providerId: id, audio: encodeWave(pcm), language });
-      if (requireSpeechProvider(spec?.provider?.info, id, allowAudioUpload).location !== location) {
-        throw Error('选定的 ASR 提供方位置已更改。');
+      let text = '';
+      if (isExternalApi) {
+        text = await transcribeExternalChunk(extCfg, encodeWave(pcm), signal);
+      } else {
+        const spec = speech.resolve({ providerId: id, audio: encodeWave(pcm), language });
+        if (requireSpeechProvider(spec?.provider?.info, id, allowAudioUpload).location !== location) {
+          throw Error('选定的 ASR 提供方位置已更改。');
+        }
+        ({ text } = await speech.transcribe(spec, signal));
       }
-      const { text } = await speech.transcribe(spec, signal);
       signal.throwIfAborted();
       if (nonempty(text)) {
         const channel = !mix && opened.length > 1 ? '音轨' + (index + 1) + '：' : '';

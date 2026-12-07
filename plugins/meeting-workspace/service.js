@@ -11,7 +11,7 @@ import { createTeamsMonitor } from './teams-monitor.js';
 import { transcribeTracks, generateMinutes, listEngineOptions } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
 
-const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false });
+const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'' });
 const policyKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','glossaryText'];
 const noCtrl = s => typeof s === 'string' && !/[\x00-\x1f\x7f]/.test(s);
 const noCtrlMultiline = s => typeof s === 'string' && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s);
@@ -123,7 +123,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
     if (payload.settings != null) {
       const input = payload.settings;
       if (typeof input !== 'object' || Array.isArray(input)) throw userError('设置内容无效。');
-      const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder'];
+      const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder','externalAsrBaseUrl','externalAsrApiKey','externalAsrModel'];
       for (const k of scalarKeys) if (Object.hasOwn(input,k)) {
         const value = input[k];
         if (typeof value !== typeof defaults[k] || (typeof value === 'string' && (value.length > 250 || !noCtrl(value)))) throw userError('设置内容无效。');
@@ -163,18 +163,29 @@ export function createMeetingService(ctx,root,life,deps={}) {
           return { id: t.id.trim(), name: t.name.trim(), builtin: Boolean(t.builtin), isDefaultFallback: Boolean(t.isDefaultFallback), trigger: trigger.trim(), prompt: prompt.trim() };
         });
       }
+      const isExternalApi = config.asrProvider === 'external-api';
       const provider = available.asrProviders.find(p => p.id === config.asrProvider);
-      if (!provider && config.asrProvider !== defaults.asrProvider) throw userError('请选择已配置的转写服务。');
-      if (provider && provider.location !== 'host-local' && !config.allowAudioUpload) {
-        if (input.allowAudioUpload === false && config.asrProvider === prevConfig.asrProvider) config.asrProvider = defaults.asrProvider;
-        else throw userError('使用外部 ASR 前必须单独允许音频外发。');
+      if (isExternalApi) {
+        if (!/^https?:\/\//i.test(config.externalAsrBaseUrl.trim())) throw userError('请填写有效的外部 ASR API Base URL（以 http:// 或 https:// 开头）。');
+        if (!config.externalAsrApiKey.trim()) throw userError('请填写外部 ASR API Key。');
+        if (!config.externalAsrModel.trim()) throw userError('请填写外部 ASR 模型名称（如 whisper-1）。');
+        config.allowAudioUpload = true;
+      } else {
+        if (!provider && config.asrProvider !== defaults.asrProvider) throw userError('请选择已配置的转写服务。');
+        if (provider && provider.location !== 'host-local' && !config.allowAudioUpload) {
+          if (input.allowAudioUpload === false && config.asrProvider === prevConfig.asrProvider) config.asrProvider = defaults.asrProvider;
+          else throw userError('使用外部 ASR 前必须单独允许音频外发。');
+        }
       }
       if (config.allowTranscriptUpload && !available.models.some(x=>x.provider===config.summaryProvider && x.model===config.summaryModel)) throw userError('请先选择要固定使用的 DSH 纪要模型。');
       await store.writeSettings(config);
       // teamsReminder is intentionally outside policyKeys: toggling it must never abort
       // an in-flight transcription or summary (SC-MS-05 AC-14).
       if (prevConfig.teamsReminder !== config.teamsReminder) teams.setEnabled(config.teamsReminder === true);
-      if (policyKeys.some(k => prevConfig[k] !== config[k])) {
+      if (policyKeys.some(k => prevConfig[k] !== config[k])
+        || prevConfig.externalAsrBaseUrl !== config.externalAsrBaseUrl
+        || prevConfig.externalAsrApiKey !== config.externalAsrApiKey
+        || prevConfig.externalAsrModel !== config.externalAsrModel) {
         // Abort the current attempt only when ASR/summary policy changed.
         currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
       }
@@ -194,7 +205,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (!row.tracks?.length) throw userError('没有可转写的音轨。');
         row = await store.change(id,r=>{r.status='transcribing';r.error='';});
         const tracks = row.tracks.map(t=>({...t,path:trackPath(id,t.file)}));
-        const route=JSON.stringify([config.asrProvider,config.mixTracks]);
+        const route=JSON.stringify([config.asrProvider,config.mixTracks,config.externalAsrBaseUrl,config.externalAsrModel]);
         const transcript = await asr(ctx,{tracks,settings:config,checkpoint:row.asrRoute===route?row.asrCheckpoint:undefined,saveCheckpoint: checkpoint=>store.change(id,r=>{r.asrCheckpoint=checkpoint;r.asrRoute=route;})},signal);
         signal.throwIfAborted();
         row = await store.change(id,r=>{r.transcript=transcript;r.status='summarizing';delete r.asrCheckpoint;delete r.asrRoute;});

@@ -89,6 +89,7 @@ window.__ModuleLoader__.load({
         for (const listener of listeners) listener();
       }
       const nextOpId = () => (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2);
+      const hasSkippedStartConfirm = () => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('mw.skipStartConfirm') === '1'; } catch { return false; } };
       async function confirmByPolling(action, targetId, clientOpId) {
         const deadline = Date.now() + 10000;
         let retried = false;
@@ -328,7 +329,7 @@ window.__ModuleLoader__.load({
             }
             return executeAction('stop');
           }
-          if (action === 'start' && !options.confirmed) {
+          if (action === 'start' && !options.confirmed && !hasSkippedStartConfirm()) {
             if (busy) return Promise.resolve({ status: 'ignored', reason: 'busy' });
             if (!ready || live || pollError) return Promise.resolve({ status: 'ignored', reason: 'not_ready' });
             publish({ confirmAction: 'start' });
@@ -391,6 +392,7 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = useState(false);
       const [padPos, setPadPos] = useState(null);
       const [padSize, setPadSize] = useState(null);
+      const [rememberSkipStart, setRememberSkipStart] = useState(true);
       const orb = useRef(null);
       const padRef = useRef(null);
       const panelId = useId();
@@ -494,11 +496,19 @@ window.__ModuleLoader__.load({
         h('p', null, confirmAction === 'start'
           ? '将录制麦克风和系统声音（可能包含所有可听到的应用，不仅是会议）。请先取得与会者同意，并关闭不希望录入的声音。'
           : '结束录音并开始处理此次会议？'),
+        confirmAction === 'start' && h('label', { className: 'mw-consent' },
+          h('input', { type: 'checkbox', checked: rememberSkipStart, onChange: (e) => setRememberSkipStart(e.currentTarget.checked) }),
+          '下次不再提示'),
         h('div', { className: 'mw-modal-actions' },
           button(confirmAction === 'start' ? '取消' : '继续录音', { onClick: () => recorder.cancelConfirm() }),
           button(confirmAction === 'start' ? '确定开始录音' : '结束录音', {
             className: confirmAction === 'start' ? 'mw-primary' : 'mw-danger',
-            onClick: () => recorder.confirmPending(),
+            onClick: () => {
+              if (confirmAction === 'start' && rememberSkipStart) {
+                try { localStorage.setItem('mw.skipStartConfirm', '1'); } catch {}
+              }
+              recorder.confirmPending();
+            },
           })))),
       padOpen && live && h('section', { ref: padRef, className: 'mw-pad-float' + (padPos ? ' is-detached' : ''), 'aria-label': '会中速记',
         style: { ...(padPos ? { left: padPos.left + 'px', top: padPos.top + 'px', right: 'auto', bottom: 'auto' } : {}),
@@ -857,8 +867,11 @@ window.__ModuleLoader__.load({
         const s = overrideSettings ?? config.settings;
         const payload = {
           asrProvider: s.asrProvider,
-          allowAudioUpload: s.allowAudioUpload,
+          allowAudioUpload: s.asrProvider !== 'sensevoice-local',
           allowTranscriptUpload: s.allowTranscriptUpload,
+          externalAsrBaseUrl: text(s.externalAsrBaseUrl),
+          externalAsrApiKey: text(s.externalAsrApiKey),
+          externalAsrModel: text(s.externalAsrModel),
           summaryProvider: s.summaryProvider,
           summaryModel: s.summaryModel,
           keyPeople: rows(s.keyPeople),
@@ -1449,11 +1462,20 @@ window.__ModuleLoader__.load({
               h('section', { className: 'mw-card' }, h('h2', null, '语音转写引擎（ASR）'),
                 h('label', null, '转写引擎', h('select', { name: 'asrProvider', value: settings.asrProvider ?? '', disabled: !!busy,
                   onChange: (event) => update({ asrProvider: event.currentTarget.value }) },
-                  !rows(config.asrProviders).some(({ id }) => id === settings.asrProvider) && h('option', { value: settings.asrProvider ?? '' }, settings.asrProvider || '未配置'),
-                  rows(config.asrProviders).map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label || entry.id)))),
-                consent('allowAudioUpload', '允许向外部转写服务上传原始音频'),
-                h('div', { className: 'mw-actions mw-asr' }, button('准备本机转写模型', { onClick: prepare, disabled: !!busy }),
-                  speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：' + ({ ready: '就绪', standby: '就绪', preparing: '正在准备', unavailable: '不可用' }[speech.phase] ?? speech.phase)))),
+                  !rows(config.asrProviders).some(({ id }) => id === settings.asrProvider) && settings.asrProvider !== 'external-api'
+                    && h('option', { value: settings.asrProvider ?? '' }, settings.asrProvider || '未配置'),
+                  rows(config.asrProviders).map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label || entry.id)),
+                  h('option', { value: 'external-api' }, '外部 ASR API（OpenAI 兼容接口）'))),
+                settings.asrProvider === 'external-api'
+                  ? h('div', { className: 'mw-ext-asr' },
+                    h('label', null, 'API Base URL', h('input', { value: settings.externalAsrBaseUrl ?? '', disabled: !!busy,
+                      placeholder: 'https://api.openai.com/v1', onChange: (e) => update({ externalAsrBaseUrl: e.currentTarget.value }) })),
+                    h('label', null, 'API Key', h('input', { type: 'password', value: settings.externalAsrApiKey ?? '', disabled: !!busy,
+                      placeholder: 'sk-...', onChange: (e) => update({ externalAsrApiKey: e.currentTarget.value }) })),
+                    h('label', null, '模型名称', h('input', { value: settings.externalAsrModel ?? '', disabled: !!busy,
+                      placeholder: 'whisper-1', onChange: (e) => update({ externalAsrModel: e.currentTarget.value }) })))
+                  : h('div', { className: 'mw-actions mw-asr' }, button('准备本机转写模型', { onClick: prepare, disabled: !!busy }),
+                    speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：' + ({ ready: '就绪', standby: '就绪', preparing: '正在准备', unavailable: '不可用' }[speech.phase] ?? speech.phase)))),
               h('section', { className: 'mw-card' }, h('h2', null, '会后自动总结模型'),
                 h('p', { className: 'mw-muted' }, '从 DSH 已配置的模型中指定。继续对话不会自动发送；在普通对话中点击发送时，内容由该会话所选模型处理。'),
                 h('label', null, '会后默认总结模型', h('select', { name: 'summaryModel', value: String(modelIndex), disabled: !!busy,
@@ -1734,6 +1756,7 @@ window.__ModuleLoader__.load({
       .mw-settings .mw-header-row{padding-bottom:14px;border-bottom:1px solid var(--border)}.mw-settings p{margin:3px 0 8px}
       .mw-settings-cards{padding-top:16px}.mw-settings-cards select{display:block;max-width:100%;min-width:min(220px,100%);margin:4px 0 10px}
       .mw-consent{padding:5px 0}.mw-asr{margin-top:7px}
+      .mw-ext-asr{display:grid;gap:8px;margin-top:10px}.mw-ext-asr label{display:grid;gap:4px;font-size:12px;color:var(--ink-secondary)}
       @container meeting-main (max-width:960px){.mw-rail{width:224px}.mw-header,.mw-reading,.mw-settings-inner{padding-left:16px;padding-right:16px}}
       @container meeting-main (max-width:790px){.mw-split{position:absolute;z-index:3;top:0;right:0;bottom:0;width:min(365px,100%);box-shadow:0 8px 32px rgba(15,23,42,.14)}}
       @container meeting-main (max-width:540px){.mw-shell{flex-direction:column}.mw-rail{width:100%;max-height:45%;border-right:0;border-bottom:1px solid var(--border)}
