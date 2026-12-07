@@ -274,7 +274,7 @@ const formatNoteTs = (note) => (typeof note?.ts === 'string' && userNoteStampPat
   : Number.isFinite(note?.atMs) && note.atMs >= 0 ? new Date(note.atMs).toISOString().slice(11, 19).replace(/^00:/, '') : '会后';
 
 /** Generate a review draft using only the caller's original transcript, isolated notes, and model callback. */
-export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, userSpeakerMap, templateId, templateName, templateSource, glossaryText } = {}) {
+export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, onProgress, userSpeakerMap, templateId, templateName, templateSource, glossaryText } = {}) {
   const normalizeTerm = typeof glossaryText === 'string' && glossaryText.trim() ? compileGlossary(glossaryText) : defaultNormalize;
   if (transcript == null || (typeof transcript === 'string' && !transcript.trim())) {
     fail('ERR_EMPTY_TRANSCRIPT', rules.error_codes.ERR_EMPTY_TRANSCRIPT);
@@ -305,11 +305,12 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   }));
   let model;
   if (transcript.length > rules.progressive_char_threshold) {
+    const segments = splitTranscript(transcript).filter((seg) => /[\p{L}\p{N}]/u.test(seg));
     const parts = [];
-    for (const segment of splitTranscript(transcript)) {
-      if (!/[\p{L}\p{N}]/u.test(segment)) continue;
+    for (const segment of segments) {
       parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segment, indexTranscript(segment), { notes: formattedNotes }));
       if (parts.length > checkpoint.length) await saveCheckpoint(parts);
+      if (typeof onProgress === 'function') await onProgress({ completed: parts.length, total: segments.length });
     }
     const uniq = (items, key) => [...new Map(items.map(item => [key(item),item])).values()];
     const primary = parts.find(part => part.scene_type === 'meeting-requirements-review') ?? parts[0];

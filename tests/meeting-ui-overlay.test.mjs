@@ -236,4 +236,272 @@ test('client.js store preempts busy pause with stop, recovers from ECONNRESET, a
   assert.match(source, /const \[rememberSkipStart, setRememberSkipStart\] = useState\(false\);/);
   assert.match(source, /allowAudioUpload: s\.asrProvider === 'external-api' \? true : Boolean\(s\.allowAudioUpload\)/);
   assert.match(source, /if \(found\?\.status === 'failed'\) \{\s*throw Object\.assign\(new Error\(found\.error \|\| '录音操作失败。'\)/);
+
+  // UI/UX, Observability, SPEAKER_LINE, and Document PiP contracts (SC-MS-09, SC-MS-11)
+  assert.match(source, /\.mw-minutes ul\{[^}]*overflow:visible/);
+  assert.match(source, /usePopoverDismiss/);
+  assert.match(source, /noteError/);
+  assert.match(source, /detailWarn/);
+  assert.match(source, /documentPictureInPicture/);
+  assert.match(source, /resolveCreatePortal/);
+  assert.match(source, /@container meeting-main \(max-width:540px\)[\s\S]*?\.mw-settings-nav/);
+  assert.match(source, /mw-sonar/);
+
+  // Verify SPEAKER_LINE precision against false positives vs valid speaker prefixes
+  const speakerMatch = source.match(/const SPEAKER_LINE = (\/.*\/i);/);
+  assert.ok(speakerMatch, 'SPEAKER_LINE regex present');
+  const speakerRe = new RegExp(speakerMatch[1].slice(1, speakerMatch[1].lastIndexOf('/')), 'i');
+  assert.ok(speakerRe.test('Speaker A (我方): hello'));
+  assert.ok(speakerRe.test('说话人1：大家好'));
+  assert.ok(speakerRe.test('音轨1：测试'));
+  assert.equal(speakerRe.test('注意：不要泄露密钥'), false);
+  assert.equal(speakerRe.test('https://example.com'), false);
+  assert.equal(speakerRe.test('10:30 开会'), false);
+});
+
+test('createRecordingStore transient get jitter, >=3 failure escalation, noteError isolation, and Document PiP happy/fallback/cleanup execute cleanly', async (t) => {
+  const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
+  let loaded;
+  const stateSlots = [];
+  const refSlots = [];
+  const effectSlots = [];
+  const cbSlots = [];
+  let sIdx = 0, rIdx = 0, eIdx = 0, cIdx = 0;
+  let currentComp = null;
+  let lastTree = null;
+  let isRendering = false;
+  let pendingRender = false;
+  const render = () => {
+    if (!currentComp) return null;
+    if (isRendering) { pendingRender = true; return lastTree; }
+    do {
+      pendingRender = false;
+      isRendering = true;
+      try {
+        sIdx = 0; rIdx = 0; eIdx = 0; cIdx = 0;
+        const wrapper = currentComp();
+        lastTree = wrapper.type(wrapper.props);
+        for (let i = 0; i < effectSlots.length; i++) {
+          const slot = effectSlots[i];
+          if (!slot.ran) {
+            slot.ran = true;
+            slot.cleanup = slot.fn();
+          }
+        }
+      } finally {
+        isRendering = false;
+      }
+    } while (pendingRender);
+    return lastTree;
+  };
+  const unmountAll = () => {
+    for (const slot of effectSlots) {
+      if (typeof slot.cleanup === 'function') slot.cleanup();
+      slot.cleanup = null;
+    }
+  };
+  const reactStateful = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useCallback: (fn, deps) => {
+      const i = cIdx++;
+      const prev = cbSlots[i];
+      if (!prev || !deps || deps.length !== prev.deps?.length || deps.some((d, k) => d !== prev.deps[k])) {
+        cbSlots[i] = { fn, deps };
+      }
+      return cbSlots[i].fn;
+    },
+    useEffect: (fn, deps) => {
+      const i = eIdx++;
+      const prev = effectSlots[i];
+      const changed = !prev || !deps || deps.length !== prev.deps?.length || deps.some((d, k) => d !== prev.deps[k]);
+      if (changed) {
+        if (typeof prev?.cleanup === 'function') prev.cleanup();
+        effectSlots[i] = { fn, deps, ran: false, cleanup: null };
+      }
+    },
+    useId: () => 'id-pip',
+    useMemo: (fn) => fn(),
+    useRef: (v) => {
+      const i = rIdx++;
+      if (!refSlots[i]) refSlots[i] = { current: v };
+      return refSlots[i];
+    },
+    useState: (init) => {
+      const i = sIdx++;
+      if (!stateSlots[i]) {
+        stateSlots[i] = [typeof init === 'function' ? init() : init, (v) => {
+          const next = typeof v === 'function' ? v(stateSlots[i][0]) : v;
+          if (Object.is(next, stateSlots[i][0])) return;
+          stateSlots[i][0] = next;
+          render();
+        }];
+      }
+      return stateSlots[i];
+    },
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+
+  let recorderRef;
+  let failGet = true;
+  const ctx = {
+    effect: (fn) => fn(),
+    slots: {
+      inject: (_slot, fn) => fn(),
+      register: (meta, comp) => {
+        if (meta.id === 'dsh-meeting-workspace-recording') {
+          currentComp = comp;
+          recorderRef = comp().props.recorder;
+        }
+      },
+    },
+    connection: {
+      rpc: {
+        call: async (_api, method) => {
+          if (method === 'meeting-workspace/list') {
+            return { ok: true, value: [{ id: 'm1', status: 'recording', createdAt: '2026-12-07T00:00:00Z' }] };
+          }
+          if (method === 'meeting-workspace/get') {
+            if (failGet) throw new TypeError('fetch failed');
+            return { ok: true, value: { id: 'm1', status: 'recording', recordingElapsedMs: 1200, notes: [] } };
+          }
+          if (method === 'meeting-workspace/note') {
+            return { ok: false, error: { code: 'meeting/failed', message: 'note save failed' } };
+          }
+          if (method === 'meeting-workspace/record') {
+            return { ok: true, value: { id: 'm1', status: 'queued' } };
+          }
+          return { ok: true, value: { prompt: null } };
+        },
+      },
+    },
+  };
+
+  const hostListeners = new Map();
+  const origWindow = globalThis.window;
+  globalThis.window = {
+    __ModuleLoader__: { load: (m) => { loaded = m; } },
+    addEventListener: (ev, fn) => { hostListeners.set(ev, fn); },
+    removeEventListener: (ev) => { hostListeners.delete(ev); },
+  };
+  t.after(() => { globalThis.window = origWindow; unmountAll(); });
+
+  new Function('window', source)(globalThis.window);
+  const pluginNoDom = loaded.factory((name) => {
+    if (name === 'react') return reactStateful;
+    if (name === 'react-dom') return null;
+    throw new Error('Unexpected require: ' + name);
+  });
+  pluginNoDom.apply(ctx);
+
+  // 1) Mount & check transient get jitter (< 3) vs >= 3 escalation
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (typeof node.type === 'function' && node.type.name === 'RecordControls') {
+      return findAll(node.type(node.props), pred, out);
+    }
+    if (pred(node)) out.push(node);
+    return findAll(node.children, pred, out);
+  };
+  const findBtn = (node, label) => findAll(node, (n) => n.type === 'button' && n.children?.includes(label))[0] ?? null;
+
+  let tree = render();
+  await new Promise((r) => setTimeout(r, 30));
+  let snap = recorderRef.getSnapshot();
+  assert.equal(snap.live?.id, 'm1');
+  assert.equal(snap.pollError, '');
+  assert.match(snap.detailWarn, /抖动/);
+
+  // 2) Missing react-dom fallback renders pipNotice and keeps in-app controls active
+  await findBtn(tree, '桌面置顶').props.onClick();
+  tree = lastTree;
+  assert.ok(findAll(tree, (n) => n.props?.role === 'status' && JSON.stringify(n.children).includes('不支持桌面置顶小窗')).length > 0);
+  assert.ok(findBtn(tree, '结束录音'), 'in-app Stop stays available');
+
+  // 3) saveLiveNote failure sets noteError independently; stop clears noteError
+  const savedOk = await recorderRef.saveLiveNote('quick note');
+  assert.equal(savedOk, false);
+  assert.match(recorderRef.getSnapshot().noteError, /note save failed/);
+  assert.equal(recorderRef.getSnapshot().actionError, '');
+  const stopped = await recorderRef.act('stop', { confirmed: true });
+  assert.equal(stopped.status, 'dispatched');
+  assert.equal(recorderRef.getSnapshot().noteError, '');
+
+  // 4) NotAllowedError fallback + Happy-path PiP + Double-click re-entrancy + Unmount close()
+  unmountAll();
+  stateSlots.length = 0; refSlots.length = 0; effectSlots.length = 0; cbSlots.length = 0;
+  let allowPip = false;
+  let resolveSlowPip;
+  let reqCount = 0;
+  let closedCount = 0;
+  const makeFakePipWin = () => {
+    const styles = [];
+    const listeners = new Map();
+    return {
+      closed: false,
+      document: {
+        documentElement: { lang: '' },
+        title: '',
+        head: { appendChild: (el) => styles.push(el) },
+        body: { tag: 'PIP_BODY' },
+        createElement: (tag) => ({ tag, attrs: {}, textContent: '', setAttribute(k, v) { this.attrs[k] = v; } }),
+      },
+      styles,
+      addEventListener: (ev, fn) => listeners.set(ev, fn),
+      focus: () => {},
+      close() { this.closed = true; closedCount += 1; },
+    };
+  };
+  let fakeWin = null;
+  globalThis.window.documentPictureInPicture = {
+    requestWindow: () => {
+      reqCount += 1;
+      if (!allowPip) return Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
+      return new Promise((res) => { resolveSlowPip = () => { fakeWin = makeFakePipWin(); res(fakeWin); }; });
+    },
+  };
+  const pluginWithDom = loaded.factory((name) => {
+    if (name === 'react') return reactStateful;
+    if (name === 'react-dom') return { createPortal: (node, container) => ({ portalNode: node, container }) };
+    throw new Error('Unexpected require: ' + name);
+  });
+  pluginWithDom.apply(ctx);
+
+  tree = render();
+  await new Promise((r) => setTimeout(r, 30));
+  await findBtn(tree, '桌面置顶').props.onClick();
+  assert.ok(findAll(lastTree, (n) => JSON.stringify(n.children).includes('拦截了桌面置顶小窗')).length > 0);
+
+  // Double-click single-flight + happy path
+  allowPip = true;
+  reqCount = 0;
+  const p1 = findBtn(lastTree, '桌面置顶').props.onClick();
+  const p2 = findBtn(lastTree, '桌面置顶').props.onClick();
+  assert.equal(reqCount, 1, 'single-flight prevents opening two PiP windows');
+  resolveSlowPip();
+  await Promise.all([p1, p2]);
+  assert.ok(fakeWin.styles.some((s) => s.attrs['data-mw-pip-style'] === ''), 'OVERLAY_CSS injected into PiP head');
+  assert.ok(findAll(lastTree, (n) => n.props?.className === 'mw-pip-chip').length === 1, 'passive host chip rendered');
+
+  // Verify Escape inside PiP dismisses confirmAction
+  await recorderRef.act('stop'); // opens confirmAction: 'stop'
+  tree = render();
+  const pipAside = findAll(tree, (n) => n.portalNode?.props?.['data-meeting-recording-overlay'] === 'pip')[0]?.portalNode;
+  assert.ok(pipAside, 'PiP portal rendered');
+  assert.equal(recorderRef.getSnapshot().confirmAction, 'stop');
+  pipAside.props.onKeyDown({ key: 'Escape', stopPropagation: () => {} });
+  assert.equal(recorderRef.getSnapshot().confirmAction, null);
+
+  // Unmount closes active PiP window
+  unmountAll();
+  assert.equal(closedCount, 1);
+
+  // 5) Late-resolving requestWindow after unmount immediately closes window
+  stateSlots.length = 0; refSlots.length = 0; effectSlots.length = 0; cbSlots.length = 0;
+  tree = render();
+  const pLate = findBtn(tree, '桌面置顶').props.onClick();
+  unmountAll();
+  resolveSlowPip();
+  await pLate;
+  assert.equal(closedCount, 2, 'late-resolving PiP window closed after unmount');
 });

@@ -26,3 +26,15 @@
 - **4.1 G2 (50s / 45–90m long meeting & kill recovery)**: requires operator-authorized live audio run on target hardware.
 - **4.2 G3 (Real ASR + LLM handoff)**: requires local SenseVoice model weights and isolated test LLM credentials (`--setup-opt-in`).
 - **Real Teams call / Bluetooth HFP / <150 MiB NTFS volume**: requires physical Bluetooth HFP endpoint / live Teams call / constrained VHD to observe live.
+
+## UI/UX, Observability, External ASR & Desktop Pin Closure (`uiux-monitoring-closure`)
+
+| # | Area | Resolution |
+|---|---|---|
+| 14 | Popover clipping, viewport overflow, `Esc`/outside-click & `.mw-more` | Removed `.mw-minutes ul { overflow: hidden }`, added `usePopoverDismiss` (viewport clamping, `Esc`, outside-click, `[data-popover-trigger]` guard), `closeMore()` on all menu items, and `overflow-x: auto` around rich-text action table. |
+| 15 | Floating orb drag, 3-state mutex, `最小化`->capsule, `noteError` & telemetry | Added draggable `.mw-orb` (`dx/dy > 4` click suppression), `mw-sonar` & `.mw-orb-note-dot`, strict `orb`/`capsule`/`notepad` mutex, `最小化`->capsule, independent `noteError`, `micRms`/`sysRms` + `diskFreeMb`, and `< 3` transient `get` jitter tolerance. |
+| 16 | Narrow-screen layout, Settings dirty guard, ASR/Teams faults, `SPEAKER_LINE` & scrub | Added `<= 540px` horizontal `.mw-settings-nav`, `.mw-detail-wrap` relative split backdrop/`Esc`, Settings dirty leave modal + partial template save, `speechError`/progress/`preparing` disable, `teams-monitor` `fault` + `lastError` surfacing, `summaryModel` upload warning, strict `SPEAKER_LINE`, scrub drag/keys, and `XHR` import/stage progress. |
+| 17 | External ASR Bailian `chat/completions` (`input_audio`) & Test Connection | Added `externalAsrProtocol` (`auto`/`openai-transcriptions`/`openai-chat-audio`) in `host-engine.js`/`service.js`/`client.js`, checkpoint/`asrRoute` binding, `test_external_asr` 10s zero-disk probe with key scrubbing, and `--external-asr-mock` flow in `scripts/ui-workspace-e2e.mjs`. |
+| 18 | Plugin-native Desktop Pin (`Document Picture-in-Picture`) | Added `window.documentPictureInPicture.requestWindow` + lazy `createPortal` desktop pin in `RecordingOverlay` with `OVERLAY_CSS` injection, single-window & zero-duplicate-dispatch guards, `pagehide`/unmount cleanup, and graceful inline fallback if Electron blocks PiP. |
+
+> Note: macOS (`darwin`) recording/Teams adaptation and Windows C# UI sidecars (`DesktopOverlay.cs`) were explicitly excluded per user alignment (UI stays in the DSH plugin frontend).

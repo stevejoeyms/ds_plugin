@@ -271,3 +271,82 @@ test('external-api ASR validates config, rejects HTML/non-2xx/missing-text witho
     /检查点不匹配/
   );
 });
+
+test('external-api chat-audio protocol (Bailian qwen3-asr-flash), testExternalAsr probe, and secret scrubbing', async t => {
+  const { transcribeTracks, testExternalAsr, resolveExternalAsrProtocol } = await import('../plugins/meeting-workspace/host-engine.js');
+  const dir = await mkdtemp(join(tmpdir(), 'mw-ext-chat-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const wavPath = join(dir, 'mic.wav');
+  await writeFile(wavPath, wav(Buffer.alloc(32000)));
+  const signal = new AbortController().signal;
+
+  assert.equal(resolveExternalAsrProtocol('https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-asr-flash', 'auto'), 'openai-chat-audio');
+  assert.equal(resolveExternalAsrProtocol('https://api.openai.com/v1', 'whisper-1', 'auto'), 'openai-transcriptions');
+  assert.throws(() => resolveExternalAsrProtocol('https://api.openai.com/v1', 'whisper-1', 'bogus-proto'), /不支持/);
+
+  const calls = [];
+  let mode = 'chat-ok';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init?.headers?.Authorization, body: init?.body, ct: init?.headers?.['Content-Type'] });
+    if (mode === 'html') return new Response('<html>bad gateway</html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    if (mode === 'missing-choices') return Response.json({ id: 'x' }, { status: 200 });
+    if (mode === 'http-401') return new Response('invalid auth Bearer sk-secret-99999999 at https://leak.internal/v1', { status: 401 });
+    if (mode === 'silent') return Response.json({ choices: [{ message: { content: '' } }] }, { status: 200 });
+    if (mode === 'parts') return Response.json({ choices: [{ message: { content: [{ type: 'text', text: '分段' }, { type: 'text', text: '识别' }] } }] }, { status: 200 });
+    return Response.json({ choices: [{ message: { content: '百炼识别成功' } }] }, { status: 200 });
+  };
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const bailianSettings = {
+    asrProvider: 'external-api',
+    allowAudioUpload: true,
+    externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    externalAsrApiKey: 'sk-secret-99999999',
+    externalAsrModel: 'qwen3-asr-flash',
+    externalAsrProtocol: 'auto',
+  };
+
+  let saved = null;
+  const out = await transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: bailianSettings, saveCheckpoint: async cp => { saved = cp; } }, signal);
+  assert.match(out, /\[00:00\] 百炼识别成功/);
+  assert.equal(calls.at(-1).url, 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions');
+  assert.equal(calls.at(-1).ct, 'application/json');
+  const parsedBody = JSON.parse(calls.at(-1).body);
+  assert.equal(parsedBody.model, 'qwen3-asr-flash');
+  assert.match(parsedBody.messages[0].content[0].input_audio.data, /^data:audio\/wav;base64,/);
+  assert.equal(saved.total, 1);
+
+  mode = 'parts';
+  const outParts = await transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: bailianSettings, saveCheckpoint: async () => {} }, signal);
+  assert.match(outParts, /分段识别/);
+
+  // Changing protocol invalidates checkpoint
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: { ...bailianSettings, externalAsrProtocol: 'openai-transcriptions' }, checkpoint: saved, saveCheckpoint: noSave }, signal),
+    /检查点不匹配/
+  );
+
+  // Fail closed on HTML / missing choices / 401 with key scrubbing
+  mode = 'html';
+  let badSave = false;
+  await assert.rejects(transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: bailianSettings, saveCheckpoint: async () => { badSave = true; } }, signal), /HTML/);
+  assert.equal(badSave, false);
+
+  mode = 'missing-choices';
+  await assert.rejects(transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: bailianSettings, saveCheckpoint: async () => { badSave = true; } }, signal), /choices/);
+  assert.equal(badSave, false);
+
+  mode = 'http-401';
+  const err401 = await testExternalAsr(bailianSettings, signal).catch(e => e);
+  assert.match(err401.message, /HTTP 401/);
+  assert.doesNotMatch(err401.message, /sk-secret-99999999/);
+  assert.doesNotMatch(err401.message, /leak\.internal/);
+
+  // Silent 0.25s probe succeeds
+  mode = 'silent';
+  const probe = await testExternalAsr({ ...bailianSettings, externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions' }, signal);
+  assert.equal(probe.ok, true);
+  assert.equal(probe.protocol, 'openai-chat-audio');
+  assert.equal(calls.at(-1).url, 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions');
+});

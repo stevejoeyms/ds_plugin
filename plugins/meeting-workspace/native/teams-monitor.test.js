@@ -138,3 +138,33 @@ test('non-Windows hosts report unsupported and never spawn a detector', () => {
   assert.equal(spawned, 0);
   monitor.dispose();
 });
+
+test('exceeding maxRestarts exposes fault and lastError until re-enabled', async () => {
+  const detectors = [];
+  const monitor = createTeamsMonitor({
+    platform: 'win32',
+    limits: { maxRestarts: 2, restartDelayMs: 5 },
+    startDetector: () => { const d = fakeDetector(); detectors.push(d); return d; },
+    now: () => 0,
+  });
+  monitor.setEnabled(true);
+  for (let i = 0; i < 3; i++) {
+    detectors.at(-1).emit('exit', 1);
+    await new Promise(r => setTimeout(r, 15));
+  }
+  const st = monitor.status();
+  assert.equal(st.enabled, false);
+  assert.equal(st.fault, true);
+  assert.match(st.lastError, /暂停提醒/);
+  monitor.setEnabled(false);
+  assert.equal(monitor.status().fault, undefined);
+  monitor.setEnabled(true);
+  assert.equal(monitor.status().enabled, true);
+  assert.equal(monitor.status().fault, undefined);
+  // Full retry budget is restored after re-enable
+  detectors.at(-1).emit('exit', 1);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(monitor.status().enabled, true);
+  assert.equal(monitor.status().fault, undefined);
+  monitor.dispose();
+});

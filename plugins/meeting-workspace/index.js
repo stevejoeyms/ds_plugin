@@ -6,9 +6,13 @@ import { createMeetingService } from './service.js';
 export const inject = ['connection'];
 const base='/api/meeting-workspace/';
 const headers={'Cache-Control':'no-store'};
-const methods=['list','get','settings','retry','review','note','record','handoff','speaker_map','action_field','teams_status','teams_dismiss','status','prepare'];
+const methods=['list','get','settings','retry','review','note','record','handoff','speaker_map','action_field','teams_status','teams_dismiss','test_external_asr','status','prepare'];
 function msg(err) {
-  return String(err?.message || '会议操作失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,300);
+  return String(err?.message || '会议操作失败。')
+    .replace(/Bearer\s+\S+/gi,'Bearer [REDACTED]')
+    .replace(/\bsk-[a-zA-Z0-9_-]{8,}/g,'sk-[REDACTED]')
+    .replace(/https?:\/\/\S+/gi,'[URL]')
+    .slice(0,300);
 }
 async function readFrame(request) {
   const max=64000;

@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,6 +28,7 @@ if (!url) throw new Error('Could not locate the local DSH web URL in --log.');
 const transcript = resolve(option('--text') ?? 'tests/golden/requirements_review_transcript.txt');
 const wav = option('--wav');
 const textOnlyNoProvider = args.includes('--text-only-no-provider');
+const externalAsrMock = args.includes('--external-asr-mock');
 const approvedStatement = 'BI Dashboard 二期保留现有指标口径，不改动历史数据计算逻辑。';
 const optIn = args.includes('--setup-opt-in');
 mkdirSync('mvp-evidence', {recursive:true});
@@ -105,7 +107,47 @@ try {
   await persisted.click();
   evidence.push('import persisted across leave/reload');
 
-  if (textOnlyNoProvider) {
+  if (externalAsrMock) {
+    const prevSettings = await page.evaluate(async () => {
+      const r = await fetch('/api/meeting-workspace/settings', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', method: 'meeting-workspace/settings', rpcId: 'e2e-prev', payload: {} }),
+      });
+      return (await r.json())?.result?.value?.settings;
+    });
+    const mockSrv = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '' } }] }));
+    });
+    await new Promise((r) => mockSrv.listen(0, '127.0.0.1', r));
+    const mockPort = mockSrv.address().port;
+    try {
+      await workspace.getByRole('button', { name: '设置', exact: true }).click();
+      const settingsPanel = workspace.getByRole('region', { name: '会议助手设置' });
+      await settingsPanel.locator('select[name="asrProvider"]').selectOption('external-api');
+      await settingsPanel.getByPlaceholder('https://api.openai.com/v1').fill(`http://127.0.0.1:${mockPort}/compatible-mode/v1`);
+      await settingsPanel.getByPlaceholder('sk-...').fill('sk-e2e-mock-12345678');
+      await settingsPanel.getByPlaceholder('whisper-1 / qwen3-asr-flash').fill('qwen3-asr-flash');
+      await settingsPanel.getByRole('button', { name: '测试连接', exact: true }).click();
+      await settingsPanel.getByText(/连接成功（协议：openai-chat-audio/).waitFor({ state: 'visible', timeout: 10000 });
+      await settingsPanel.getByRole('button', { name: '保存设置', exact: true }).click();
+      await settingsPanel.getByText('已保存设置。', { exact: true }).waitFor({ state: 'visible', timeout: 10000 });
+      evidence.push('Settings external-api probe (openai-chat-audio) and save verified');
+    } finally {
+      mockSrv.close();
+      if (prevSettings) {
+        await page.evaluate(async (restore) => {
+          await fetch('/api/meeting-workspace/settings', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ type: 'client-request', method: 'meeting-workspace/settings', rpcId: 'e2e-restore', payload: { settings: restore } }),
+          });
+        }, prevSettings).catch(() => {});
+      }
+    }
+    console.log(JSON.stringify({ result: 'passed', evidence }, null, 2));
+  } else if (textOnlyNoProvider) {
     await page.getByText(/未在设置允许向固定模型发送转写/).first().waitFor({state:'visible',timeout:Number(option('--processing-timeout-ms')||120000)});
     if(wav) {
       await workspace.getByRole('button',{name:'分栏对照',exact:true}).click();

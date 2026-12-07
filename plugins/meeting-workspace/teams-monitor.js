@@ -44,6 +44,8 @@ export function createTeamsMonitor(options = {}) {
   let stopped = false;
   let child = null;
   let restarts = 0;
+  let fault = false;
+  let lastError = '';
   let restartTimer = null;
   let activeStreak = 0;
   let activeSignal = '';
@@ -94,6 +96,8 @@ export function createTeamsMonitor(options = {}) {
         const value = /^\s*\{\s*"active"\s*:\s*(true|false)\s*,\s*"pid"\s*:\s*(\d+)(?:\s*,\s*"signal"\s*:\s*"(capture|render)")?\s*\}\s*$/.exec(line);
         if (!value) return;
         restarts = 0;
+        fault = false;
+        lastError = '';
         sample(value[1] === 'true', Number(value[2]), value[3] ?? 'capture');
       });
     }
@@ -111,7 +115,12 @@ export function createTeamsMonitor(options = {}) {
   function scheduleRestart() {
     if (!supported || !enabled || stopped || restartTimer) return;
     restarts += 1;
-    if (restarts > limits.maxRestarts) { enabled = false; return; }
+    if (restarts > limits.maxRestarts) {
+      enabled = false;
+      fault = true;
+      lastError = 'Teams 探测子进程连续异常退出（已重试 ' + limits.maxRestarts + ' 次），已暂停提醒。';
+      return;
+    }
     restartTimer = setTimeout(() => { restartTimer = null; start(); }, limits.restartDelayMs);
     restartTimer.unref?.();
   }
@@ -134,7 +143,7 @@ export function createTeamsMonitor(options = {}) {
     supported,
     setEnabled(next) {
       const value = Boolean(next);
-      if (value === enabled) return;
+      if (value === enabled && !fault) return;
       enabled = value;
       if (!value) {
         // An explicit off switch also drops a pending in-memory prompt immediately.
@@ -143,8 +152,13 @@ export function createTeamsMonitor(options = {}) {
         cooldownUntil = 0;
         dismissed.length = 0;
         restarts = 0;
+        fault = false;
+        lastError = '';
         return;
       }
+      restarts = 0;
+      fault = false;
+      lastError = '';
       start();
     },
     setRecording(next) { recording = Boolean(next); },
@@ -155,6 +169,7 @@ export function createTeamsMonitor(options = {}) {
         enabled: enabled && supported,
         supported,
         prompt: live ? { callId: detected.callId, detectedAt: detected.detectedAt } : null,
+        ...(fault ? { fault: true, lastError } : {}),
       };
     },
     dismiss(payload = {}) {

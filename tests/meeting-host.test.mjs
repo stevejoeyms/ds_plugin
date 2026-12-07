@@ -144,4 +144,77 @@ test('external-api settings support >250 char keys, normalize URLs, reject inval
   assert.equal(saved.settings.externalAsrApiKey, longKey);
   assert.equal(saved.settings.externalAsrModel, 'whisper-1');
   assert.equal(saved.settings.allowAudioUpload, true);
+  assert.equal(saved.settings.externalAsrProtocol, 'auto');
+});
+
+test('test_external_asr validates draft without disk mutation, redacts keys, and externalAsrProtocol aborts in-flight jobs', async t => {
+  const { service } = await fixture(t, {
+    transcribe: async (_ctx, { saveCheckpoint }, signal) => {
+      await saveCheckpoint({ version: 1, key: 'k', next: 1, total: 3, lines: ['[00:00] ok'] });
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      return '[00:00] done';
+    },
+  });
+  const longKey = 'sk-draft-secret-123456';
+  await service.dispatch('settings', {
+    settings: { asrProvider: 'external-api', externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', externalAsrApiKey: longKey, externalAsrModel: 'qwen3-asr-flash', externalAsrProtocol: 'auto' },
+  });
+
+  // Invalid enum rejected without mutating persisted settings
+  await assert.rejects(
+    service.dispatch('settings', { settings: { externalAsrProtocol: 'invalid-proto' } }),
+    /协议/
+  );
+  assert.equal((await service.dispatch('settings', {})).settings.externalAsrProtocol, 'auto');
+
+  // Draft probe with omitted apiKey must fail closed (never backfill from saved settings.json)
+  await assert.rejects(
+    service.dispatch('test_external_asr', { externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', externalAsrModel: 'qwen3-asr-flash' }),
+    /API Key/
+  );
+
+  // Successful probe + secret scrubbing on upstream error
+  const origFetch = globalThis.fetch;
+  let failProbe = false;
+  globalThis.fetch = async () => failProbe
+    ? new Response('bad Bearer sk-probe-99999999', { status: 403 })
+    : Response.json({ choices: [{ message: { content: '' } }] }, { status: 200 });
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const ok = await service.dispatch('test_external_asr', {
+    externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    externalAsrApiKey: 'sk-probe-99999999',
+    externalAsrModel: 'qwen3-asr-flash',
+    externalAsrProtocol: 'auto',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.protocol, 'openai-chat-audio');
+
+  failProbe = true;
+  const err = await service.dispatch('test_external_asr', {
+    externalAsrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    externalAsrApiKey: 'sk-probe-99999999',
+    externalAsrModel: 'qwen3-asr-flash',
+  }).catch(e => e);
+  assert.doesNotMatch(err.message, /sk-probe-99999999/);
+
+  // Changing externalAsrProtocol aborts active job
+  const fd = new FormData();
+  const imported = await service.importFile(new Request('http://127.0.0.1/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', 'x-meeting-name': 'proto.wav' },
+    body: new Uint8Array([82,73,70,70,36,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,128,62,0,0,2,0,16,0,100,97,116,97,0,0,0,0]),
+  }));
+  // Wait briefly until transcribing checkpoint is written
+  for (let i = 0; i < 40; i++) {
+    const g = await service.dispatch('get', { id: imported.id });
+    if (g.status === 'transcribing' && g.processingProgress?.total === 3) break;
+    await new Promise(r => setTimeout(r, 15));
+  }
+  await service.dispatch('settings', { settings: { externalAsrProtocol: 'openai-chat-audio' } });
+  for (let i = 0; i < 40; i++) {
+    const g = await service.dispatch('get', { id: imported.id });
+    if (g.status === 'failed') { assert.match(g.error, /处理设置已变更/); break; }
+    await new Promise(r => setTimeout(r, 15));
+  }
 });

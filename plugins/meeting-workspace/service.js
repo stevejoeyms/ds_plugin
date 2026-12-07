@@ -8,10 +8,10 @@ import { openStore } from './store.js';
 import { createRecorder, recoverRecording } from './recorder.js';
 import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-errors.js';
 import { createTeamsMonitor } from './teams-monitor.js';
-import { transcribeTracks, generateMinutes, listEngineOptions, normalizeExternalAsrUrl } from './host-engine.js';
+import { transcribeTracks, generateMinutes, listEngineOptions, normalizeExternalAsrUrl, resolveExternalAsrProtocol, testExternalAsr } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
 
-const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'' });
+const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'', externalAsrProtocol:'auto' });
 const policyKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','glossaryText'];
 const noCtrl = s => typeof s === 'string' && !/[\x00-\x1f\x7f]/.test(s);
 const noCtrlMultiline = s => typeof s === 'string' && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s);
@@ -21,12 +21,14 @@ const cleanFilename = x => typeof x === 'string' ? x.replace(/[\x00-\x1f\x7f\\/]
 const brief = ({id,title,createdAt,status,error,filename,warning}) => ({id,title,createdAt,status,error,filename,warning});
 const userError = message => Object.assign(Error(message), { meetingUserError:true });
 const scrubText = msg => String(msg || '会议处理失败。')
+  .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+  .replace(/\bsk-[a-zA-Z0-9_-]{8,}/g, 'sk-[REDACTED]')
   .replace(/https?:\/\/\S+/gi, '[URL]')
   .replace(/[A-Za-z]:\\[^\s'"]+|(?:\/[\w.-]+){2,}/g, '[PATH]')
   .replace(/\bHRESULT\b(?:\s*[:=]?\s*0x[0-9a-f]+)?|\b0x8[0-9a-f]{7}\b/gi, '[ERR]')
   .slice(0, 360);
 const safeError = err => {
-  if (err?.meetingUserError) return err.message;
+  if (err?.meetingUserError) return scrubText(err.message);
   // Structured recorder codes get the exact recovery guidance, never a path or stack.
   if (isRecorderCode(err?.code)) return recorderMessage(err.code);
   if (err?.code && /^(ERR_[A-Z_]+|EACCES|EPERM|ENOENT|EBUSY)$/.test(err.code))
@@ -69,7 +71,11 @@ export function createMeetingService(ctx,root,life,deps={}) {
   const options = deps.options ?? listEngineOptions;
   const teams = deps.teams ?? createTeamsMonitor();
   life.addEventListener('abort', () => teams.dispose?.(), { once:true });
-  const readSettings = async () => ({...defaults,...await store.readSettings()});
+  const readSettings = async () => {
+    const s = { ...defaults, ...await store.readSettings() };
+    if (!s.externalAsrProtocol) s.externalAsrProtocol = 'auto';
+    return s;
+  };
   const trackPath = (id,file) => { if (typeof file !== 'string' || basename(file)!==file || !mime[extname(file)]) throw userError('音轨不存在。'); return join(store.dir(id),file); };
   const recordResult = (id,res) => (res?.tracks ?? []).map(({id:key,label,path}) => {
     if (dirname(resolve(path)) !== resolve(store.dir(id))) throw userError('录音输出目录不匹配。');
@@ -89,6 +95,18 @@ export function createMeetingService(ctx,root,life,deps={}) {
         // A single degraded track still records: surface it without sounding like a failure.
         const warnings = liveWarnings(health);
         if (warnings.length) { view.warning = warnings.join(' '); view.recordingHealth = 'degraded'; }
+      }
+    }
+    if (row.status === 'transcribing' && row.asrCheckpoint && Number.isFinite(row.asrCheckpoint.next)) {
+      const total = Number(row.asrCheckpoint.total) || 0;
+      const completed = Math.max(0, Number(row.asrCheckpoint.next) || 0);
+      view.processingProgress = { stage: 'transcribing', completed, total, ...(total > 0 ? { percent: Math.min(100, Math.round(completed / total * 100)) } : {}) };
+    } else if (row.status === 'summarizing') {
+      const p = row.summaryProgress;
+      const completed = Number(p?.completed ?? (Array.isArray(row.summaryCheckpoint) ? row.summaryCheckpoint.length : 0)) || 0;
+      const total = Number(p?.total) || 0;
+      if (completed > 0 || total > 0) {
+        view.processingProgress = { stage: 'summarizing', completed, total, ...(total > 0 ? { percent: Math.min(100, Math.round(completed / total * 100)) } : {}) };
       }
     }
     return view;
@@ -128,7 +146,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
     if (payload.settings != null) {
       const input = payload.settings;
       if (typeof input !== 'object' || Array.isArray(input)) throw userError('设置内容无效。');
-      const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder','externalAsrBaseUrl','externalAsrApiKey','externalAsrModel'];
+      const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder','externalAsrBaseUrl','externalAsrApiKey','externalAsrModel','externalAsrProtocol'];
       const longKeys = new Set(['externalAsrBaseUrl','externalAsrApiKey']);
       for (const k of scalarKeys) if (Object.hasOwn(input,k)) {
         const value = input[k];
@@ -170,6 +188,9 @@ export function createMeetingService(ctx,root,life,deps={}) {
           return { id: t.id.trim(), name: t.name.trim(), builtin: Boolean(t.builtin), isDefaultFallback: Boolean(t.isDefaultFallback), trigger: trigger.trim(), prompt: prompt.trim() };
         });
       }
+      if (!['auto','openai-transcriptions','openai-chat-audio'].includes(config.externalAsrProtocol)) {
+        throw userError('外部 ASR 协议模式无效。');
+      }
       const isExternalApi = config.asrProvider === 'external-api';
       const provider = available.asrProviders.find(p => p.id === config.asrProvider);
       if (isExternalApi) {
@@ -193,11 +214,14 @@ export function createMeetingService(ctx,root,life,deps={}) {
       await store.writeSettings(config);
       // teamsReminder is intentionally outside policyKeys: toggling it must never abort
       // an in-flight transcription or summary (SC-MS-05 AC-14).
-      if (prevConfig.teamsReminder !== config.teamsReminder) teams.setEnabled(config.teamsReminder === true);
+      if (prevConfig.teamsReminder !== config.teamsReminder || (config.teamsReminder === true && teams.status?.()?.fault)) {
+        teams.setEnabled(config.teamsReminder === true);
+      }
       if (policyKeys.some(k => prevConfig[k] !== config[k])
         || prevConfig.externalAsrBaseUrl !== config.externalAsrBaseUrl
         || prevConfig.externalAsrApiKey !== config.externalAsrApiKey
-        || prevConfig.externalAsrModel !== config.externalAsrModel) {
+        || prevConfig.externalAsrModel !== config.externalAsrModel
+        || prevConfig.externalAsrProtocol !== config.externalAsrProtocol) {
         // Abort the current attempt only when ASR/summary policy changed.
         currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
       }
@@ -217,7 +241,10 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (!row.tracks?.length) throw userError('没有可转写的音轨。');
         row = await store.change(id,r=>{r.status='transcribing';r.error='';});
         const tracks = row.tracks.map(t=>({...t,path:trackPath(id,t.file)}));
-        const route=JSON.stringify([config.asrProvider,config.mixTracks,normalizeExternalAsrUrl(config.externalAsrBaseUrl),config.externalAsrModel.trim()]);
+        const resolvedExtProto = config.asrProvider === 'external-api'
+          ? resolveExternalAsrProtocol(config.externalAsrBaseUrl, config.externalAsrModel, config.externalAsrProtocol)
+          : '';
+        const route=JSON.stringify([config.asrProvider,config.mixTracks,normalizeExternalAsrUrl(config.externalAsrBaseUrl),config.externalAsrModel.trim(),resolvedExtProto]);
         const transcript = await asr(ctx,{tracks,settings:config,checkpoint:row.asrRoute===route?row.asrCheckpoint:undefined,saveCheckpoint: checkpoint=>store.change(id,r=>{r.asrCheckpoint=checkpoint;r.asrRoute=route;})},signal);
         signal.throwIfAborted();
         row = await store.change(id,r=>{r.transcript=transcript;r.status='summarizing';delete r.asrCheckpoint;delete r.asrRoute;});
@@ -231,17 +258,18 @@ export function createMeetingService(ctx,root,life,deps={}) {
         glossaryText:config.glossaryText,
         checkpoint:row.summaryRoute===route?row.summaryCheckpoint:undefined,
         saveCheckpoint:checkpoint=>store.change(id,r=>{r.summaryCheckpoint=checkpoint;r.summaryRoute=route;}),
+        onProgress:progress=>store.change(id,r=>{r.summaryProgress=progress;}),
         generate:args=>summarize(ctx,args,signal,config),
       });
       signal.throwIfAborted();
       await store.change(id,r=>{
         r.version += 1;
-        r.artifact=result.artifact; delete r.summaryCheckpoint; delete r.summaryRoute;
+        r.artifact=result.artifact; delete r.summaryCheckpoint; delete r.summaryRoute; delete r.summaryProgress;
         if (result.artifact.title && result.artifact.title!=='待确认') r.title=result.artifact.title;
         r.review=null; r.status='ready';
       });
     } catch (err) {
-      if (!life.aborted) await store.change(id,r=>{r.status='failed';r.error=safeError(controller.signal.aborted ? controller.signal.reason : err);});
+      if (!life.aborted) await store.change(id,r=>{r.status='failed';delete r.summaryProgress;r.error=safeError(controller.signal.aborted ? controller.signal.reason : err);});
     } finally { currentJob=undefined; currentId=undefined; }
   }
   let draining = false, pendingKick = false;
@@ -443,6 +471,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
       }));
     }
     if (name==='teams_status') return teams.status();
+    if (name==='test_external_asr') return testExternalAsr(payload, life);
     if (name==='teams_dismiss') {
       if (payload.mode !== 'call' && payload.mode !== 'snooze_30m') throw userError('提醒关闭模式无效。');
       const callId = payload.callId == null ? '' : (typeof payload.callId === 'string' ? payload.callId.trim() : null);

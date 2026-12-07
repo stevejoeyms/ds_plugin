@@ -111,51 +111,136 @@ export function normalizeExternalAsrUrl(raw) {
   return parsed.toString().replace(/\/+$/, '');
 }
 
+const EXTERNAL_ASR_PROTOCOLS = new Set(['auto', 'openai-transcriptions', 'openai-chat-audio']);
+
+export function resolveExternalAsrProtocol(baseUrl, model, protocol = 'auto') {
+  const mode = nonempty(protocol) ? protocol.trim() : 'auto';
+  if (!EXTERNAL_ASR_PROTOCOLS.has(mode)) throw Error('不支持的外部 ASR 协议模式。');
+  if (mode !== 'auto') return mode;
+  const lowerUrl = String(baseUrl || '').toLowerCase();
+  const pathOnly = (() => { try { return new URL(lowerUrl).pathname.replace(/\/+$/, ''); } catch { return lowerUrl; } })();
+  if (pathOnly.endsWith('/chat/completions') || lowerUrl.includes('compatible-mode') || /^qwen.*asr/i.test(String(model || '').trim())) {
+    return 'openai-chat-audio';
+  }
+  return 'openai-transcriptions';
+}
+
 function externalAsrConfig(settings) {
   const baseUrl = normalizeExternalAsrUrl(settings?.externalAsrBaseUrl);
   const apiKey = nonempty(settings?.externalAsrApiKey) ? settings.externalAsrApiKey.trim() : '';
   const model = nonempty(settings?.externalAsrModel) ? settings.externalAsrModel.trim() : '';
+  const rawProtocol = settings?.externalAsrProtocol == null || settings.externalAsrProtocol === '' ? 'auto' : String(settings.externalAsrProtocol).trim();
+  if (!EXTERNAL_ASR_PROTOCOLS.has(rawProtocol)) throw Error('不支持的外部 ASR 协议模式。');
   if (!baseUrl) throw Error('请在会议设置中填写有效的外部 ASR API Base URL（http/https）。');
   if (!apiKey) throw Error('请在会议设置中填写外部 ASR API Key。');
   if (!model) throw Error('请在会议设置中填写外部 ASR 模型名称（如 whisper-1）。');
-  return { baseUrl, apiKey, model };
+  return { baseUrl, apiKey, model, protocol: resolveExternalAsrProtocol(baseUrl, model, rawProtocol) };
 }
 
-async function transcribeExternalChunk(cfg, wavBuffer, signal) {
-  const form = new FormData();
-  form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'chunk.wav');
-  form.append('model', cfg.model);
-  form.append('response_format', 'json');
-  const endpoint = new URL(cfg.baseUrl);
-  endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/audio/transcriptions';
+function scrubExternalAsrText(raw, apiKey) {
+  let out = String(raw || '');
+  if (nonempty(apiKey)) {
+    out = out.split(apiKey).join('[REDACTED]');
+    try {
+      const enc = encodeURIComponent(apiKey);
+      if (enc && enc !== apiKey) out = out.split(enc).join('[REDACTED]');
+    } catch {}
+  }
+  return out
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[a-zA-Z0-9_-]{8,}/g, 'sk-[REDACTED]')
+    .replace(/https?:\/\/\S+/gi, '[URL]')
+    .replace(/[a-zA-Z]:\\[^\s"']+|\/(?:Users|home|tmp|var|etc)\/[^\s"']+/g, '[PATH]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+}
+
+function buildExternalAsrEndpoint(baseUrl, protocol) {
+  const endpoint = new URL(baseUrl);
+  const clean = endpoint.pathname.replace(/\/+$/, '');
+  const suffix = protocol === 'openai-chat-audio' ? '/chat/completions' : '/audio/transcriptions';
+  endpoint.pathname = clean.endsWith(suffix) ? clean : clean + suffix;
+  return endpoint;
+}
+
+function extractChatAudioText(data) {
+  const msg = data?.choices?.[0]?.message;
+  if (!msg || typeof msg !== 'object') throw Error('外部 ASR 响应缺少 choices[0].message。');
+  if (typeof msg.content === 'string') return msg.content;
+  if (Array.isArray(msg.content)) {
+    return msg.content
+      .map(part => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  if (typeof msg.audio?.transcript === 'string') return msg.audio.transcript;
+  throw Error('外部 ASR 响应缺少有效的文本内容。');
+}
+
+async function requestExternalAsr(cfg, wavBuffer, signal, timeoutMs = 60000) {
+  const endpoint = buildExternalAsrEndpoint(cfg.baseUrl, cfg.protocol);
+  const headers = { Authorization: 'Bearer ' + cfg.apiKey };
+  let body;
+  if (cfg.protocol === 'openai-chat-audio') {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify({
+      model: cfg.model,
+      messages: [{
+        role: 'user',
+        content: [{
+          type: 'input_audio',
+          input_audio: { data: `data:audio/wav;base64,${Buffer.from(wavBuffer).toString('base64')}`, format: 'wav' },
+        }],
+      }],
+      stream: false,
+    });
+  } else {
+    const form = new FormData();
+    form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'chunk.wav');
+    form.append('model', cfg.model);
+    form.append('response_format', 'json');
+    body = form;
+  }
   const reqSignal = typeof AbortSignal?.timeout === 'function'
-    ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+    ? (signal && typeof AbortSignal?.any === 'function' ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs))
     : signal;
-  const res = await fetch(endpoint.toString(), {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + cfg.apiKey },
-    body: form,
-    signal: reqSignal,
-  });
+  let res;
+  try {
+    res = await fetch(endpoint.toString(), { method: 'POST', headers, body, signal: reqSignal });
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    throw Error('外部 ASR 网络请求失败：' + scrubExternalAsrText(err?.message || 'network error', cfg.apiKey));
+  }
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw Error('外部 ASR 请求失败（HTTP ' + res.status + '）：' + body.slice(0, 180));
+    const bodyText = scrubExternalAsrText(await res.text().catch(() => ''), cfg.apiKey);
+    throw Error('外部 ASR 请求失败（HTTP ' + res.status + '）：' + bodyText);
   }
   const ct = (res.headers.get('content-type') || '').toLowerCase();
-  if (ct.includes('text/html')) {
+  const raw = await res.text().catch(() => '');
+  if (ct.includes('text/html') || /^\s*<!doctype\s+html|^\s*<html/i.test(raw)) {
     throw Error('外部 ASR 返回了非预期的 HTML 响应，请检查 API Base URL 与鉴权配置。');
   }
-  const raw = await res.text();
   let data;
   try {
     data = JSON.parse(raw);
   } catch {
     throw Error('外部 ASR 返回了无效的 JSON 响应。');
   }
-  if (typeof data?.text !== 'string') {
-    throw Error('外部 ASR 响应缺少有效的 text 字段。');
-  }
+  if (cfg.protocol === 'openai-chat-audio') return extractChatAudioText(data);
+  if (typeof data?.text !== 'string') throw Error('外部 ASR 响应缺少有效的 text 字段。');
   return data.text;
+}
+
+export async function testExternalAsr(settings, signal) {
+  const cfg = externalAsrConfig(settings);
+  const silentWav = encodeWave(Buffer.alloc(8000));
+  const started = Date.now();
+  await requestExternalAsr(cfg, silentWav, signal, 10000);
+  return { ok: true, protocol: cfg.protocol, model: cfg.model, latencyMs: Math.max(0, Date.now() - started) };
+}
+
+async function transcribeExternalChunk(cfg, wavBuffer, signal) {
+  return requestExternalAsr(cfg, wavBuffer, signal, 60000);
 }
 
 export async function listEngineOptions(ctx) {
@@ -264,7 +349,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
     }
     const key = createHash('sha256').update(JSON.stringify([
       id, location, language, mix, SAMPLE_RATE, CHUNK_SAMPLES,
-      ...(extCfg ? [extCfg.baseUrl, extCfg.model] : []),
+      ...(extCfg ? [extCfg.baseUrl, extCfg.model, extCfg.protocol] : []),
       opened.map(t => [t.id, t.offset, t.identity]),
     ])).digest('hex');
     const cp = checkpoint && Object.keys(checkpoint).length ? checkpoint : { version: 1, key, next: 0, lines: [] };
@@ -272,9 +357,11 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       !Array.isArray(cp.lines) || cp.lines.length > cp.next || cp.lines.some(line => typeof line !== 'string')) {
       throw Error('转写检查点不匹配。音轨、设置或格式已更改，请重新开始转写。');
     }
+    const windows = [...(mix ? mixedWindows(opened) : separateWindows(opened))];
+    const total = windows.length;
     const lines = [...cp.lines];
     let cursor = 0, ready = isExternalApi;
-    for (const window of (mix ? mixedWindows(opened) : separateWindows(opened))) {
+    for (const window of windows) {
       signal.throwIfAborted();
       const current = cursor++;
       if (current < cp.next) continue;
@@ -304,7 +391,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
         const channel = !mix && opened.length > 1 ? '音轨' + (index + 1) + '：' : '';
         lines.push('[' + timeMarker(first) + '] ' + channel + text.replace(/\s+/g, ' ').trim());
       }
-      await saveCheckpoint({ version: 1, key, next: cursor, lines: [...lines] });
+      await saveCheckpoint({ version: 1, key, next: cursor, total, lines: [...lines] });
     }
     if (cursor < cp.next) throw Error('转写检查点超出音轨范围。');
     await Promise.all(opened.map(track => track.verify()));
