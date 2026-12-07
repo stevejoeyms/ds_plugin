@@ -118,3 +118,74 @@ test('extracts long input in pieces, then combines the checked candidate outputs
   assert.equal(result.transcript, text);
   assert.equal(result.artifact.decisions[0].evidence_timestamp, '00:05');
 });
+
+test('aligns user_notes ts schema, evidence_source user_note, and R-FACT-05 guards', async () => {
+  const notes = [
+    { id: 'n1', ts: '会后', text: '会后补充：由陈明负责确认上线窗口。' },
+    { id: 'n2', atMs: 65000, text: '待确认：是否需要灰度回滚？' },
+  ];
+  const valid = await buildWorkflow({
+    transcript,
+    meetingId,
+    notes,
+    userSpeakerMap: { 'Speaker 1': '张工' },
+    templateId: 'tpl-custom',
+    templateName: '极简评审',
+    templateSource: 'manual',
+    generate: async ({ prompt }) => {
+      assert.match(prompt, /独立会中手记（user_notes/);
+      return JSON.stringify({
+        ...model(),
+        action_items: [{
+          task: '确认上线窗口',
+          owner: '陈明',
+          due_date: '待确认',
+          evidence_timestamp: '会后',
+          evidence_quote: '由陈明负责确认上线窗口',
+          evidence_source: 'user_note',
+        }],
+      });
+    },
+  });
+  assert.equal(valid.artifact.user_notes[0].ts, '会后');
+  assert.equal(valid.artifact.user_notes[1].ts, '01:05');
+  assert.equal(valid.artifact.action_items[0].evidence_source, 'user_note');
+  assert.equal(valid.artifact.action_items[0].owner, '陈明');
+  assert.deepEqual(valid.artifact.user_speaker_map, { 'Speaker 1': '张工' });
+  assert.equal(valid.artifact.template_id, 'tpl-custom');
+
+  // Negative 1: user_note evidence without notes must fail
+  await assert.rejects(buildWorkflow({
+    transcript,
+    meetingId,
+    notes: [],
+    generate: async () => JSON.stringify({
+      ...model(),
+      action_items: [{
+        task: '确认上线窗口',
+        owner: '陈明',
+        due_date: '待确认',
+        evidence_timestamp: '会后',
+        evidence_quote: '由陈明负责确认上线窗口',
+        evidence_source: 'user_note',
+      }],
+    }),
+  }), { code: 'ERR_MISSING_EVIDENCE' });
+
+  // Negative 2: uncertain/question user_note promoted to decisions must fail
+  await assert.rejects(buildWorkflow({
+    transcript,
+    meetingId,
+    notes,
+    generate: async () => JSON.stringify({
+      ...model(),
+      decisions: [{
+        statement: '需要灰度回滚',
+        status: '已确认',
+        evidence_timestamp: '01:05',
+        evidence_quote: '是否需要灰度回滚？',
+        evidence_source: 'user_note',
+      }],
+    }),
+  }), { code: 'ERR_SCHEMA_VIOLATION' });
+});

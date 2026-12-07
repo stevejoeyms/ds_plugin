@@ -108,20 +108,10 @@ async function run({ logPath, headless, sustainMs }) {
   const browser = await chromium.launch({ channel: 'chrome', headless,
     ignoreDefaultArgs: ['--mute-audio'], args: ['--autoplay-policy=no-user-gesture-required'] });
   let page, attemptedStart = false, confirmedStop = false;
-  let phase, confirmationSeen = false;
   const evidence = [];
   try {
     page = await browser.newPage();
     page.setDefaultTimeout(8000);
-    page.on('dialog', async dialog => {
-      try {
-        const expected = phase === 'start' ? /确定开始录音/ : phase === 'stop' ? /结束录音并开始处理此次会议/ : null;
-        if (dialog.type() === 'confirm' && expected?.test(dialog.message())) {
-          confirmationSeen = true;
-          await dialog.accept();
-        } else await dialog.dismiss();
-      } catch { /* Click/response assertions surface failure. */ }
-    });
     await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 20000 });
     const continueGate = page.getByRole('button', { name: 'Continue', exact: true });
     await continueGate.waitFor({ state: 'visible', timeout: 10000 }).then(() => continueGate.click()).catch(() => {});
@@ -164,22 +154,24 @@ async function run({ logPath, headless, sustainMs }) {
     assert.ok(Array.isArray(existing) && !existing.some(x=>['starting','recording','paused'].includes(x.status)), 'Expected an isolated workspace with no active recording');
 
     async function clickRecord(action, label) {
-      phase = action;
-      confirmationSeen = false;
-      try {
-        const [response] = await Promise.all([
-          page.waitForResponse(r => new URL(r.url()).origin === url.origin &&
-            new URL(r.url()).pathname.endsWith('/api/meeting-workspace/record') &&
-            r.request().method() === 'POST' && r.request().postDataJSON()?.payload?.action === action,
-          { timeout: action === 'start' ? 40000 : 12000 }),
-          button(label).click(),
-        ]);
-        if (action === 'start' || action === 'stop') assert.ok(confirmationSeen, 'Expected UI confirmation for ' + action);
-        assert.ok(response.ok(), 'UI recorder request failed for ' + action + ' (HTTP ' + response.status() + ')');
-        const body = await response.json();
-        assert.ok(body.result?.ok, 'UI recorder rejected ' + action + ': ' + (body.result?.error?.message ?? 'unknown error'));
-        return body.result.value.id;
-      } finally { phase = undefined; }
+      await button(label).click();
+      let confirmBtn = null;
+      if (action === 'start' || action === 'stop') {
+        const dialog = page.locator('[data-meeting-recording-overlay] [role="dialog"]');
+        await dialog.waitFor({ state: 'visible', timeout: 5000 });
+        confirmBtn = dialog.getByRole('button', { name: action === 'start' ? '确定开始录音' : '结束录音', exact: true });
+      }
+      const [response] = await Promise.all([
+        page.waitForResponse(r => new URL(r.url()).origin === url.origin &&
+          new URL(r.url()).pathname.endsWith('/api/meeting-workspace/record') &&
+          r.request().method() === 'POST' && r.request().postDataJSON()?.payload?.action === action,
+        { timeout: action === 'start' ? 40000 : 12000 }),
+        confirmBtn ? confirmBtn.click() : Promise.resolve(),
+      ]);
+      assert.ok(response.ok(), 'UI recorder request failed for ' + action + ' (HTTP ' + response.status() + ')');
+      const body = await response.json();
+      assert.ok(body.result?.ok, 'UI recorder rejected ' + action + ': ' + (body.result?.error?.message ?? 'unknown error'));
+      return body.result.value.id;
     }
 
     const stopIfVisible = async () => {

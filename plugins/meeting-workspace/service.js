@@ -112,7 +112,13 @@ export function createMeetingService(ctx,root,life,deps={}) {
       if (!config.allowTranscriptUpload) throw userError('转写已保存在本机。自动纪要未运行：未在设置允许向固定模型发送转写。');
       row = await store.change(id,r=>{r.status='summarizing';r.error='';});
       const route=JSON.stringify([config.summaryProvider,config.summaryModel]);
-      const result = await buildWorkflow({transcript:row.transcript, meetingId:id, notes:row.notes, checkpoint:row.summaryRoute===route?row.summaryCheckpoint:undefined,saveCheckpoint:checkpoint=>store.change(id,r=>{r.summaryCheckpoint=checkpoint;r.summaryRoute=route;}),generate:args=>summarize(ctx,args,signal,config)});
+      const result = await buildWorkflow({
+        transcript:row.transcript, meetingId:id, notes:row.notes,
+        userSpeakerMap:row.userSpeakerMap, templateId:row.templateId, templateName:row.templateName, templateSource:row.templateSource,
+        checkpoint:row.summaryRoute===route?row.summaryCheckpoint:undefined,
+        saveCheckpoint:checkpoint=>store.change(id,r=>{r.summaryCheckpoint=checkpoint;r.summaryRoute=route;}),
+        generate:args=>summarize(ctx,args,signal,config),
+      });
       signal.throwIfAborted();
       await store.change(id,r=>{
         r.version += 1;
@@ -206,7 +212,11 @@ export function createMeetingService(ctx,root,life,deps={}) {
       if (id===currentId) throw userError('该会议正在处理。');
       await store.change(id,r=>{
         if (!['failed','ready'].includes(r.status) || (!r.transcript && !r.tracks?.length)) throw userError('没有可重试的会议素材。');
-        r.status='queued';r.error='';r.review=null;
+        if (typeof payload.templateId === 'string') r.templateId = payload.templateId.trim() || undefined;
+        if (typeof payload.templateName === 'string') r.templateName = payload.templateName.trim() || undefined;
+        if (['auto','manual'].includes(payload.templateSource)) r.templateSource = payload.templateSource;
+        if (payload.userSpeakerMap && typeof payload.userSpeakerMap === 'object' && !Array.isArray(payload.userSpeakerMap)) r.userSpeakerMap = payload.userSpeakerMap;
+        r.status='queued';r.error='';r.review=null;delete r.summaryCheckpoint;delete r.summaryRoute;
       });
       kick(); return {id};
     }
@@ -216,8 +226,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const row=await store.change(id,r=>{
         const note=r.notes.find(n=>n.id===noteId);
         if (payload.noteId && !note) throw userError('手记不存在。');
-        if (note) { if (payload.text.trim()) note.text=payload.text.trim(); else r.notes=r.notes.filter(n=>n.id!==noteId); }
-        else if (payload.text.trim()) r.notes.push({id:noteId,text:payload.text.trim(),atMs:id===activeId?recorder.elapsedMs():null});
+        if (note) { if (payload.text.trim()) { note.text=payload.text.trim(); if (typeof payload.ts==='string' && payload.ts.trim()) note.ts=payload.ts.trim(); } else r.notes=r.notes.filter(n=>n.id!==noteId); }
+        else if (payload.text.trim()) r.notes.push({id:noteId,text:payload.text.trim(),atMs:id===activeId?recorder.elapsedMs():null,...(typeof payload.ts==='string'&&payload.ts.trim()?{ts:payload.ts.trim()}:{})});
       });
       return {...detail(row),noteId};
     }

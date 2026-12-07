@@ -15,6 +15,8 @@ const pending = '待确认';
 // Match the repository guard: only actual line-start MM:SS markers count.
 const lineMarker = /^[ \t]*(?:\[((?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9])\]|((?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9])(?=[ \t]))/;
 const rangePattern = /^(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9](?:-(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9])?$/;
+const userNoteStampPattern = /^(?:会前|会后|(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9])$/;
+const uncertainNotePattern = /[?？]|是否|待定|待确认|建议|可能|暂定|\b(?:maybe|tentative)\b/i;
 const isText = (value) => typeof value === 'string' && value.trim() !== '';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -49,7 +51,7 @@ const system = [
   '只用当前转写；不猜日期、说话人或预生成内容。',
   '字段：title、date（原文明确才填，否则"待确认"）、scene_type（' + scenes.join(' | ') + '）、secondary_scenes、executive_summary（1–5 条，带原文时间）、decisions、action_items、open_questions。',
   'decisions 每项：statement、status="已确认"、evidence_timestamp、evidence_quote，最多 6 条。action_items 每项：task、owner、due_date、evidence_timestamp、evidence_quote，最多 6 条。',
-  'evidence_timestamp 用原文行首 MM:SS / H:MM:SS 或 A-B 升序范围；evidence_quote 必须逐字摘自该范围。没明确指派或截止日就填"待确认"。建议、分歧放 open_questions。允许无决策无待办。',
+  'evidence_timestamp 用原文行首 MM:SS / H:MM:SS 或 A-B 升序范围；evidence_quote 必须逐字摘自该范围。若引用独立会中手记(user_notes)，设 evidence_source="user_note" 且 evidence_timestamp 用手记 ts（"会前"/"会后"/MM:SS）；手记疑问不得升格为已确认决策。没明确指派或截止日就填"待确认"。建议、分歧放 open_questions。允许无决策无待办。',
 ].join('\n');
 
 function parseModel(text) {
@@ -81,8 +83,21 @@ function indexTranscript(transcript) {
   return markers;
 }
 
-function evidenceFor(item, transcript, markers) {
-  const { evidence_timestamp: stamp, evidence_quote: rawQuote } = item;
+function evidenceFor(item, transcript, markers, notes = []) {
+  const { evidence_timestamp: stamp, evidence_quote: rawQuote, evidence_source: rawSource } = item;
+  const source = rawSource === undefined ? 'transcript' : rawSource;
+  if (source !== 'transcript' && source !== 'user_note') {
+    fail('ERR_MISSING_EVIDENCE', '未知的证据来源：' + source);
+  }
+  if (source === 'user_note') {
+    if (!notes.length || typeof stamp !== 'string' || !userNoteStampPattern.test(stamp) || !isText(rawQuote)) {
+      fail('ERR_MISSING_EVIDENCE', '手记证据必须存在有效会中手记、合法时间戳及逐字引用。');
+    }
+    const quote = rawQuote.trim();
+    const found = notes.some((note) => typeof note?.text === 'string' && note.text.includes(quote));
+    if (!found) fail('ERR_MISSING_EVIDENCE', '手记引用无法在会中手记中定位：' + stamp);
+    return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'user_note' };
+  }
   if (typeof stamp !== 'string' || !rangePattern.test(stamp) || !isText(rawQuote)) {
     fail('ERR_MISSING_EVIDENCE', '必须提供实际行首时间戳及可定位的逐字原文。');
   }
@@ -124,7 +139,8 @@ function groundedDate(date, quote, meetingDate = false) {
     ? value : pending;
 }
 
-function buildArtifact(model, meetingId, transcript, markers) {
+function buildArtifact(model, meetingId, transcript, markers, options = {}) {
+  const notes = Array.isArray(options.notes) ? options.notes : [];
   const { title, date, scene_type, secondary_scenes } = model;
   const { minItems, maxItems } = schema.properties.executive_summary;
   // Models routinely omit empty arrays; absence is not a fact claim, so default it before checks.
@@ -156,7 +172,14 @@ function buildArtifact(model, meetingId, transcript, markers) {
       if (!isObject(item) || !isText(item.statement) || !confirmed) {
         fail('ERR_SCHEMA_VIOLATION', '只有明确确认的决策才能写入 decisions。');
       }
-      const evidence = evidenceFor(item, transcript, markers);
+      const evidence = evidenceFor(item, transcript, markers, notes);
+      if (evidence.evidence_source === 'user_note') {
+        const groundedNote = notes.some((note) => typeof note?.text === 'string' &&
+          note.text.includes(evidence.evidence_quote) && !uncertainNotePattern.test(note.text));
+        if (!groundedNote) {
+          fail('ERR_SCHEMA_VIOLATION', '手记中的疑问或待确认内容不能升格为已确认决策。');
+        }
+      }
       if (/不拍板|没拍板|未拍板|尚未确认|还没确认|仅(?:仅)?是建议|只是建议|只做讨论|待表决|尚未达成一致/.test(evidence.evidence_quote)) {
         fail('ERR_SCHEMA_VIOLATION', '明确未确认的发言不能作为已确认决策的证据。');
       }
@@ -164,7 +187,7 @@ function buildArtifact(model, meetingId, transcript, markers) {
     }),
     action_items: action_items.map((item) => {
       if (!isObject(item) || !isText(item.task)) fail('ERR_SCHEMA_VIOLATION', '待办须包含事项。');
-      const evidence = evidenceFor(item, transcript, markers);
+      const evidence = evidenceFor(item, transcript, markers, notes);
       return {
         task: normalize(item.task.trim()),
         owner: groundedOwner(item.owner, evidence.evidence_quote),
@@ -178,12 +201,19 @@ function buildArtifact(model, meetingId, transcript, markers) {
       if (!isObject(raw) || !isText(raw.question)) fail('ERR_SCHEMA_VIOLATION', '未决问题缺少问题本身。');
       const context = typeof raw.context === 'string' ? raw.context.trim() : '';
       const evidence = isText(raw.evidence_timestamp) && isText(raw.evidence_quote)
-        ? evidenceFor(raw, transcript, markers)
+        ? evidenceFor(raw, transcript, markers, notes)
         : {};
       return { question: normalize(raw.question.trim()), context: normalize(context), ...evidence };
     }),
     ssot_rule_refs: ruleIds.slice(),
   };
+  if (isObject(options.userSpeakerMap)) {
+    const cleanMap = Object.fromEntries(Object.entries(options.userSpeakerMap).filter(([k, v]) => isText(k) && isText(v)).map(([k, v]) => [k.trim(), v.trim()]));
+    if (Object.keys(cleanMap).length) artifact.user_speaker_map = cleanMap;
+  }
+  if (isText(options.templateId)) artifact.template_id = options.templateId.trim();
+  if (isText(options.templateName)) artifact.template_name = options.templateName.trim();
+  if (['auto', 'manual'].includes(options.templateSource)) artifact.template_source = options.templateSource;
   if (!knownScene) artifact.open_questions.push({ question: '会议类型待确认', context: '暂使用通用纪要。' });
   if (!artifact.decisions.length && !artifact.action_items.length) {
     artifact.explicit_empty_reason = 'ERR_NO_EXTRACTABLE_ITEMS：' + (markers.length ? '未提取到有证据的决策或行动项。' : '原文未提供行首时标；仅生成待核摘要和问题。');
@@ -232,8 +262,12 @@ function renderReuse(artifact) {
   return lines.join('\n') + '\n';
 }
 
-/** Generate a review draft using only the caller's original transcript and model callback. */
-export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {} } = {}) {
+const formatNoteTs = (note) => (typeof note?.ts === 'string' && userNoteStampPattern.test(note.ts))
+  ? note.ts
+  : Number.isFinite(note?.atMs) && note.atMs >= 0 ? new Date(note.atMs).toISOString().slice(11, 19).replace(/^00:/, '') : '会后';
+
+/** Generate a review draft using only the caller's original transcript, isolated notes, and model callback. */
+export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, userSpeakerMap, templateId, templateName, templateSource } = {}) {
   if (transcript == null || (typeof transcript === 'string' && !transcript.trim())) {
     fail('ERR_EMPTY_TRANSCRIPT', rules.error_codes.ERR_EMPTY_TRANSCRIPT);
   }
@@ -246,16 +280,27 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   if (!isText(meetingId)) fail('ERR_SCHEMA_VIOLATION', 'meetingId 必须为非空字符串。');
   if (typeof generate !== 'function') throw new TypeError('generate 必须是函数。');
   const markers = indexTranscript(transcript);
+  const cleanNotes = Array.isArray(notes) ? notes.filter((n) => isObject(n) && isText(n.id) && isText(n.text)) : [];
+  const formattedNotes = cleanNotes.map((n) => ({
+    id: n.id,
+    ts: formatNoteTs(n),
+    text: n.text.trim(),
+    ...(isText(n.line_id) ? { line_id: n.line_id.trim() } : {}),
+  }));
+  const noteBlock = formattedNotes.length
+    ? '\n\n以下为独立会中手记（user_notes，与只读转写隔离；可补充背景/负责人/截止日，疑问不得升格为决策）：\n' +
+      formattedNotes.map((n) => `[${n.ts}] ${n.text}`).join('\n')
+    : '';
   const extract = async (source) => parseModel(await generate({
     system,
-    prompt: '以下为只读转写原文；按规则生成待核纪要。\n\n' + source,
+    prompt: '以下为只读转写原文；按规则生成待核纪要。\n\n' + source + noteBlock,
   }));
   let model;
   if (transcript.length > rules.progressive_char_threshold) {
     const parts = [];
     for (const segment of splitTranscript(transcript)) {
       if (!/[\p{L}\p{N}]/u.test(segment)) continue;
-      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segment, indexTranscript(segment)));
+      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segment, indexTranscript(segment), { notes: formattedNotes }));
       if (parts.length > checkpoint.length) await saveCheckpoint(parts);
     }
     const uniq = (items, key) => [...new Map(items.map(item => [key(item),item])).values()];
@@ -270,8 +315,14 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   } else {
     model = await extract(transcript);
   }
-  const artifact = buildArtifact(model, meetingId, transcript, markers);
-  // Keep authored notes separate; never silently turn them into model-confirmed decisions.
-  if (notes.length) artifact.user_notes = notes.map(n => ({ id:n.id, text:n.text, timestamp:n.atMs==null?'会后':new Date(n.atMs).toISOString().slice(11,19).replace(/^00:/,'') }));
+  const artifact = buildArtifact(model, meetingId, transcript, markers, {
+    notes: formattedNotes,
+    userSpeakerMap,
+    templateId,
+    templateName,
+    templateSource,
+  });
+  // Keep authored notes separate with schema-compliant `ts` field; never silently turn them into model-confirmed decisions.
+  if (formattedNotes.length) artifact.user_notes = formattedNotes;
   return { transcript, artifact, reuseMarkdown: renderReuse(artifact) };
 }
