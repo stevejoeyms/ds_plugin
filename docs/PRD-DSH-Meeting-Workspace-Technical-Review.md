@@ -91,4 +91,4 @@
 
 请分别给出 **阻断／应修改／可延期**，针对每个阻断列出失败情形、最便宜的验证和可观测的通过信号。优先回答：① A 是否满足实际开会工作流，还是必须首发 B；② 切页、重挂、断连和停用时，谁保证用户仍能停止，以及不会出现「显示已停但进程仍录」；③ 两轨和检查点证据是否足以证明长会可靠，哪些异常会被误判为成功；④ 模型、审核和草稿的边界是否可验证；⑤ G1–G4 哪项仍可能产生假阳性。请区分已有证据、建议和未知，不把待命截图或合成 ASR 当成实录通过。
 
-**本地追溯索引（转发时并非必需）：**[交接说明](HANDOFF-WINDOWS-MVP.md)、[隔离 Web 验收记录](../mvp-evidence/workspace-e2e-status.md)、[待命浮球截图](../mvp-evidence/workspace-recording-orb.png)、[浮球与共享状态](../plugins/meeting-workspace/client.js#L22-L109)、[宿主的录音、审核、交接](../plugins/meeting-workspace/service.js#L167-L237)、[新会话草稿](../plugins/meeting-workspace/handoff.js#L15-L59)。可以单独转发本 Markdown；无需附本地证据目录及任何会议素材。
+**本地追溯索引（转发时并非必需）：**[交接说明](HANDOFF-WINDOWS-MVP.md)、[隔离 Web 验收记录](../mvp-evidence/workspace-e2e-status.md)、[浮球与共享状态](../plugins/meeting-workspace/client.js#L22-L109)、[宿主的录音、审核、交接](../plugins/meeting-workspace/service.js#L167-L237)、[新会话草稿](../plugins/meeting-workspace/handoff.js#L15-L59)。可以单独转发本 Markdown；无需附本地证据目录及任何会议素材。

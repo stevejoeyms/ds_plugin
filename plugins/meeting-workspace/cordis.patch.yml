@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-meeting-workspace
+      name: 'dsh-meeting-workspace'
+      config: {}

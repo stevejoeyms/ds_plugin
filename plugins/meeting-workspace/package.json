@@ -1,0 +1,44 @@
+{
+  "name": "dsh-meeting-workspace",
+  "version": "0.2.0",
+  "description": "DSH Meeting Assistant",
+  "type": "module",
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "host-engine.js",
+    "media-engine.js",
+    "workflow.js",
+    "client.js",
+    "handoff.js",
+    "store.js",
+    "service.js",
+    "recorder.js",
+    "native",
+    "cordis.patch.yml",
+    "contracts"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

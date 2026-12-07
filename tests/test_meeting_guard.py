@@ -11,8 +11,10 @@ import hashlib
 import json
 import os
 import sys
-import tempfile
 import unittest
+from contextlib import contextmanager
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -35,6 +37,24 @@ GOLDEN_TX = ROOT_DIR / "tests" / "golden" / "requirements_review_transcript.txt"
 GOLDEN_ART = ROOT_DIR / "tests" / "golden" / "requirements_review_expected.json"
 
 
+@contextmanager
+def fixture_directory():
+    # Keep Windows test files inside the project and inherit workspace ACLs.
+    # Python 3.13+ mkdtemp applies a restricted ACL to its newly created directory.
+    if os.name != "nt":
+        with TemporaryDirectory() as directory:
+            yield directory
+        return
+    import shutil
+
+    directory = ROOT_DIR / ".gate" / f"test-fixture-{uuid4().hex}"
+    directory.mkdir(parents=True)
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
+
+
 class TestMeetingGuard(unittest.TestCase):
     # --- SC-MS-01: Skill 元数据与 SSOT 引用合规 ---
     def test_sc_ms_01_skills_valid(self) -> None:
@@ -43,7 +63,7 @@ class TestMeetingGuard(unittest.TestCase):
         self.assertEqual(len(res["validated_skills"]), 6)
 
     def test_sc_ms_01_reject_dangling_rule_ref_and_mismatch_name(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with fixture_directory() as tmp:
             skills_dir = Path(tmp) / "skills"
             for name in [
                 "meeting-workspace",
@@ -127,6 +147,17 @@ class TestMeetingGuard(unittest.TestCase):
             validate_artifact(no_refs, transcript_text=tx)
         self.assertEqual(ctx_refs.exception.code, "ERR_SSOT_DRIFT")
 
+    def test_transcript_evidence_must_resolve(self) -> None:
+        tx = GOLDEN_TX.read_text(encoding="utf-8")
+        base = json.loads(GOLDEN_ART.read_text(encoding="utf-8"))
+        for stamp in ("09:59", "02:18-09:59", "02:45-02:18", "约 02:18", "02:65"):
+            with self.subTest(stamp=stamp):
+                art = copy.deepcopy(base)
+                art["decisions"][0]["evidence_timestamp"] = stamp
+                with self.assertRaises(GuardError) as err:
+                    validate_artifact(art, transcript_text=tx)
+                self.assertEqual(err.exception.code, "ERR_MISSING_EVIDENCE")
+
     # --- SC-MS-03: 术语表、原文只读 SHA-256、脏输入拦截与阈值注入 ---
     def test_sc_ms_03_glossary_and_readonly_transcript(self) -> None:
         before_sha = hashlib.sha256(GOLDEN_TX.read_bytes()).hexdigest()
@@ -156,7 +187,7 @@ class TestMeetingGuard(unittest.TestCase):
         self.assertEqual(ctx_punct.exception.code, "ERR_INVALID_TRANSCRIPT")
 
         # 3) 损坏术语表 (缺少 => 或多个 =>)
-        with tempfile.TemporaryDirectory() as tmp:
+        with fixture_directory() as tmp:
             bad_gl = Path(tmp) / "glossary.txt"
             bad_gl.write_text("C++: cpp\n", encoding="utf-8")
             with self.assertRaises(GuardError) as ctx_gl:
@@ -186,7 +217,7 @@ class TestMeetingGuard(unittest.TestCase):
                 os.environ["DSH_MEETING_CHUNK_THRESHOLD"] = old_env
 
     def test_archive_check_rejects_drift_and_incomplete(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with fixture_directory() as tmp:
             rep_path = Path(tmp) / "report.json"
             # 1) 指纹漂移拒绝
             rep_path.write_text(
@@ -295,7 +326,7 @@ class TestMeetingGuard(unittest.TestCase):
         res = validate_prototype_html()
         self.assertEqual(res["status"], "PASS")
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with fixture_directory() as tmp:
             bad_html = Path(tmp) / "bad.html"
             markers_stub = (
                 "function openMeetingSettings(){} function openTemplateModal(){} "

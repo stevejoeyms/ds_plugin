@@ -25,7 +25,7 @@ metadata:
 
 ## 3. 脏输入拦截与渐进式读取（Fail-Closed）
 - 若输入为空、仅含空白或无有效发言内容，立即中止并报告 `ERR_EMPTY_TRANSCRIPT` / `ERR_INVALID_TRANSCRIPT`。
-- 若转写文本字符数超过 `contracts/meeting-rules.json` 定义的 `progressive_char_threshold`，**禁止一次性全量塞入分析**；先运行 `python3 scripts/meeting_guard.py chunk --input <file>` 获取分段索引，再逐段提取并汇总证据。
+- 若转写文本字符数超过 `contracts/meeting-rules.json` 定义的 `progressive_char_threshold`，**禁止一次性全量塞入分析**；先运行 `python scripts/meeting_guard.py chunk --input <file>`（无 `python` 时使用 `python3`） 获取分段索引，再逐段提取并汇总证据。
 - 加载 `contracts/glossary.txt` 将同音错别字/英文别名规范化（如 `cpp` → `C++`），仅修正输出纪要中的术语表达，不改动原转写文件。
 
 ## 4. 全场景路由与混合会议裁决
@@ -52,4 +52,6 @@ metadata:
 4. 端侧呈现对齐「会议纪要 / 会中手记 / 转写原文」三标签极简结构。
 
 ## 5. 产物校验（Gate）
-若输出为结构化 JSON 产物，建议通过 `python3 scripts/meeting_guard.py validate-artifact --artifact <out.json>` 自检，确保无空负载放行、无缺失时间戳或违反 `R-FACT-01`~`R-FACT-05` 的情况。
+对于本地转写生成的 JSON 草稿，使用 `python scripts/meeting_guard.py validate-artifact --artifact <draft.json> --transcript <原文>`（无 `python` 时使用 `python3`）。转写证据使用原文行首的 `MM:SS` 或由两个实际时间戳组成的范围；没有原始时间戳时只输出待核草稿，不捏造。校验通过只表示结构和位置可核对，不代表内容已经确认。
+
+输出包含决策、行动项和原文引用的待审草稿，提醒用户逐条核对；未经用户确认不得将其写入真实 BRD、创建任务或作为正式验收标准。用户确认后才从确认项生成 BRD 差异和 UAT 草稿，并将猜测、测试前提和未决问题分开。

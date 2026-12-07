@@ -1,3 +1,9 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# Local Windows MVP run data (does not untrack existing baselines).
+/.gate/
+/.playwright-cli/
+/mvp-evidence/
+node_modules/

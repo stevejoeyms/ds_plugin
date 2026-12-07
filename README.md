@@ -5,6 +5,8 @@
 
 ---
 
+> **Windows MVP 协作快照，未发布**：先读[接手与分工](docs/HANDOFF-WINDOWS-MVP.md)和[技术评审稿](docs/PRD-DSH-Meeting-Workspace-Technical-Review.md)。以下 Windows 路线图是上游基线，不代表已验收。
+
 ## 一、整体产品与技术方案
 
 ### 1.1 核心架构原则
@@ -99,4 +101,18 @@
    python3 scripts/run_gate.py run --run-id gate-win-check
    openspec validate --all --strict
    ```
-3. **继续新增功能时**：遵循 `openspec/config.yaml` 规范，使用 `openspec new change <name>` 开启新变更（如 `windows-recorder-probe-v1`）。
+### Windows 文本试跑（不安装录音插件）
+
+1. 在 DSH Desktop 新会话中选本仓库根目录为工作区。输入：
+   > 使用 meeting-workspace 处理 tests/golden/requirements_review_transcript.txt。日期按测试元数据 2026-12-03；不要读取 expected.json。将纪要输出为 mvp-evidence/desktop-draft.json，列出每项原文证据，等我确认后再生成 BRD/UAT 草稿。
+2. 从仓库根目录在 PowerShell 执行：
+   ```powershell
+   python -X utf8 scripts/run_gate.py run --run-id windows-local
+   python -X utf8 scripts/run_gate.py archive-check --report .gate/windows-local/report.json
+   python -X utf8 scripts/meeting_guard.py validate-artifact --artifact mvp-evidence/desktop-draft.json --transcript tests/golden/requirements_review_transcript.txt
+   ```
+3. 对照原文确认两条决策，并确保 AI-Agent 入口仍是未决建议。14:00 的「尽量这周五」只能标为建议时间，不能视作承诺；数据团队是沟通对象，不是已确认负责人。确认后再让同一会话生成独立 BRD/UAT 草稿。
+
+### 后续变更
+
+遵循 `openspec/config.yaml` 规范，使用 `openspec new change <name>` 开启新变更（如 `windows-recorder-probe-v1`）。

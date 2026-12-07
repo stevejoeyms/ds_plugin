@@ -33,7 +33,14 @@ REQUIRED_MEETING_SKILLS = {
 }
 
 TIMESTAMP_RE = re.compile(r"\b\d{1,2}:\d{2}\b")
-USER_NOTE_TS_RE = re.compile(r"^(\d{1,2}:\d{2}(-\d{1,2}:\d{2})?|会前|会后)$")
+STAMP = r"(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-5][0-9]"
+USER_NOTE_TS_RE = re.compile(rf"^(?:{STAMP}(?:-{STAMP})?|会前|会后)$")
+
+def _stamp_seconds(stamp: str) -> int:
+    total = 0
+    for part in stamp.split(":"):
+        total = total * 60 + int(part)
+    return total
 MEANINGFUL_TEXT_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]")
 
 
@@ -271,7 +278,9 @@ def _require_non_empty_str(val: Any, field_name: str, code: str = "ERR_SCHEMA_VI
     return val.strip()
 
 
-def _validate_evidence(item: Dict[str, Any], idx: int, kind: str, has_user_notes: bool) -> None:
+def _validate_evidence(
+    item: Dict[str, Any], idx: int, kind: str, has_user_notes: bool, anchors: Optional[Set[int]]
+) -> None:
     raw_source = item.get("evidence_source")
     if raw_source is None:
         source = "transcript"
@@ -293,8 +302,12 @@ def _validate_evidence(item: Dict[str, Any], idx: int, kind: str, has_user_notes
                 "ERR_MISSING_EVIDENCE",
                 f"{kind}[{idx}] 的手记时间戳仅允许 MM:SS、MM:SS-MM:SS、'会前' 或 '会后' (R-FACT-03/05)",
             )
-    elif not TIMESTAMP_RE.search(ts):
+    elif not re.fullmatch(rf"{STAMP}(?:-{STAMP})?", ts):
         raise GuardError("ERR_MISSING_EVIDENCE", f"{kind}[{idx}] 缺少有效时间戳证据 (R-FACT-03)")
+    elif anchors is not None:
+        times = [_stamp_seconds(stamp) for stamp in ts.split("-")]
+        if not set(times).issubset(anchors) or times[0] > times[-1]:
+            raise GuardError("ERR_MISSING_EVIDENCE", f"{kind}[{idx}] 时间戳无法在原文定位: {ts} (R-FACT-03)")
 
 
 def validate_artifact(
@@ -399,6 +412,11 @@ def validate_artifact(
             user_notes_texts.append(note_text)
     combined_user_notes_text = "\n".join(user_notes_texts)
     has_user_notes = bool(user_notes_texts)
+    # Only line-start markers count, not clock times mentioned in dialogue.
+    anchors = None if transcript_text is None else {
+        _stamp_seconds(stamp)
+        for pair in re.findall(rf"(?m)^[ \t]*(?:\[({STAMP})\]|({STAMP})(?=[ \t]))", transcript_text) for stamp in pair if stamp
+    }
 
     for idx, dec in enumerate(decisions):
         if not isinstance(dec, dict):
@@ -406,7 +424,7 @@ def validate_artifact(
         _require_non_empty_str(dec.get("statement"), f"decisions[{idx}].statement")
         if dec.get("status") != "已确认":
             raise GuardError("ERR_SCHEMA_VIOLATION", f"decisions[{idx}].status 必须为 '已确认' (R-FACT-01)")
-        _validate_evidence(dec, idx, "decisions", has_user_notes)
+        _validate_evidence(dec, idx, "decisions", has_user_notes, anchors)
 
     for idx, item in enumerate(action_items):
         if not isinstance(item, dict):
@@ -420,7 +438,7 @@ def validate_artifact(
                 f"action_items[{idx}] 的 owner/due_date 不能为空，未明确必须标为 '待确认' (R-FACT-02)",
             )
         owner = raw_owner.strip()
-        _validate_evidence(item, idx, "action_items", has_user_notes)
+        _validate_evidence(item, idx, "action_items", has_user_notes, anchors)
         if transcript_text and owner != "待确认":
             if owner not in transcript_text and owner not in allowed_mapped_owners and owner not in combined_user_notes_text:
                 raise GuardError(
@@ -477,7 +495,8 @@ def validate_prototype_html(html_path: Path = DEFAULT_PROTOTYPE_PATH) -> Dict[st
     proc = subprocess.run(
         ["node", "-e", "const fs=require('fs'); new Function(fs.readFileSync(0,'utf8'));"],
         input=js_code,
-        text=True,
+        encoding="utf-8",
+        timeout=15,
         capture_output=True,
         check=False,
     )

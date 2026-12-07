@@ -1,0 +1,51 @@
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { prepareLocalSpeech, getLocalSpeechStatus } from './host-engine.js';
+import { createMeetingService } from './service.js';
+
+export const inject = ['connection'];
+const base='/api/meeting-workspace/';
+const headers={'Cache-Control':'no-store'};
+const methods=['list','get','settings','retry','review','note','record','handoff','status','prepare'];
+function msg(err) {
+  return String(err?.message || '会议操作失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,300);
+}
+async function readFrame(request) {
+  const max=64000;
+  if (!request.body || Number(request.headers.get('content-length'))>max) return null;
+  const reader=request.body.getReader(), chunks=[]; let size=0;
+  try {
+    for (;;) {
+      const next=await reader.read();
+      if(next.done) break;
+      size+=next.value.byteLength;
+      if(size>max) { await reader.cancel(); return null; }
+      chunks.push(next.value);
+    }
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size)));
+  } catch { return null; } finally { reader.releaseLock(); }
+}
+
+export function apply(ctx,config={}) {
+  const life=new AbortController();
+  ctx.effect(()=>()=>life.abort(),'meeting workspace lifetime');
+  const root=resolve(config.dataDir || join(process.env.DSH_HOME?.trim()||join(homedir(),'.dsh'),'meeting-workspace-v2',process.env.DSH_PROFILE?.match(/^[a-z0-9_.-]+$/i)?.[0] || 'default'));
+  const service=createMeetingService(ctx,root,life.signal);
+  for(const name of methods) ctx.connection.fetch.register({
+    path:base+name,methods:['POST'],requestBody:'streaming',
+    async fetch(request) {
+      if(request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='application/json') return new Response(null,{status:415});
+      const frame=await readFrame(request);
+      if(frame?.type!=='client-request'||frame.method!=='meeting-workspace/'+name||typeof frame.rpcId!=='string'||!frame.payload||typeof frame.payload!=='object'||Array.isArray(frame.payload)) return new Response(null,{status:400});
+      let result;
+      try { result={ok:true,value:name==='status'?getLocalSpeechStatus(ctx):name==='prepare'?prepareLocalSpeech(ctx):await service.dispatch(name,frame.payload)}; }
+      catch(err) { result={ok:false,error:{code:'meeting/failed',message:msg(err),details:{}}}; }
+      return Response.json({type:'server-response',rpcId:frame.rpcId,result},{headers});
+    },
+  });
+  ctx.connection.fetch.register({path:base+'import',methods:['POST'],requestBody:'streaming',async fetch(request) {
+    try { return Response.json(await service.importFile(request),{headers,status:201}); }
+    catch(err) { return Response.json({message:msg(err)},{headers,status:400}); }
+  }});
+  ctx.connection.fetch.register({path:base+'media',methods:['GET','HEAD'],requestBody:'buffered',fetch:request=>service.media(request)});
+}
