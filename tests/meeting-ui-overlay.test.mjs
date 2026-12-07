@@ -121,7 +121,7 @@ test('service.js supports idempotent record operations and fast async stop ack',
   let finishStop;
   let dir = '';
   const service = createMeetingService({}, root, life.signal, {
-    options: async () => ({ asrProviders: [{ id: 'sensevoice-local', location: 'host-local' }], models: [] }),
+    options: async () => ({ asrProviders: [{ id: 'sensevoice-local', location: 'host-local' }], models: [{ provider: 'openai', model: 'gpt-4' }] }),
     recover: async () => ({ tracks: [], elapsedMs: 0 }),
     recorder: {
       elapsedMs: () => 2500,
@@ -144,10 +144,14 @@ test('service.js supports idempotent record operations and fast async stop ack',
         };
       },
     },
-    transcribe: async () => '[00:01] test',
-    generate: async () => '{}',
+    transcribe: async () => {
+      await new Promise((r) => setTimeout(r, 80));
+      return '[00:01] test';
+    },
+    generate: async () => JSON.stringify({ title: 'T', summary: ['S'], decisions: [{ statement: 'D', confidence: 'high' }], action_items: [], open_questions: [] }),
   });
   try {
+    await service.dispatch('settings', { settings: { summaryProvider: 'openai', summaryModel: 'gpt-4', allowTranscriptUpload: true } });
     const start1 = await service.dispatch('record', { action: 'start', confirmed: true, clientOpId: 'op-1' });
     const start2 = await service.dispatch('record', { action: 'start', confirmed: true, clientOpId: 'op-1' });
     assert.equal(start1.id, start2.id);
@@ -208,7 +212,7 @@ test('client.js store preempts busy pause with stop, recovers from ECONNRESET, a
   };
   let rpcHandler = async () => ({ ok: true, value: [] });
   const ctx = {
-    effect: (fn) => fn(),
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
     slots: {
       inject: (_slot, fn) => fn(),
       register: (meta, comp) => { injected[meta.id || meta.name] = comp; },
@@ -344,7 +348,7 @@ test('createRecordingStore transient get jitter, >=3 failure escalation, noteErr
   let recorderRef;
   let failGet = true;
   const ctx = {
-    effect: (fn) => fn(),
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
     slots: {
       inject: (_slot, fn) => fn(),
       register: (meta, comp) => {
@@ -504,4 +508,387 @@ test('createRecordingStore transient get jitter, >=3 failure escalation, noteErr
   resolveSlowPip();
   await pLate;
   assert.equal(closedCount, 2, 'late-resolving PiP window closed after unmount');
+});
+
+
+test('figma-minimalist-uiux: reviewQueue isolation, handoff ordering, resize guard, and Settings confirm toggle', async () => {
+  const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
+  let loaded = null;
+  const timers = new Set();
+  const intervals = new Set();
+  const ctxCleanups = [];
+  const sandbox = {
+    window: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      __ModuleLoader__: { load(mod) { loaded = mod; } },
+    },
+    document: {
+      addEventListener: (ev, fn) => {
+        if (!sandbox._docListeners) sandbox._docListeners = new Map();
+        if (!sandbox._docListeners.has(ev)) sandbox._docListeners.set(ev, new Set());
+        sandbox._docListeners.get(ev).add(fn);
+      },
+      removeEventListener: (ev, fn) => { sandbox._docListeners?.get(ev)?.delete(fn); },
+    },
+    crypto: { randomUUID: () => 'op-uuid-2' },
+    localStorage: (() => {
+      const store = new Map();
+      return {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => { store.set(k, String(v)); },
+        removeItem: (k) => { store.delete(k); },
+      };
+    })(),
+    console,
+    setTimeout: (fn, ms, ...a) => { const id = setTimeout(() => { timers.delete(id); fn(...a); }, ms); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms, ...a) => { const id = setInterval(fn, ms, ...a); intervals.add(id); return id; },
+    clearInterval: (id) => { intervals.delete(id); clearInterval(id); },
+    URL, AbortController, Event, CustomEvent,
+    require: (id) => {
+      if (id === 'meeting-handoff') return { continueMeeting: async () => {} };
+      throw new Error('Unexpected require: ' + id);
+    },
+    define: (_name, deps, factory) => { loaded = { deps, factory }; },
+  };
+  sandbox.window.addEventListener = (ev, fn) => {
+    if (ev === 'resize') sandbox._resizeFn = fn;
+  };
+  sandbox.window.removeEventListener = () => {};
+  const vm = await import('node:vm');
+  vm.runInNewContext(source, sandbox);
+
+  // Stateful mini-React supporting nested components
+  const compState = new Map();
+  let renderSeq = 0;
+  function createHooks() {
+    let cursor = 0;
+    const states = [];
+    const refs = [];
+    const effects = [];
+    const cbs = [];
+    const memos = [];
+    return {
+      reset() { cursor = 0; },
+      cleanup() { for (const e of effects) if (e?.cleanup) { try { e.cleanup(); } catch {} } },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], (next) => {
+          states[i] = typeof next === 'function' ? next(states[i]) : next;
+        }];
+      },
+      useRef(init) {
+        const i = cursor++;
+        if (!(i in refs)) refs[i] = { current: init };
+        return refs[i];
+      },
+      useEffect(fn, deps) {
+        const i = cursor++;
+        const prev = effects[i];
+        const changed = !prev || !deps || deps.some((d, k) => d !== prev.deps[k]);
+        if (changed) {
+          if (prev?.cleanup) prev.cleanup();
+          const cleanup = fn();
+          effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+        }
+      },
+      useCallback(fn, deps) {
+        const i = cursor++;
+        const prev = cbs[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) cbs[i] = { fn, deps };
+        return cbs[i].fn;
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        const prev = memos[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) memos[i] = { val: fn(), deps };
+        return memos[i].val;
+      },
+      useId: () => 'id-uiux',
+      useSyncExternalStore: (sub, snap) => snap(),
+    };
+  }
+  const rootHooks = createHooks();
+  const childHooks = new Map();
+  let activeHooks = rootHooks;
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: (v) => activeHooks.useState(v),
+    useRef: (v) => activeHooks.useRef(v),
+    useEffect: (fn, deps) => activeHooks.useEffect(fn, deps),
+    useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
+    useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
+    useId: () => activeHooks.useId(),
+    useSyncExternalStore: (sub, snap) => activeHooks.useSyncExternalStore(sub, snap),
+  };
+
+  function expand(node, keyPath = 'root') {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map((c, idx) => expand(c, `${keyPath}.${idx}`));
+    if (typeof node.type === 'function') {
+      const slotKey = `${keyPath}:${node.type.name || 'fn'}`;
+      if (!childHooks.has(slotKey)) childHooks.set(slotKey, createHooks());
+      const prev = activeHooks;
+      activeHooks = childHooks.get(slotKey);
+      activeHooks.reset();
+      const out = node.type({ ...(node.props || {}), children: node.children });
+      activeHooks = prev;
+      return expand(out, slotKey);
+    }
+    return { ...node, children: node.children.map((c, idx) => expand(c, `${keyPath}.${idx}`)) };
+  }
+  function findAll(node, pred, out = []) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    if (Array.isArray(node.children)) findAll(node.children, pred, out);
+    return out;
+  }
+  const byText = (tree, label) => findAll(tree, (n) => n.type === 'button' && (n.props?.['aria-label'] === label || JSON.stringify(n.children).includes(label)));
+
+  // Build RPC mock
+  const artifactA = {
+    summary: ['A summary'],
+    decisions: [{ statement: 'Decision A', confidence: 'high' }],
+    action_items: [],
+    open_questions: [],
+  };
+  const artifactB = {
+    summary: ['B summary'],
+    decisions: [{ statement: 'Decision B', confidence: 'high' }],
+    action_items: [],
+    open_questions: [],
+  };
+  let detailA = { id: 'mA', title: 'Meeting A', status: 'ready', version: 1, createdAt: '2026-12-07T09:00:00Z', approved: [], artifact: artifactA, notes: [] };
+  let detailB = { id: 'mB', title: 'Meeting B', status: 'ready', version: 1, createdAt: '2026-12-07T08:00:00Z', approved: [], artifact: artifactB, notes: [] };
+  let reviewBehavior = null;
+  const rpcCalls = [];
+  const slots = {};
+  const ctx = {
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
+    slots: {
+      inject: (_slot, fn) => fn(),
+      register: (meta, comp) => { slots[meta.id || meta.name] = comp; },
+    },
+    connection: {
+      rpc: {
+        call: async (url, fullMethod, body = {}) => {
+          const endpoint = String(fullMethod || url).replace(/^meeting-workspace\//, '');
+          rpcCalls.push({ endpoint, body });
+          if (endpoint === 'list') {
+            return { ok: true, value: [
+              { id: 'mA', title: 'Meeting A', status: 'ready', version: 1, createdAt: detailA.createdAt },
+              { id: 'mB', title: 'Meeting B', status: 'ready', version: 1, createdAt: detailB.createdAt },
+            ] };
+          }
+          if (endpoint === 'get') {
+            return { ok: true, value: body.id === 'mB' ? { ...detailB } : { ...detailA } };
+          }
+          if (endpoint === 'settings') {
+            return { ok: true, value: { settings: { summaryModel: 'gpt-4', asrProvider: 'sensevoice-local', keyPeople: [], glossaryText: '', templates: [{ id: 't1', name: '默认', prompt: 'p' }], teamsReminder: true }, options: { asrProviders: [], models: [] } } };
+          }
+          if (endpoint === 'status') return { ok: true, value: { available: true } };
+          if (endpoint === 'teams_status') return { ok: true, value: { enabled: false, supported: false, prompt: null } };
+          if (endpoint === 'review') {
+            if (reviewBehavior) return reviewBehavior(body);
+            if (body.id === 'mA') detailA = { ...detailA, approved: body.approved };
+            if (body.id === 'mB') detailB = { ...detailB, approved: body.approved };
+            return { ok: true, value: body.id === 'mB' ? { ...detailB } : { ...detailA } };
+          }
+          if (endpoint === 'handoff') {
+            return { ok: true, value: { prompt: 'handoff prompt' } };
+          }
+          return { ok: true, value: {} };
+        },
+      },
+    },
+  };
+
+  const plugin = loaded.factory((name) => {
+    if (name === 'react') return reactStub;
+    throw new Error('Unexpected require: ' + name);
+  });
+  plugin.apply(ctx);
+
+  const renderMain = () => {
+    renderSeq += 1;
+    activeHooks = rootHooks;
+    rootHooks.reset();
+    return expand(slots.main());
+  };
+
+  try {
+    // 0) Seed mw.orbPos BEFORE mounting RecordingOverlay to verify resize guard, maxWidth clamping, & isOrbLeft
+  sandbox.localStorage.setItem('mw.orbPos', JSON.stringify({ left: 100, top: 100 }));
+  const overlayHooks = createHooks();
+  const renderOverlay = () => {
+    activeHooks = overlayHooks;
+    overlayHooks.reset();
+    return expand(slots['dsh-meeting-workspace-recording']());
+  };
+  let overlayTree = renderOverlay();
+  assert.equal(overlayTree.props.style.left, '100px', 'left-anchored orbPos applied');
+  assert.equal(overlayTree.props.style.maxWidth, '1168px', 'anchorStyle clamps maxWidth to viewport');
+  const dockEl = findAll(overlayTree, (n) => n.props?.className === 'mw-orb-dock')[0];
+  assert.equal(dockEl.props.style?.flexDirection, 'row-reverse', 'isOrbLeft reverses dock order');
+
+  // Minimized viewport resize (innerWidth = 0, innerHeight = 0) must NOT reset orbPos to 12px
+  sandbox.window.innerWidth = 0;
+  sandbox.window.innerHeight = 0;
+  sandbox._resizeFn?.();
+  sandbox.window.innerWidth = 1280;
+  sandbox.window.innerHeight = 800;
+  overlayTree = renderOverlay();
+  assert.equal(overlayTree.props.style.left, '100px', 'minimized resize preserves orbPos');
+
+  // 1) Initial load (Meeting A selected -> triggers get('mA') on 2nd render)
+  let tree = renderMain();
+  await new Promise((r) => setTimeout(r, 30));
+  tree = renderMain();
+  await new Promise((r) => setTimeout(r, 30));
+  tree = renderMain();
+
+  // Verify 继续对话 is disabled when approvedCount === 0
+  assert.equal(byText(tree, '继续对话')[0].props.disabled, true, '继续对话 disabled when approvedCount === 0');
+
+  // 2) Test A->B switch + A failure does NOT clear B's optimisticApproved or queued review
+  let rejectA;
+  let resolveA;
+  const reviewLog = [];
+  reviewBehavior = (body) => {
+    reviewLog.push(body);
+    if (body.id === 'mA') {
+      return new Promise((res, rej) => { resolveA = res; rejectA = rej; });
+    }
+    detailB = { ...detailB, approved: body.approved };
+    return Promise.resolve({ ok: true, value: { ...detailB } });
+  };
+
+  // Click checkbox on Meeting A
+  const cbA = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0];
+  assert.ok(cbA, 'checkbox on Meeting A exists');
+  cbA.props.onChange();
+  tree = renderMain();
+
+  // Switch to Meeting B while A's review is in flight
+  const btnB = findAll(tree, (n) => n.type === 'button' && n.props?.['data-meeting-id'] === 'mB')[0];
+  assert.ok(btnB, 'Meeting B item in history');
+  btnB.props.onClick();
+  tree = renderMain();
+  await new Promise((r) => setTimeout(r, 30));
+  tree = renderMain();
+
+  // Check checkbox on Meeting B while A is still in flight
+  const cbB = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0];
+  assert.ok(cbB, 'checkbox on Meeting B exists');
+  cbB.props.onChange();
+  tree = renderMain();
+  assert.equal(cbB.props.checked || findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.checked, true);
+
+  // Now A's RPC fails -> B's optimisticApproved & queued write MUST survive!
+  rejectA(new Error('network fail A'));
+  await new Promise((r) => setTimeout(r, 30));
+  tree = renderMain();
+  assert.deepEqual([...detailB.approved], ['d:0'], 'Meeting B review flushed cleanly despite Meeting A failure');
+  assert.equal(findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.checked, true, 'Meeting B checkbox remains checked');
+
+  // 3) Test handoff() awaits in-flight review before calling rpc('handoff')
+  let resolveB2;
+  const callOrder = [];
+  reviewBehavior = (body) => new Promise((res) => {
+    callOrder.push('review-start');
+    resolveB2 = () => {
+      callOrder.push('review-end');
+      detailB = { ...detailB, approved: body.approved };
+      res({ ok: true, value: { ...detailB } });
+    };
+  });
+  const toggleAllBtn = byText(tree, '清空已选')[0] || byText(tree, '全选事实')[0];
+  assert.ok(toggleAllBtn, 'bulk review toggle button present');
+  // Toggle off then on so approvedCount = 1 and review is in-flight
+  toggleAllBtn.props.onClick();
+  tree = renderMain();
+  await new Promise((r) => setTimeout(r, 10));
+  resolveB2();
+  await new Promise((r) => setTimeout(r, 10));
+  tree = renderMain();
+  byText(tree, '全选事实')[0].props.onClick();
+  tree = renderMain();
+
+  const handoffBtn = byText(tree, '继续对话')[0];
+  assert.ok(handoffBtn && !handoffBtn.props.disabled, '继续对话 enabled via optimisticApproved');
+  const prevCallCount = rpcCalls.length;
+  handoffBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 15));
+  // handoff RPC must NOT have fired while review is still in-flight!
+  assert.equal(rpcCalls.slice(prevCallCount).some((c) => c.endpoint === 'handoff'), false, 'handoff waits for in-flight review');
+  resolveB2();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(rpcCalls.slice(prevCallCount).some((c) => c.endpoint === 'handoff'), true, 'handoff fires after review completes');
+
+  // 3b) Test handoff() aborts with error when review write fails (never calling rpc('handoff'))
+  reviewBehavior = () => Promise.reject(new Error('review disk full'));
+  byText(tree, '清空已选')[0].props.onClick();
+  tree = renderMain();
+  byText(tree, '全选事实')[0].props.onClick();
+  tree = renderMain();
+  const prevCallCount2 = rpcCalls.length;
+  byText(tree, '继续对话')[0].props.onClick();
+  await new Promise((r) => setTimeout(r, 30));
+  tree = renderMain();
+  assert.equal(rpcCalls.slice(prevCallCount2).some((c) => c.endpoint === 'handoff'), false, 'handoff aborted when review failed');
+  assert.ok(JSON.stringify(tree).includes('审核保存失败'), 'handoff surfaces review failure notice');
+
+  // 3c) Test controlled moreOpen menu + global Escape preview dismiss
+  const moreBtn = byText(tree, '更多操作')[0];
+  assert.ok(moreBtn, 'more button present');
+  moreBtn.props.onClick();
+  tree = renderMain();
+  const previewBtn = byText(tree, '预览富文本输出效果')[0];
+  assert.ok(previewBtn, 'more menu opens preview item');
+  previewBtn.props.onClick();
+  tree = renderMain();
+  assert.ok(findAll(tree, (n) => n.props?.['aria-label'] === '富文本纪要预览').length === 1, 'preview modal opens');
+  // Global Escape listener closes preview modal even when focus is outside .mw-detail-wrap
+  for (const fn of sandbox._docListeners?.get('keydown') || []) fn({ key: 'Escape', stopPropagation: () => {} });
+  tree = renderMain();
+  assert.equal(findAll(tree, (n) => n.props?.['aria-label'] === '富文本纪要预览').length, 0, 'global Escape dismisses preview modal');
+
+  // 3d) Verify DualTelemetry hides healthy/sentinel diskFreeMb (-1, null, 600) and shows < 150 MB crit
+  assert.match(source, /tel\.diskFreeMb != null && tel\.diskFreeMb !== '' && Number\.isFinite\(Number\(tel\.diskFreeMb\)\) && Number\(tel\.diskFreeMb\) >= 0/);
+
+  // 4) Settings confirmBeforeRecord toggle does NOT dirty settings + templates hides 保存设置 + API key eye toggle
+  tree = renderMain();
+  byText(tree, '设置')[0].props.onClick();
+  tree = renderMain();
+  await new Promise((r) => setTimeout(r, 20));
+  tree = renderMain();
+  // templates tab hides 保存设置
+  byText(tree, '纪要模板')[0].props.onClick();
+  tree = renderMain();
+  assert.equal(byText(tree, '保存设置').length, 0, 'templates tab hides global 保存设置 button');
+  byText(tree, '开会提醒')[0].props.onClick();
+  tree = renderMain();
+  const confirmCb = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+  assert.ok(confirmCb.length >= 2, 'teams tab has teamsReminder and confirmBeforeRecord checkboxes');
+  confirmCb[1].props.onChange({ currentTarget: { checked: false }, target: { checked: false } });
+  tree = renderMain();
+  assert.equal(sandbox.localStorage.getItem('mw.skipStartConfirm'), '1');
+  const saveBtn = byText(tree, '保存设置')[0];
+  assert.equal(findAll(saveBtn, (n) => n.props?.className === 'mw-dirty-dot').length, 0, 'localStorage confirmBeforeRecord toggle does not show dirty dot');
+  byText(tree, '返回会议助手')[0].props.onClick();
+  tree = renderMain();
+  assert.equal(findAll(tree, (n) => n.props?.['aria-label'] === '未保存设置提醒').length, 0, 'leaving Settings does not trigger leaveConfirm');
+  } finally {
+    try { overlayHooks.cleanup(); } catch {}
+    try { rootHooks.cleanup(); } catch {}
+    for (const h of childHooks.values()) { try { h.cleanup(); } catch {} }
+    for (const c of ctxCleanups) { try { c(); } catch {} }
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  }
 });
