@@ -82,6 +82,7 @@ window.__ModuleLoader__.load({
         padOpen: false, readyBubble: null, teamsPrompt: null };
       let life, readController, timer, teamsAt = 0, queuedIntent = null;
       const processingIds = new Set();
+      const dismissedBubbleIds = new Set();
       const listeners = new Set();
       function publish(fields) {
         snapshot = { ...snapshot, ...fields };
@@ -140,12 +141,14 @@ window.__ModuleLoader__.load({
         try {
           const list = await call(ctx, 'list', {}, read.signal);
           if (!Array.isArray(list)) throw new Error('会议历史返回了无效数据。');
-          let readyBubble = snapshot.readyBubble;
+          let newlyReady = null;
           for (const item of list) {
             if (processing(item.status)) processingIds.add(item.id);
             else if (processingIds.has(item.id)) {
               processingIds.delete(item.id);
-              if (item.status === 'ready') readyBubble = { id: item.id, title: meetingTitle(item) };
+              if (item.status === 'ready' && !dismissedBubbleIds.has(item.id)) {
+                newlyReady = { id: item.id, title: meetingTitle(item) };
+              }
             }
           }
           let live = list.find((item) => recording(item.status)) ?? null;
@@ -173,7 +176,8 @@ window.__ModuleLoader__.load({
             const last = list.find((item) => item.id === snapshot.lastId);
             const resultWarning = !live && last ? last.warning || (last.status === 'failed' ? last.error : '') : '';
             publish({ ready: true, live, liveDetail, lastId: live?.id ?? snapshot.lastId,
-              pollError, resultWarning, readyBubble, padOpen: live ? snapshot.padOpen : false });
+              pollError, resultWarning, readyBubble: newlyReady ?? snapshot.readyBubble,
+              padOpen: live ? snapshot.padOpen : false });
           }
           // Teams reminder is best-effort: never let the probe affect recording state or pollError.
           if (!read.signal.aborted && !live && Date.now() - teamsAt >= 5000) {
@@ -235,7 +239,7 @@ window.__ModuleLoader__.load({
             lastId: id,
             live: nextLive,
             liveDetail: action === 'stop' ? null : snapshot.liveDetail,
-            padOpen: action === 'start' ? true : action === 'stop' ? false : snapshot.padOpen,
+            padOpen: action === 'stop' ? false : snapshot.padOpen,
             confirming: null,
           });
           returned = { status: 'dispatched', id, nextStatus };
@@ -273,7 +277,10 @@ window.__ModuleLoader__.load({
         requestOpen(id, tab = 'summary', pad = false) { publish({ open: { id, tab, pad } }); },
         consumeOpen(open) { if (snapshot.open === open) publish({ open: null }); },
         setPadOpen(padOpen) { publish({ padOpen: Boolean(padOpen && snapshot.live) }); },
-        dismissBubble() { publish({ readyBubble: null }); },
+        dismissBubble() {
+          if (snapshot.readyBubble?.id) dismissedBubbleIds.add(snapshot.readyBubble.id);
+          publish({ readyBubble: null });
+        },
         async dismissTeams(mode = 'call') {
           const prompt = snapshot.teamsPrompt;
           publish({ teamsPrompt: null });
@@ -493,7 +500,7 @@ window.__ModuleLoader__.load({
             className: confirmAction === 'start' ? 'mw-primary' : 'mw-danger',
             onClick: () => recorder.confirmPending(),
           })))),
-      padOpen && live && h('section', { ref: padRef, className: 'mw-pad-float', 'aria-label': '会中速记',
+      padOpen && live && h('section', { ref: padRef, className: 'mw-pad-float' + (padPos ? ' is-detached' : ''), 'aria-label': '会中速记',
         style: { ...(padPos ? { left: padPos.left + 'px', top: padPos.top + 'px', right: 'auto', bottom: 'auto' } : {}),
           ...(padSize ? { width: padSize.width + 'px', height: padSize.height + 'px' } : {}) } },
       ['n', 's', 'w', 'se'].map((dir) => h('div', { key: dir, className: 'mw-pad-resize mw-pad-resize-' + dir, 'data-resize': dir,
@@ -502,43 +509,44 @@ window.__ModuleLoader__.load({
         h('strong', null, '会中速记'),
         h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused', level: live?.recordingTelemetry?.micRms }),
         timing,
-        button('最小化', { onClick: () => { recorder.setPadOpen(false); setExpanded(true); } })),
-      h(Notes, { key: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy),
-        submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }),
-      h('div', { className: 'mw-pad-foot' }, h(RecordControls, { state, onAction: recorder.act }))),
-      readyBubble && !expanded && !padOpen && h('div', { className: 'mw-orb-bubble', role: 'status' },
-        h('span', null, '纪要已生成：' + readyBubble.title),
-        button('查看纪要', { className: 'mw-primary', onClick: () => openMeeting(readyBubble.id) }),
-        button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() })),
-      // Teams hint is advisory only: the primary action still opens the standard consent modal.
-      !readyBubble && teamsPrompt && !live && !expanded && !padOpen && h('div', {
-        className: 'mw-orb-bubble mw-orb-bubble-teams', role: 'status', 'data-teams-prompt': teamsPrompt.callId },
-      h('span', null, '检测到 Teams 正在开会'),
-      button('开启双轨录音', { className: 'mw-primary', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
-      button('忽略', { 'data-teams-action': 'ignore', onClick: () => recorder.dismissTeams('call') }),
-      button('30 分钟内不提醒', { 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }),
-      button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') })),
-      h('button', { type: 'button', ref: orb, className: 'mw-orb' + (readyBubble || teamsPrompt ? ' is-ping' : ''), 'aria-expanded': expanded, 'aria-controls': panelId,
-        'aria-label': status + ' · ' + (expanded ? '收起录音控制' : '展开录音控制'), title: problem || status,
-        onClick: () => setExpanded((open) => !open) },
-      phase === 'error' ? h('strong', { 'aria-hidden': true }, '!') : phase === 'recording'
-        ? h('span', { className: 'mw-orb-wave', 'aria-hidden': true }, h('i'), h('i'), h('i'))
-        : phase === 'paused' ? h('span', { className: 'mw-orb-pause', 'aria-hidden': true })
-          : h(MeetingIcon, { size: 19 }),
-      !expanded && timing && h('span', { 'aria-hidden': true }, timing)),
-      h('section', { id: panelId, className: 'mw-orb-panel', hidden: !expanded, 'aria-label': '录音操作' },
-        h('div', { className: 'mw-orb-heading' }, h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
-          h('strong', { role: 'status' }, status),
-          live && recording(live.status) && h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused', level: live?.recordingTelemetry?.micRms }),
-          expanded && timing, button('收起', { onClick: close })),
-        problem && h('div', { className: 'mw-orb-warning' + (fatal ? '' : ' is-warn'), role: 'alert' },
-          [...new Set([actionError, pollError, warning].filter(Boolean))].map((notice) => h('div', { key: notice }, notice))),
-        h('div', { className: 'mw-orb-actions' },
-          h(RecordControls, { state, onAction: recorder.act }),
-          recording(live?.status) && button(padOpen ? '收起速记' : '记手记', {
-            onClick: () => { recorder.setPadOpen(!padOpen); if (!padOpen) setExpanded(false); },
-          }),
-          button('打开会议', { onClick: () => openMeeting() }))));
+        button('最小化', { onClick: () => recorder.setPadOpen(false) })),
+      h(Notes, { key: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy), emptyText: '随手记下要点，点击内容可直接修改',
+        submit: (value, noteId) => recorder.saveLiveNote(value, noteId) })),
+      h('div', { className: 'mw-orb-dock' },
+        readyBubble && !expanded && !padOpen && h('div', { className: 'mw-orb-bubble', role: 'status' },
+          h('span', null, '纪要已生成：' + readyBubble.title),
+          button('查看纪要', { className: 'mw-primary', onClick: () => openMeeting(readyBubble.id) }),
+          button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() })),
+        // Teams hint is advisory only: the primary action still opens the standard consent modal.
+        !readyBubble && teamsPrompt && !live && !expanded && !padOpen && h('div', {
+          className: 'mw-orb-bubble mw-orb-bubble-teams', role: 'status', 'data-teams-prompt': teamsPrompt.callId },
+        h('span', null, '检测到 Teams 正在开会'),
+        button('开启双轨录音', { className: 'mw-primary', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
+        button('忽略', { 'data-teams-action': 'ignore', onClick: () => recorder.dismissTeams('call') }),
+        button('30 分钟内不提醒', { 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }),
+        button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') })),
+        h('section', { id: panelId, className: 'mw-orb-panel', hidden: !expanded, 'aria-label': '录音操作' },
+          h('div', { className: 'mw-orb-capsule-row' },
+            h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
+            live && recording(live.status)
+              ? h('span', { className: 'mw-orb-cap-status', role: 'status' }, timing, h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused', level: live?.recordingTelemetry?.micRms }))
+              : h('strong', { className: 'mw-orb-cap-label', role: 'status' }, status),
+            h(RecordControls, { state, onAction: recorder.act }),
+            recording(live?.status) && button(padOpen ? '收起速记' : '记手记', {
+              onClick: () => recorder.setPadOpen(!padOpen),
+            }),
+            button('打开会议', { onClick: () => openMeeting() }),
+            button('收起', { className: 'mw-orb-collapse', onClick: close })),
+          problem && h('div', { className: 'mw-orb-warning' + (fatal ? '' : ' is-warn'), role: 'alert' },
+            [...new Set([actionError, pollError, warning].filter(Boolean))].map((notice) => h('div', { key: notice }, notice)))),
+        h('button', { type: 'button', ref: orb, className: 'mw-orb' + (readyBubble || teamsPrompt ? ' is-ping' : ''), 'aria-expanded': expanded, 'aria-controls': panelId,
+          'aria-label': status + ' · ' + (expanded ? '收起录音控制' : '展开录音控制'), title: problem || status,
+          onClick: () => setExpanded((open) => !open) },
+        phase === 'error' ? h('strong', { 'aria-hidden': true }, '!') : phase === 'recording'
+          ? h('span', { className: 'mw-orb-wave', 'aria-hidden': true }, h('i'), h('i'), h('i'))
+          : phase === 'paused' ? h('span', { className: 'mw-orb-pause', 'aria-hidden': true })
+            : h(MeetingIcon, { size: 19 }),
+        !expanded && timing && h('span', { 'aria-hidden': true }, timing))));
     }
 
     function MeetingWorkspace({ ctx, fallback, recorder }) {
@@ -941,25 +949,25 @@ window.__ModuleLoader__.load({
                 : history.length ? '没有匹配的会议' : '暂无会议'))),
             h('div', { className: 'mw-detail-wrap' },
               h('section', { className: 'mw-stage', 'aria-label': '会议详情' },
-                h('header', { className: 'mw-header' },
+                current && h('header', { className: 'mw-header' },
                   h('div', { className: 'mw-header-row' }, h('div', { className: 'mw-header-meta-wrap' },
-                    h('h1', null, current ? meetingTitle(current) : TITLE),
-                    current && h('div', { className: 'mw-muted mw-meta-line' },
+                    h('h1', null, meetingTitle(current)),
+                    h('div', { className: 'mw-muted mw-meta-line' },
                       h('span', null, [dateLabel(current.createdAt), STATUS[current.status]].filter(Boolean).join(' · ')),
                       (artifact || hasSource) && button((artifact?.template_name || SCENES[artifact?.scene_type] || '通用纪要') + ' ▾', {
                         className: 'mw-tpl-btn', title: '切换纪要模板重新生成', disabled: !!busy || !hasSource,
                         onClick: () => setRegenOpen((open) => !open) })),
-                    regenOpen && current && h('div', { className: 'mw-pop-menu', role: 'menu', 'aria-label': '切换纪要模板' },
+                    regenOpen && h('div', { className: 'mw-pop-menu', role: 'menu', 'aria-label': '切换纪要模板' },
                       h('div', { className: 'mw-pop-title' }, '切换模板重新生成'),
                       templateList.map((tpl) => button(tpl.name + (tpl.isDefaultFallback ? '（默认）' : ''), {
                         key: tpl.id, role: 'menuitem',
                         onClick: () => retry({ templateId: tpl.id, templateName: tpl.name, templateSource: 'manual' }),
                       })),
                       button('取消', { onClick: () => setRegenOpen(false) }))),
-                    current && h('div', { className: 'mw-actions' },
+                    h('div', { className: 'mw-actions' },
                       artifact && button('复制纪要', { onClick: () => copyRich(artifact) }),
                       button('继续对话', { className: 'mw-accent', disabled: !!busy || !canHandoff,
-                        title: '将已审材料放入普通对话草稿，不会自动发送；发送时使用普通对话所选模型', onClick: handoff }),
+                        title: '将勾选的「决策 / 行动项」放入普通对话草稿，不会自动发送', onClick: handoff }),
                       (artifact || hasSource) && h('details', { className: 'mw-more' }, h('summary', { 'aria-label': '更多操作' }, '···'),
                         h('div', null,
                           artifact && button('预览富文本输出效果', { onClick: () => setPreview((open) => !open) }),
@@ -967,7 +975,7 @@ window.__ModuleLoader__.load({
                           artifact && button('切换模板重新生成', { disabled: !!busy || !canHandoff, onClick: () => setRegenOpen(true) }),
                           current.tracks?.length > 0 && button('应用术语表重新转写', { disabled: !!busy, onClick: () => retry({ retranscribe: true }) }),
                           current.transcript && button('导出转写原文 (.txt)', { onClick: () => download(current.transcript, meetingTitle(current)) }))))),
-                  current && h('div', { className: 'mw-header-row mw-tabrow' },
+                  h('div', { className: 'mw-header-row mw-tabrow' },
                     h('div', { role: 'tablist', 'aria-label': '会议内容', className: 'mw-tabs' }, TABS.map(([id, label], index) => button(label, {
                       key: id, id: uid + '-' + id, role: 'tab', 'aria-selected': tab === id, 'aria-controls': uid + '-body',
                       tabIndex: tab === id ? 0 : -1, ref: (node) => { tabButtons.current[index] = node; }, onClick: () => changeTab(id),
@@ -1116,7 +1124,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'mw-minutes' },
         h('div', { className: 'mw-review-bar' },
           h('span', null, '已审核 ' + approved.length + ' / ' + (sections[1][1].length + sections[2][1].length) + (version != null ? ' · 版本 ' + version : '')),
-          h('span', { className: 'mw-muted' }, '勾选后点「继续对话」仅带入已确认事实')),
+          h('span', { className: 'mw-muted' }, '勾选下方「决策 / 行动项」作为已确认事实，点「继续对话」时仅带入已勾选项')),
         sections.map(([name, items, prefix]) => h('section', { key: name }, h('h2', null, name),
           items.length ? h('ul', null, items.map((item, idx) => {
             if (typeof item === 'string') return h('li', { key: idx }, item);
@@ -1160,18 +1168,32 @@ window.__ModuleLoader__.load({
                   : h('span', { className: 'mw-muted' }, stamp))));
           })) : h('p', { className: 'mw-muted' }, prefix === 'd' && artifact.explicit_empty_reason || '暂无'))));
     }
-    function Notes({ notes, submit, busy, jump, onSync }) {
+    function Notes({ notes, submit, busy, jump, onSync, emptyText = '暂无会中手记。' }) {
       const [draft, setDraft] = useState('');
       const [editId, setEditId] = useState(null);
       const [editText, setEditText] = useState('');
+      function autoGrow(el) {
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = Math.min(84, el.scrollHeight) + 'px';
+      }
       function addNote(event) {
-        event.preventDefault();
+        event?.preventDefault?.();
         if (busy || !draft.trim()) return;
         Promise.resolve(submit(draft.trim())).then((saved) => { if (saved) setDraft(''); }, () => {});
       }
-      function saveInline(noteId) {
-        if (busy || !editText.trim()) return;
-        Promise.resolve(submit(editText.trim(), noteId)).then((saved) => { if (saved) { setEditId(null); setEditText(''); } }, () => {});
+      function saveInline(noteId, originalText, fromBlur = false) {
+        if (editId !== noteId) return;
+        const clean = editText.trim();
+        if (!clean || clean === originalText) {
+          setEditId(null); setEditText('');
+          return;
+        }
+        if (busy) {
+          if (fromBlur) { setEditId(null); setEditText(''); }
+          return;
+        }
+        Promise.resolve(submit(clean, noteId)).then((saved) => { if (saved) { setEditId(null); setEditText(''); } }, () => {});
       }
       return h('div', { className: 'mw-notes mw-card' },
         onSync && notes.length > 0 && h('div', { className: 'mw-notes-bar' },
@@ -1184,27 +1206,40 @@ window.__ModuleLoader__.load({
             jump && typeof note.atMs === 'number' ? button(tsLabel, { className: 'mw-stamp', title: '定位手记时间', onClick: (event) => jump(event, clock(note.atMs / 1000)) })
               : h('span', { className: 'mw-clock mw-muted' }, tsLabel),
             isEditing ? h('div', { className: 'mw-note-inline' },
-              h('textarea', { value: editText, rows: 2, autoFocus: true, readOnly: busy, 'aria-label': '编辑手记内容',
-                onChange: (event) => setEditText(event.currentTarget.value),
+              h('textarea', { value: editText, rows: 1, autoFocus: true, readOnly: busy, 'aria-label': '编辑手记内容',
+                onFocus: (event) => {
+                  autoGrow(event.currentTarget);
+                  const len = event.currentTarget.value.length;
+                  event.currentTarget.setSelectionRange(len, len);
+                },
+                onChange: (event) => { setEditText(event.currentTarget.value); autoGrow(event.currentTarget); },
+                onBlur: () => saveInline(note.id, note.text, true),
                 onKeyDown: (event) => {
-                  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) saveInline(note.id);
-                  if (event.key === 'Escape') { setEditId(null); setEditText(''); }
-                } }),
-              h('div', { className: 'mw-actions' },
-                button('取消', { disabled: busy, onClick: () => { setEditId(null); setEditText(''); } }),
-                button('保存', { className: 'mw-accent', disabled: busy || !editText.trim(), onClick: () => saveInline(note.id) })))
-              : h('span', { className: 'mw-note-text', title: '点击编辑', onClick: () => { if (!busy) { setEditId(note.id); setEditText(note.text); } } }, note.text),
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                    event.preventDefault();
+                    saveInline(note.id, note.text, false);
+                  } else if (event.key === 'Escape') {
+                    setEditId(null); setEditText('');
+                  }
+                } }))
+              : h('span', { className: 'mw-note-text', title: '点击编辑（Enter 保存，失焦自动保存）',
+                onClick: () => { if (!busy) { setEditId(note.id); setEditText(note.text); } } }, note.text),
             !isEditing && button('×', { className: 'mw-note-del', disabled: busy, 'aria-label': '删除手记', title: '删除手记',
               onClick: () => Promise.resolve(submit('', note.id)).catch(() => {}) }));
         }))
-          : h('p', { className: 'mw-muted' }, '暂无会中手记。'),
+          : h('p', { className: 'mw-muted mw-note-empty' }, emptyText),
         h('form', { className: 'mw-note-form', onSubmit: addNote },
-          h('textarea', { value: draft, readOnly: busy, rows: 2, placeholder: '记录关键想法、决策和待办…', 'aria-label': '手记内容',
-            onChange: (event) => setDraft(event.currentTarget.value), onKeyDown: (event) => {
-              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) addNote(event);
-            } }),
-          h('div', { className: 'mw-actions' },
-            h('button', { type: 'submit', className: 'mw-accent', disabled: busy || !draft.trim() }, '添加手记'))));
+          h('div', { className: 'mw-note-input-row' },
+            h('textarea', { value: draft, readOnly: busy, rows: 1, placeholder: '随手记一点什么… (Enter)', 'aria-label': '手记内容',
+              onChange: (event) => { setDraft(event.currentTarget.value); autoGrow(event.currentTarget); },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                  event.preventDefault();
+                  addNote(event);
+                }
+              } }),
+            h('button', { type: 'submit', className: 'mw-accent mw-note-send', disabled: busy || !draft.trim(),
+              title: '添加手记 (Enter)', 'aria-label': '添加手记' }, '↑'))));
     }
 
     const SPEAKER_LINE = /^((?:Speaker\s*[\w-]+|说话人\s*\w+|[^\s：:]{1,20}))([：:])\s*(.*)$/i;
@@ -1511,10 +1546,11 @@ window.__ModuleLoader__.load({
     // Root overlay is in-app only with fixed viewport positioning so route switches never clip controls.
     const OVERLAY_CSS = String.raw`
       aside.mw-float{position:fixed;right:max(26px,env(safe-area-inset-right));bottom:max(26px,env(safe-area-inset-bottom));z-index:80;
-        display:grid;justify-items:end;gap:8px;max-width:calc(100vw - 40px);pointer-events:none;
+        display:flex;flex-direction:column;align-items:flex-end;gap:10px;max-width:calc(100vw - 40px);pointer-events:none;
         color:#14171f;color-scheme:light;font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
         --mw-orb-color:#5d6779;--mw-orb-border:#d7dde8;--mw-orb-tint:rgba(255,255,255,.95)}
       .mw-float *{box-sizing:border-box}.mw-float .mw-orb,.mw-float .mw-orb-panel,.mw-float .mw-pad-float,.mw-float .mw-orb-bubble,.mw-float .mw-modal-mask{pointer-events:auto}
+      .mw-orb-dock{display:flex;align-items:flex-end;justify-content:flex-end;gap:10px;max-width:100%}
       .mw-float button{font:inherit;color:inherit;cursor:pointer}.mw-float button:disabled{opacity:.6;cursor:not-allowed}
       .mw-float button:focus-visible{outline:2px solid #4d6bfe;outline-offset:2px}
       .mw-float[data-status=recording]{--mw-orb-color:#e11d48;--mw-orb-border:rgba(225,29,72,.45)}
@@ -1540,39 +1576,52 @@ window.__ModuleLoader__.load({
       .mw-vol-meter.is-live i:nth-child(5){height:6px;animation-delay:.48s}
       @keyframes mw-wave{from{transform:scaleY(.5)}to{transform:scaleY(1)}}
       @media(prefers-reduced-motion:reduce){.mw-orb-wave i,.mw-vol-meter.is-live i{animation:none}}
-      .mw-orb-bubble{grid-row:1;display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;
+      .mw-orb-bubble{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;
         border:1px solid #d7dde8;background:rgba(255,255,255,.97);backdrop-filter:blur(14px);box-shadow:0 10px 28px rgba(15,23,42,.12);font-size:12.5px}
       .mw-orb-bubble button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;padding:3px 9px}
       .mw-orb-bubble .mw-primary{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
-      .mw-orb-panel{grid-row:2;width:max-content;max-width:100%;max-height:calc(100dvh - 90px);overflow:auto;overflow-wrap:anywhere;
-        border:1px solid #d7dde8;border-radius:999px;background:rgba(255,255,255,.97);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.14);padding:6px 10px 6px 14px}
-      .mw-orb-panel[hidden]{display:none}.mw-orb-heading,.mw-orb-actions,.mw-orb-actions .mw-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-      .mw-orb-heading{color:var(--mw-orb-color);margin-bottom:4px}.mw-orb-heading button{margin-inline-start:auto}
-      .mw-orb-dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+      .mw-orb-panel{width:max-content;max-width:calc(100vw - 104px);overflow-x:auto;overflow-y:hidden;
+        border:1px solid #d7dde8;border-radius:999px;background:rgba(255,255,255,.97);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.14);padding:6px 8px 6px 14px}
+      .mw-orb-panel[hidden]{display:none}.mw-orb-capsule-row,.mw-orb-cap-status,.mw-orb-actions .mw-actions{display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+      .mw-orb-cap-label{color:var(--mw-orb-color);white-space:nowrap;font-size:12.5px}
+      .mw-orb-cap-status{color:var(--mw-orb-color);font-weight:600;white-space:nowrap}
+      .mw-orb-dot{width:8px;height:8px;border-radius:50%;background:var(--mw-orb-color);flex:none}
       .mw-orb-panel button,.mw-pad-float button,.mw-modal-box button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;color:#14171f;padding:4px 10px;white-space:nowrap}
-      .mw-orb-panel button{border-radius:999px}
+      .mw-orb-panel button{border-radius:999px;height:30px;padding:0 11px;font-size:12px}
+      .mw-orb-panel button.mw-orb-collapse{background:#f4f6fa;border-color:transparent;color:#4b5563}
       .mw-orb-panel button:not(:disabled):hover,.mw-pad-float button:not(:disabled):hover,.mw-modal-box button:not(:disabled):hover{background:#f4f6fa}
       .mw-float .mw-primary{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
       .mw-float .mw-primary:not(:disabled):hover{background:#3b58ee}
       .mw-float .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
       .mw-float .mw-danger:not(:disabled):hover{background:#be123c}
-      .mw-orb-warning{max-width:260px;margin-bottom:6px;padding:6px 10px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px}
+      .mw-orb-warning{max-width:340px;margin-top:6px;padding:6px 10px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px}
       .mw-orb-warning.is-warn{color:#b45309;background:#fffbeb;border-color:#fde68a}
       .mw-float .mw-clock{font-variant-numeric:tabular-nums}
-      .mw-pad-float{position:fixed;right:26px;bottom:26px;width:368px;min-width:300px;min-height:240px;max-width:min(580px,calc(100vw - 24px));max-height:min(78vh,calc(100dvh - 24px));
-        overflow:auto;border:1px solid #d7dde8;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.16);padding:12px;display:grid;gap:8px}
+      .mw-pad-float{position:relative;width:368px;height:388px;min-width:300px;min-height:240px;max-width:min(580px,calc(100vw - 24px));max-height:min(78vh,calc(100dvh - 100px));
+        overflow:hidden;border:1px solid #d7dde8;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.16);padding:0;display:flex;flex-direction:column}
+      .mw-pad-float.is-detached{position:fixed;z-index:86;max-height:min(78vh,calc(100dvh - 24px))}
       .mw-pad-resize{position:absolute;z-index:2}
       .mw-pad-resize-n{top:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-s{bottom:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-w{top:14px;bottom:14px;left:0;width:5px;cursor:ew-resize}
       .mw-pad-resize-se{right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize}
-      .mw-pad-head{display:flex;align-items:center;gap:8px;cursor:grab;user-select:none;padding-bottom:6px;border-bottom:1px solid #e8ecf2}
+      .mw-pad-head{flex:none;display:flex;align-items:center;gap:8px;cursor:grab;user-select:none;padding:10px 12px;background:#fafbfd;border-bottom:1px solid #e8ecf2}
       .mw-pad-head button{margin-inline-start:auto}
-      .mw-pad-foot{display:flex;justify-content:flex-end;padding-top:4px;border-top:1px solid #e8ecf2}
-      .mw-pad-float .mw-notes{border:0;background:transparent;margin:0}.mw-pad-float .mw-notes ul{list-style:none;margin:0;padding:0;max-height:210px;overflow:auto}
-      .mw-pad-float .mw-notes li{display:flex;align-items:baseline;gap:8px;padding:6px 0;border-bottom:1px solid #e8ecf2}
-      .mw-pad-float .mw-note-text{flex:1;min-width:0;cursor:pointer;white-space:pre-wrap}
-      .mw-pad-float .mw-note-form{display:grid;gap:6px;padding-top:6px}.mw-pad-float textarea{width:100%;border:1px solid #e8ecf2;border-radius:8px;padding:6px 8px;font:inherit}
+      .mw-pad-float .mw-notes{flex:1;min-height:0;display:flex;flex-direction:column;border:0;background:transparent;margin:0;border-radius:0}
+      .mw-pad-float .mw-notes ul{flex:1;min-height:0;list-style:none;margin:0;padding:6px 12px;overflow-y:auto}
+      .mw-pad-float .mw-notes li{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px solid #e8ecf2}
+      .mw-pad-float .mw-notes li:last-child{border-bottom:0}
+      .mw-pad-float .mw-note-empty{flex:1;margin:0;padding:34px 12px;text-align:center;color:#8b94a5;font-size:12px}
+      .mw-pad-float .mw-note-text{flex:1;min-width:0;cursor:text;white-space:pre-wrap;word-break:break-word;line-height:1.55}
+      .mw-pad-float .mw-note-inline{flex:1;min-width:0}
+      .mw-pad-float .mw-note-inline textarea{width:100%;border:1px solid #4d6bfe;border-radius:6px;padding:3px 6px;font:inherit;resize:none;outline:none}
+      .mw-pad-float .mw-note-del{border:0!important;background:transparent!important;color:#8b94a5!important;padding:0 4px!important}
+      .mw-pad-float .mw-note-form{flex:none;padding:9px 11px;background:#fafbfd;border-top:1px solid #e8ecf2}
+      .mw-pad-float .mw-note-input-row{display:flex;align-items:flex-end;gap:7px;background:#fff;border:1px solid #e8ecf2;border-radius:10px;padding:6px 7px 6px 10px}
+      .mw-pad-float .mw-note-input-row:focus-within{border-color:#4d6bfe}
+      .mw-pad-float .mw-note-input-row textarea{flex:1;border:0;outline:none;resize:none;background:transparent;font:inherit;line-height:1.5;min-height:22px;max-height:84px;padding:2px 0}
+      .mw-pad-float .mw-note-send{width:26px;height:26px;padding:0;border-radius:7px;border:0;background:#4d6bfe;color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:none}
+      .mw-pad-float .mw-note-send:not(:disabled):hover{background:#3b58ee}
       .mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(20,23,31,.22);backdrop-filter:blur(2px);display:grid;place-items:center;padding:16px}
       .mw-modal-box{width:min(460px,100%);background:#fff;border:1px solid #e8ecf2;border-radius:16px;padding:20px 22px;box-shadow:0 16px 40px rgba(15,23,42,.18);display:grid;gap:10px}
       .mw-modal-box p{margin:0;color:#4b5563}.mw-modal-actions{display:flex;justify-content:flex-end;gap:8px}
@@ -1629,11 +1678,16 @@ window.__ModuleLoader__.load({
       .mw-review-label,.mw-consent{display:flex;align-items:baseline;gap:7px}.mw-review-label{width:fit-content}.mw-review-label input,.mw-consent input{flex:none}
       .mw-root .mw-stamp{background:var(--soft);color:var(--ink-secondary);border:1px solid var(--border);font-size:11px;padding:2px 6px;border-radius:6px}
       .mw-root .mw-stamp:hover:not(:disabled){background:#eef2ff;border-color:#d4deff;color:var(--accent)}
-      .mw-notes{padding:0;overflow:hidden}.mw-notes p{padding:0 11px}.mw-notes li{display:flex;align-items:baseline;gap:9px;padding:10px 14px;border-bottom:1px solid var(--border)}
-      .mw-notes li:last-child{border-bottom:0}.mw-note-text{min-width:0;flex:1;white-space:pre-wrap;cursor:pointer}
+      .mw-notes{padding:0;overflow:hidden}.mw-notes p{padding:12px 14px;margin:0}.mw-notes li{display:flex;align-items:flex-start;gap:9px;padding:10px 14px;border-bottom:1px solid var(--border)}
+      .mw-notes li:last-child{border-bottom:0}.mw-note-text{min-width:0;flex:1;white-space:pre-wrap;word-break:break-word;cursor:text}
       .mw-notes-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--rail)}
-      .mw-note-inline{flex:1;display:grid;gap:6px}.mw-note-del{border:0!important;background:transparent!important;color:var(--muted)!important;padding:0 4px!important}
-      .mw-note-form{display:grid;gap:6px;padding:10px 14px;border-top:1px solid var(--border)}.mw-note-form .mw-actions{justify-content:flex-end}
+      .mw-note-inline{flex:1;min-width:0}.mw-note-inline textarea{width:100%;border:1px solid var(--accent);border-radius:6px;padding:4px 7px;resize:none;outline:none}
+      .mw-note-del{border:0!important;background:transparent!important;color:var(--muted)!important;padding:0 4px!important}
+      .mw-note-form{padding:10px 14px;border-top:1px solid var(--border);background:var(--rail)}
+      .mw-note-input-row{display:flex;align-items:flex-end;gap:7px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:6px 7px 6px 10px}
+      .mw-note-input-row:focus-within{border-color:var(--accent)}
+      .mw-note-input-row textarea{flex:1;border:0;outline:none;resize:none;background:transparent;min-height:22px;max-height:84px;padding:2px 0}
+      .mw-note-send{width:26px;height:26px;padding:0!important;border-radius:7px!important;display:inline-flex;align-items:center;justify-content:center;flex:none}
       .mw-settings-nav{width:236px;padding:16px 12px;gap:8px}.mw-settings-nav button{width:fit-content}.mw-settings-nav h2{margin:4px 0}
       .mw-settings-tab{width:100%!important;text-align:left;background:transparent;border-color:transparent!important;padding:8px 10px!important;font-size:13px!important;color:var(--ink-secondary)}
       .mw-settings-tab[aria-current=page]{background:#fff!important;border-color:var(--border)!important;color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.04)}
