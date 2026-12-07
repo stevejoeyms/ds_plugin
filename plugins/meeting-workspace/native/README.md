@@ -6,9 +6,26 @@ The host owns the recorder; a browser neither opens capture devices nor controls
 
 - `microphone.wav`: default console microphone, shared-mode WASAPI capture.
 - `system-playback.wav`: default console render endpoint, WASAPI loopback (system playback, not application-isolated).
-- `recorder-checkpoint.json`: relative file names, checkpoint status and reason, shared duration and segments, original track formats, packet counters and padding/trimming counts. The marker `.recorder-lock` also reserves the directory against reuse.
+- `recorder-checkpoint.json`: relative file names, checkpoint status and reason, shared duration and segments, per-track target/source format, device switch count, packet counters and padding/trimming counts. The marker `.recorder-lock` also reserves the directory against reuse.
 
-The two files preserve each endpoint's native mix format and separate sample bytes. They are not mixed or resampled. WASAPI QPC timestamps place packets on one monotonic active timeline (fallback placement and discontinuities are counted). Uncovered positions are written as format-correct silence, and overlapping positions are trimmed. Both tracks have the same active duration to within their sample rounding. Segment metadata maps active timeline offsets to relative wall-time offsets: paused time is removed from the WAVs. Both clients are stopped and reset during pause. Device switches mid-recording are not followed; a failing endpoint can end the recording, with recovery from the last successful checkpoint.
+Each track locks its file format at the first successful open. That format is capped at **48 kHz / 2 channels** (encoding preserved) so a 7.1 32-bit endpoint cannot reach the 4 GiB RIFF ceiling inside a 90-minute meeting; capped 48 kHz/2ch/32-bit float is about 2.0 GB per track for 90 minutes. WASAPI QPC timestamps place packets on one monotonic active timeline (fallback placement and discontinuities are counted). Uncovered positions are written as format-correct silence, and overlapping positions are trimmed. Both tracks have the same active duration to within their sample rounding. Segment metadata maps active timeline offsets to relative wall-time offsets: paused time is removed from the WAVs. Both clients are stopped and reset during pause.
+
+### Device hot-swap
+
+The recorder subscribes to `IMMNotificationClient` and also treats `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_RESOURCES_INVALIDATED` as a lost endpoint. The lost track is closed, its timeline keeps filling with silence, and the default `eConsole` endpoint is re-opened every 500 ms for up to **15 s**. If the new endpoint's mix format differs from the locked file format (for example 16 kHz mono Bluetooth HFP after a 48 kHz stereo headset), a dependency-free linear resampler down-mixes or duplicates channels and converts sample encoding, so the meeting still produces exactly `microphone.wav` and `system-playback.wav`. A track that stays unavailable is marked `degraded` and keeps padding the timeline while the other track continues; only a double outage beyond the window checkpoints and exits. No device name is ever printed.
+
+### Structured stdout contract
+
+The original `heartbeat|recording|paused|stopped <ms>` lines are unchanged. The sidecar may additionally emit, and the host parses:
+
+```text
+telemetry {"ms":125000,"micRms":0.021,"sysRms":0.004,"diskFreeMb":42100,"riffPct":3.2,"micState":"ok","sysState":"ok"}
+warn RECORDER_DEVICE_DEGRADED microphone device unavailable; timeline padded with silence
+event {"type":"device-switched","track":"mic","resampled":true,"switches":1}
+error RECORDER_DEVICE_LOST both endpoints lost for more than 15 seconds
+```
+
+Telemetry carries numeric levels and disk headroom only. Warnings and errors use the `RECORDER_[A-Z_]+` vocabulary that `recorder-errors.js` maps to user-facing Chinese guidance. Disk space is checked before start (below 256 MiB refuses) and every ~10 s while recording (below 150 MiB stops safely); a track above 90% of the RIFF ceiling stops the segment and publishes it.
 
 ## Shutdown and recovery
 
@@ -16,6 +33,23 @@ Recording writes exclusively held `.wav.partial` files. During recording, about 
 
 Aborting the host-provided signal closes stdin. EOF also stops capture if the host process exits; the sidecar attempts a final checkpoint, and watchdogs bound shutdown to about five seconds even if the host has already exited. If a crash, forced kill or I/O error prevents a final checkpoint, the last durable checkpoint is authoritative: uncommitted audio tails are not returned. Once the sidecar is gone, call `recoverRecording(dir)` (or `recorder.recover(dir)`) to validate and salvage checkpointed WAVs without opening endpoints. Recovery is repeatable and fails if no usable audio track can be verified. The WAV container is conventional RIFF (4 GiB limit per track); capture stops on limit/error rather than silently wrapping or corrupting sizes.
 
+## Microsoft Teams reminder (read-only probe)
+
+`TeamsDetector.cs` + `teams-detector.ps1` answer one question every 4 s: does a Teams-owned process own an **active capture session** on the default console or communications capture endpoint? It never calls `IAudioClient::Initialize`, never reads a buffer, a window title, a meeting title, a chat body or a participant list. Session ownership is resolved through `IAudioSessionControl2::GetProcessId` and a tool-help parent chain, so WebView2 child processes are matched to their Teams parent. The host state machine (`teams-monitor.js`) and not the sidecar owns debounce, hysteresis, cooldown, snooze and dismissal.
+
 ## Safe verification
 
-From the repository root, `powershell.exe -NoProfile -NonInteractive -MTA -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder.ps1 -CompileOnly` compiles the C# with no device enumeration, capture, or production launch. `node --test plugins/meeting-workspace/native/recorder-recovery.test.js` runs synthetic, file-only WAV recovery tests.
+From the repository root:
+
+```powershell
+# compile only: no device enumeration, no capture, no production launch
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder.ps1 -CompileOnly
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/teams-detector.ps1 -CompileOnly
+
+# file-only / in-memory suites (safe without any audio hardware)
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder-checkpoint.test.ps1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder-resampler.test.ps1
+node --test plugins/meeting-workspace/native/recorder-recovery.test.js plugins/meeting-workspace/native/recorder-health.test.js plugins/meeting-workspace/native/recorder-protocol.test.js plugins/meeting-workspace/native/teams-monitor.test.js
+```
+
+Real capture and a real Teams call are operator-authorized steps; see [the Windows closure report](../../../docs/WINDOWS-CLOSURE-REPORT.md).

@@ -1,6 +1,18 @@
-import { chromium } from 'playwright-core';
 import { mkdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+// Windows checkout usually has no local node_modules; fall back to the globally installed
+// Playwright CLI bundle exactly like scripts/ui-workspace-live-record.mjs does.
+async function loadPlaywright() {
+  const require = createRequire(import.meta.url);
+  try { return require('playwright-core'); } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND' || !process.env.APPDATA) throw error;
+  }
+  return import(pathToFileURL(join(process.env.APPDATA, 'npm', 'node_modules', '@playwright', 'cli',
+    'node_modules', 'playwright-core', 'index.mjs')).href);
+}
 
 // Isolated real DSH host run. Never print the bootstrap log or any credential-bearing
 // lines; only extract the local web URL and redact it from diagnostic output.
@@ -18,6 +30,7 @@ const textOnlyNoProvider = args.includes('--text-only-no-provider');
 const approvedStatement = 'BI Dashboard 二期保留现有指标口径，不改动历史数据计算逻辑。';
 const optIn = args.includes('--setup-opt-in');
 mkdirSync('mvp-evidence', {recursive:true});
+const { chromium } = await loadPlaywright();
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const context = await browser.newContext();
 const page = await context.newPage();

@@ -6,6 +6,7 @@
 ---
 
 > **Windows MVP 协作快照，未发布**：先读[接手与分工](docs/HANDOFF-WINDOWS-MVP.md)和[技术评审稿](docs/PRD-DSH-Meeting-Workspace-Technical-Review.md)。以下 Windows 路线图是上游基线，不代表已验收。
+> 2026-12-07：采集加固（设备热切换 / 4 GiB 防护 / 结构化错误码）与 Teams 开会提醒已按 [技术方案](docs/WINDOWS-REMAINING-TECH-PLAN.md) 实现并通过无设备门禁，真机三段待验，进度见 [Windows 闭环报告](docs/WINDOWS-CLOSURE-REPORT.md)。
 
 ## 一、整体产品与技术方案
 
@@ -54,6 +55,15 @@
 ## 三、Windows 端后续 TODO（接手开发路线图）
 
 > 下一步在 Windows 主力机上，**不要直接从零开发录音与 UI**，请严格按以下阶段推进：
+
+### 已完成（2026-12-07，分支 `feat/windows-closure`）
+
+- [x] `WindowsRecorder.cs`：`IMMNotificationClient` 设备热切换 + 15s 退避 + 内置重采样适配；48 kHz/2 ch 落盘上限防 4 GiB；统一 QPC 基准；`Wave.Packet` 缓冲池；磁盘/RIFF 水位保护；19 个 `RECORDER_*` 结构化错误码与中文指引。
+- [x] Microsoft Teams 开会提醒：只读 `IAudioSessionManager2` 会话探测（零采集、零读屏）、8s 防抖 / 12s 滞回 / 180s 冷却 / 30 分钟免打扰、`teams_status`/`teams_dismiss` RPC、浮球气泡（开录仍走确认弹窗）。
+- [x] `stage-meeting-bundle.mjs`：`files` 完整性 + 相对 import 解析 + `manifest-sha256.json`。
+- [x] `ui-workspace-e2e.mjs`：Windows 下 `playwright-core` 自动回退加载。
+- [ ] 实体双轨 50s、45–90 分钟长会（含热插拔）、强杀恢复：需操作者授权，命令见[闭环报告](docs/WINDOWS-CLOSURE-REPORT.md)第四节。
+- [ ] 真实模型「审核 → 新对话草稿」与 rc.5 Electron Desktop 生命周期：需隔离账号与安装环境。
 
 ### 阶段 0：Windows 现成插件实机验证（预算 2~4 小时）
 - [ ] **DSH 版本与宿主兼容核对**：确认当前 Windows 端 DSH 版本是否满足 `pidizai8-crypto/meeting-recording`（DSH Meeting Recorder，要求 `0.2.2-rc.5` ~ `<0.3.0`）或评估其他候选（`dsh-meeting-memo` / `OMR`）。

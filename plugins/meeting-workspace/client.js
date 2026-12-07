@@ -62,8 +62,9 @@ window.__ModuleLoader__.load({
     // The shell owns recording state and mutations so opening another main panel cannot stop the poll or abort an action.
     function createRecordingStore(ctx) {
       let snapshot = { ready: false, live: null, liveDetail: null, lastId: null, busy: '', pollError: '',
-        actionError: '', resultWarning: '', open: null, confirmAction: null, padOpen: false, readyBubble: null };
-      let life, readController, timer;
+        actionError: '', resultWarning: '', open: null, confirmAction: null, padOpen: false, readyBubble: null,
+        teamsPrompt: null };
+      let life, readController, timer, teamsAt = 0;
       const processingIds = new Set();
       const listeners = new Set();
       function publish(fields) {
@@ -112,6 +113,18 @@ window.__ModuleLoader__.load({
             const resultWarning = !live && last ? last.warning || (last.status === 'failed' ? last.error : '') : '';
             publish({ ready: true, live, liveDetail, lastId: live?.id ?? snapshot.lastId,
               pollError, resultWarning, readyBubble, padOpen: live ? snapshot.padOpen : false });
+          }
+          // Teams reminder is best-effort: never let the probe affect recording state or pollError.
+          if (!read.signal.aborted && !live && Date.now() - teamsAt >= 5000) {
+            teamsAt = Date.now();
+            try {
+              const status = await call(ctx, 'teams_status', {}, read.signal);
+              if (!read.signal.aborted) publish({ teamsPrompt: status?.prompt ?? null });
+            } catch {
+              if (!read.signal.aborted) publish({ teamsPrompt: null });
+            }
+          } else if (live && snapshot.teamsPrompt) {
+            publish({ teamsPrompt: null });
           }
         } catch (error) {
           if (!read.signal.aborted) publish({ pollError: '无法读取录音状态：' + message(error) });
@@ -170,6 +183,17 @@ window.__ModuleLoader__.load({
         consumeOpen(open) { if (snapshot.open === open) publish({ open: null }); },
         setPadOpen(padOpen) { publish({ padOpen: Boolean(padOpen && snapshot.live) }); },
         dismissBubble() { publish({ readyBubble: null }); },
+        async dismissTeams(mode = 'call') {
+          const prompt = snapshot.teamsPrompt;
+          publish({ teamsPrompt: null });
+          if (!prompt) return;
+          try { await call(ctx, 'teams_dismiss', { callId: prompt.callId, mode }); } catch { /* reminder is advisory */ }
+        },
+        startFromTeams() {
+          // Consume the hint first, then reuse the standard confirmed start flow (modal + consent).
+          publish({ teamsPrompt: null });
+          return this.act('start');
+        },
         cancelConfirm() { publish({ confirmAction: null }); },
         confirmPending() {
           const action = snapshot.confirmAction;
@@ -228,7 +252,7 @@ window.__ModuleLoader__.load({
       const padRef = useRef(null);
       const panelId = useId();
       useEffect(() => recorder.mount(), [recorder]);
-      const { live, liveDetail, busy, ready, pollError, actionError, resultWarning, lastId, confirmAction, padOpen, readyBubble } = state;
+      const { live, liveDetail, busy, ready, pollError, actionError, resultWarning, lastId, confirmAction, padOpen, readyBubble, teamsPrompt } = state;
       useEffect(() => {
         if (!live) return;
         const onKey = (event) => {
@@ -347,7 +371,15 @@ window.__ModuleLoader__.load({
         h('span', null, '纪要已生成：' + readyBubble.title),
         button('查看纪要', { className: 'mw-primary', onClick: () => openMeeting(readyBubble.id) }),
         button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() })),
-      h('button', { type: 'button', ref: orb, className: 'mw-orb' + (readyBubble ? ' is-ping' : ''), 'aria-expanded': expanded, 'aria-controls': panelId,
+      // Teams hint is advisory only: the primary action still opens the standard consent modal.
+      !readyBubble && teamsPrompt && !live && !expanded && !padOpen && h('div', {
+        className: 'mw-orb-bubble mw-orb-bubble-teams', role: 'status', 'data-teams-prompt': teamsPrompt.callId },
+      h('span', null, '检测到 Teams 正在开会'),
+      button('开启双轨录音', { className: 'mw-primary', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
+      button('忽略', { 'data-teams-action': 'ignore', onClick: () => recorder.dismissTeams('call') }),
+      button('30 分钟内不提醒', { 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }),
+      button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') })),
+      h('button', { type: 'button', ref: orb, className: 'mw-orb' + (readyBubble || teamsPrompt ? ' is-ping' : ''), 'aria-expanded': expanded, 'aria-controls': panelId,
         'aria-label': status + ' · ' + (expanded ? '收起录音控制' : '展开录音控制'), title: problem || status,
         onClick: () => setExpanded((open) => !open) },
       phase === 'error' ? h('strong', { 'aria-hidden': true }, '!') : phase === 'recording'
@@ -1270,7 +1302,7 @@ window.__ModuleLoader__.load({
                 button('编辑', { disabled: !!busy, onClick: () => setTplModal({ ...t }) })))),
             stab === 'teams' && h('section', { className: 'mw-card' }, h('h2', null, 'Microsoft Teams 开会提醒'),
               h('p', { className: 'mw-muted' }, '后台轻量检测 Teams 进入通话状态时，通过右下角悬浮微球弹出确认气泡；仅在你点击确认后开启双轨录音，绝不自动偷录。'),
-              consent('teamsReminder', '开启 Teams 开会提醒（需 Windows 桌面端原生进程监听，当前版本仅保存开关偏好）')),
+              consent('teamsReminder', '开启 Teams 开会提醒（仅在本机只读探测麦克风采集会话，不读屏、不读会议标题；始终由你点击确认后才开始录音）')),
             tplModal && h('div', { className: 'mw-modal-mask', role: 'dialog', 'aria-modal': 'true', 'aria-label': tplModal.id ? '编辑纪要模板' : '新建自定义纪要模板' },
               h('div', { className: 'mw-modal-box' },
                 h('strong', null, tplModal.id ? '编辑纪要模板' : '新建自定义纪要模板'),

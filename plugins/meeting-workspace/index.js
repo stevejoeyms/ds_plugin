@@ -6,7 +6,7 @@ import { createMeetingService } from './service.js';
 export const inject = ['connection'];
 const base='/api/meeting-workspace/';
 const headers={'Cache-Control':'no-store'};
-const methods=['list','get','settings','retry','review','note','record','handoff','speaker_map','action_field','status','prepare'];
+const methods=['list','get','settings','retry','review','note','record','handoff','speaker_map','action_field','teams_status','teams_dismiss','status','prepare'];
 function msg(err) {
   return String(err?.message || '会议操作失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,300);
 }

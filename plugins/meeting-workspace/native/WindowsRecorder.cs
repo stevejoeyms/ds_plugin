@@ -1,10 +1,10 @@
-// WASAPI COM declarations, mix format parsing and endpoint polling adapted from
-// scripts/windows-audio-capture.cs in the source repository.
+// WASAPI COM declarations, mix format parsing, device hot-swap and long-meeting
+// guards adapted from scripts/windows-audio-capture.cs in the source repository.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -16,20 +16,81 @@ namespace MeetingWorkspace {
         private const uint Loopback = 0x00020000;
         private const uint Discontinuity = 1, Silent = 2, TimestampError = 4;
         private const int ConsoleRole = 0; // eConsole; same defaults as the read-only preflight
+        private const int CaptureFlow = 1, RenderFlow = 0;
+        private const long TicksPerSecond = 10000000;
+        private const long ReconnectWindowTicks = 15 * TicksPerSecond;
+        private const long ReconnectRetryTicks = TicksPerSecond / 2;
+        private const long MinFreeBytesToStart = 256L * 1024 * 1024;
+        private const long MinFreeBytesToContinue = 150L * 1024 * 1024;
+        private const long RiffLimitBytes = 0xFFFFFFFFL;
+        private const double RiffWarnRatio = 0.90;
+
+        private const int E_ACCESSDENIED = unchecked((int)0x80070005);
+        private const int ERROR_NOT_FOUND = unchecked((int)0x80070490);
+        private const int ERROR_DISK_FULL = unchecked((int)0x80070070);
+        private const int AUDCLNT_E_UNSUPPORTED_FORMAT = unchecked((int)0x88890008);
+        private const int AUDCLNT_E_ENDPOINT_CREATE_FAILED = unchecked((int)0x8889000F);
+        private const int AUDCLNT_E_SERVICE_NOT_RUNNING = unchecked((int)0x88890010);
+        private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+        private const int AUDCLNT_E_RESOURCES_INVALIDATED = unchecked((int)0x88890026);
+
+        internal static class Faults {
+            internal const string PermissionDenied = "RECORDER_PERMISSION_DENIED";
+            internal const string NoDevice = "RECORDER_NO_DEVICE";
+            internal const string DeviceInvalidated = "RECORDER_DEVICE_INVALIDATED";
+            internal const string DeviceLost = "RECORDER_DEVICE_LOST";
+            internal const string ServiceUnavailable = "RECORDER_SERVICE_UNAVAILABLE";
+            internal const string DiskFull = "RECORDER_DISK_FULL";
+            internal const string RiffLimit = "RECORDER_RIFF_LIMIT";
+            internal const string CheckpointLocked = "RECORDER_CHECKPOINT_LOCKED";
+            internal const string UnsupportedFormat = "RECORDER_UNSUPPORTED_FORMAT";
+            internal const string Internal = "RECORDER_INTERNAL";
+        }
+
+        // Structured, user-safe failure. It derives from IOException so existing callers that
+        // already treat a blocked checkpoint or full disk as an I/O fault keep their contract.
+        internal sealed class RecorderFault : IOException {
+            internal readonly string Code;
+            internal RecorderFault(string code, string message) : base(message) { Code = code; }
+            internal RecorderFault(string code, string message, Exception inner) : base(message, inner) { Code = code; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct PropertyKey {
+            internal Guid FormatId;
+            internal int PropertyId;
+        }
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
         private class DeviceEnumerator { }
 
+        [ComImport, Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        internal interface IMMNotificationClient {
+            [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, uint newState);
+            [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+            [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+            [PreserveSig] int OnDefaultDeviceChanged(int flow, int role, [MarshalAs(UnmanagedType.LPWStr)] string deviceId);
+            [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string deviceId, PropertyKey key);
+        }
+
+        // Vtable order matters: EnumAudioEndpoints, GetDefaultAudioEndpoint, GetDevice,
+        // RegisterEndpointNotificationCallback, UnregisterEndpointNotificationCallback.
         [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IDevices {
             [PreserveSig] int EnumAudioEndpoints(int flow, uint stateMask, out IntPtr collection);
             [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+            [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
+            [PreserveSig] int RegisterEndpointNotificationCallback(IMMNotificationClient client);
+            [PreserveSig] int UnregisterEndpointNotificationCallback(IMMNotificationClient client);
         }
 
+        // Vtable order: Activate, OpenPropertyStore, GetId.
         [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IDevice {
             [PreserveSig] int Activate(ref Guid iid, uint clsContext, IntPtr parameters,
                 [MarshalAs(UnmanagedType.Interface)] out IAudioClient client);
+            [PreserveSig] int OpenPropertyStore(uint access, out IntPtr store);
+            [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
         }
 
         [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -56,7 +117,76 @@ namespace MeetingWorkspace {
             [PreserveSig] int GetNextPacketSize(out uint frames);
         }
 
-        private sealed class Format {
+        // Community implementation of the Core Audio endpoint callback. It only raises flags;
+        // the capture thread owns every audio call, file write and stdout line.
+        [ComVisible(true)]
+        [ClassInterface(ClassInterfaceType.None)]
+        internal sealed class DeviceWatcher : IMMNotificationClient {
+            private int captureChanged, renderChanged;
+            internal bool TakeCapture() { return Interlocked.Exchange(ref captureChanged, 0) != 0; }
+            internal bool TakeRender() { return Interlocked.Exchange(ref renderChanged, 0) != 0; }
+            private void Changed(int flow) {
+                if (flow == CaptureFlow) Interlocked.Exchange(ref captureChanged, 1);
+                else if (flow == RenderFlow) Interlocked.Exchange(ref renderChanged, 1);
+            }
+            public int OnDeviceStateChanged(string deviceId, uint newState) { return 0; }
+            public int OnDeviceAdded(string deviceId) { return 0; }
+            public int OnDeviceRemoved(string deviceId) { return 0; }
+            public int OnDefaultDeviceChanged(int flow, int role, string deviceId) {
+                // Only the console-role default matters: it is the endpoint the recorder follows.
+                if (role == ConsoleRole) Changed(flow);
+                return 0;
+            }
+            public int OnPropertyValueChanged(string deviceId, PropertyKey key) { return 0; }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool QueryPerformanceCounter(out long value);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool QueryPerformanceFrequency(out long value);
+
+        private static readonly long QpcFrequency = ReadFrequency();
+
+        private static long ReadFrequency() {
+            long value;
+            if (QueryPerformanceFrequency(out value) && value > 0) return value;
+            return Math.Max(1, Stopwatch.Frequency);
+        }
+
+        private static long Now() {
+            long counter;
+            if (QueryPerformanceCounter(out counter) && counter >= 0)
+                return counter / QpcFrequency * TicksPerSecond + counter % QpcFrequency * TicksPerSecond / QpcFrequency;
+            long ticks = Stopwatch.GetTimestamp();
+            return ticks / Stopwatch.Frequency * TicksPerSecond + ticks % Stopwatch.Frequency * TicksPerSecond / Stopwatch.Frequency;
+        }
+
+        private static string Ms(long ticks) { return (ticks / 10000m).ToString(CultureInfo.InvariantCulture); }
+
+        private static string CodeFor(int hr) {
+            if (hr == E_ACCESSDENIED) return Faults.PermissionDenied;
+            if (hr == ERROR_NOT_FOUND || hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED) return Faults.NoDevice;
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED) return Faults.DeviceInvalidated;
+            if (hr == AUDCLNT_E_SERVICE_NOT_RUNNING) return Faults.ServiceUnavailable;
+            if (hr == ERROR_DISK_FULL) return Faults.DiskFull;
+            if (hr == AUDCLNT_E_UNSUPPORTED_FORMAT) return Faults.UnsupportedFormat;
+            return Faults.Internal;
+        }
+
+        private static bool DeviceLost(int hr) {
+            return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED;
+        }
+
+        private static void Check(int hr, string action) {
+            if (hr >= 0) return;
+            string code = CodeFor(hr);
+            throw new RecorderFault(code, action + " failed (HRESULT 0x" + hr.ToString("X8") + ")");
+        }
+
+        private static void Release(object value) { if (value != null) Marshal.ReleaseComObject(value); }
+
+        private sealed class Format : IEquatable<Format> {
             private static readonly Guid Pcm = new Guid("00000001-0000-0010-8000-00AA00389B71");
             private static readonly Guid Float = new Guid("00000003-0000-0010-8000-00AA00389B71");
             internal readonly byte[] Bytes;
@@ -84,6 +214,29 @@ namespace MeetingWorkspace {
                 Bytes = bytes;
             }
 
+            private Format(int rate, int channels, int bits, bool isFloat) {
+                Tag = isFloat ? 3 : 1;
+                Rate = rate;
+                Channels = channels;
+                Bits = bits;
+                IsFloat = isFloat;
+                Align = channels * (bits / 8);
+                Bytes = Build(rate, channels, bits, isFloat);
+            }
+
+            private static byte[] Build(int rate, int channels, int bits, bool isFloat) {
+                // WAVEFORMATEX: 16 bytes for PCM, 18 bytes (cbSize = 0) for IEEE float.
+                byte[] bytes = new byte[isFloat ? 18 : 16];
+                BitConverter.GetBytes((ushort)1).CopyTo(bytes, 0);
+                BitConverter.GetBytes((ushort)channels).CopyTo(bytes, 2);
+                BitConverter.GetBytes(rate).CopyTo(bytes, 4);
+                BitConverter.GetBytes(rate * channels * (bits / 8)).CopyTo(bytes, 8);
+                BitConverter.GetBytes((ushort)(channels * (bits / 8))).CopyTo(bytes, 12);
+                BitConverter.GetBytes((ushort)bits).CopyTo(bytes, 14);
+                if (isFloat) BitConverter.GetBytes((ushort)0).CopyTo(bytes, 16);
+                return bytes;
+            }
+
             internal static Format FromMixFormat(IntPtr pointer) {
                 int tag = (ushort)Marshal.ReadInt16(pointer, 0);
                 int size = 18 + (ushort)Marshal.ReadInt16(pointer, 16);
@@ -92,37 +245,217 @@ namespace MeetingWorkspace {
                 return new Format(bytes);
             }
 
-        }
-        private static void Check(int hr, string action) {
-            if (hr < 0) throw new COMException(action + " (HRESULT 0x" + hr.ToString("X8") + ")", hr);
+            // Cap the on-disk WAV at 48 kHz / 2 channels so a 7.1 32-bit endpoint cannot
+            // reach the 4 GiB RIFF ceiling inside a 90-minute meeting.
+            internal static Format Cap(Format source) {
+                int rate = Math.Min(source.Rate, 48000);
+                int channels = Math.Min(source.Channels, 2);
+                if (rate == source.Rate && channels == source.Channels) return source;
+                return new Format(rate, channels, source.Bits, source.IsFloat);
+            }
+
+            public bool Equals(Format other) {
+                return other != null && Rate == other.Rate && Channels == other.Channels &&
+                    Bits == other.Bits && IsFloat == other.IsFloat;
+            }
+            public override bool Equals(object value) { return Equals(value as Format); }
+            public override int GetHashCode() { return Rate ^ (Channels << 8) ^ (Bits << 16) ^ (IsFloat ? 1 : 0); }
+            public override string ToString() {
+                return Rate.ToString(CultureInfo.InvariantCulture) + "Hz/" + Channels + "ch/" + Bits + "bit/" + (IsFloat ? "float" : "pcm");
+            }
         }
 
-        private static void Release(object value) { if (value != null) Marshal.ReleaseComObject(value); }
+        // Dependency-free linear resampler + channel mapper + sample format converter.
+        // It upgrades a hot-swapped endpoint packet to the locked file format so a meeting
+        // still produces exactly one microphone.wav and one system-playback.wav.
+        private sealed class Resampler {
+            private readonly Format from, to;
+            private readonly double step;
+            private readonly int[][] mapFrom;
+            private readonly float[][] mapWeight;
+            private float[] work = new float[0];
+            private float[] previous;
+            private byte[] output = new byte[0];
+            private double carry;
+            private long converted;
+
+            internal Resampler(Format from, Format to) {
+                this.from = from;
+                this.to = to;
+                step = (double)from.Rate / to.Rate;
+                previous = new float[from.Channels];
+                int targets = to.Channels;
+                mapFrom = new int[targets][];
+                mapWeight = new float[targets][];
+                for (int channel = 0; channel < targets; channel++) {
+                    if (from.Channels == targets) {
+                        mapFrom[channel] = new int[] { channel }; mapWeight[channel] = new float[] { 1f };
+                    } else if (targets == 1) {
+                        mapFrom[channel] = new int[from.Channels]; mapWeight[channel] = new float[from.Channels];
+                        for (int i = 0; i < from.Channels; i++) { mapFrom[channel][i] = i; mapWeight[channel][i] = 1f / from.Channels; }
+                    } else if (from.Channels > targets) {
+                        int count = 0;
+                        for (int i = 0; i < from.Channels; i++) if (i % targets == channel) count++;
+                        mapFrom[channel] = new int[count]; mapWeight[channel] = new float[count];
+                        int at = 0;
+                        for (int i = 0; i < from.Channels; i++) if (i % targets == channel) { mapFrom[channel][at] = i; mapWeight[channel][at] = 1f / count; at++; }
+                    } else {
+                        mapFrom[channel] = new int[] { channel % from.Channels }; mapWeight[channel] = new float[] { 1f };
+                    }
+                }
+            }
+
+            internal long Conversions { get { return converted; } }
+
+            private static float Read(byte[] source, int offset, Format format) {
+                if (format.IsFloat) return BitConverter.ToSingle(source, offset);
+                int bits = format.Bits;
+                if (bits == 8) return (source[offset] - 128) / 128f;
+                if (bits == 16) return BitConverter.ToInt16(source, offset) / 32768f;
+                if (bits == 24) {
+                    int value = source[offset] | (source[offset + 1] << 8) | (source[offset + 2] << 16);
+                    if ((value & 0x800000) != 0) value |= unchecked((int)0xFF000000);
+                    return value / 8388608f;
+                }
+                return BitConverter.ToInt32(source, offset) / 2147483648f;
+            }
+
+            private static void Write(byte[] target, int offset, Format format, float value) {
+                if (value > 1f) value = 1f; else if (value < -1f) value = -1f;
+                if (format.IsFloat) { BitConverter.GetBytes(value).CopyTo(target, offset); return; }
+                int bits = format.Bits;
+                if (bits == 8) { target[offset] = (byte)(value * 127f + 128f); return; }
+                if (bits == 16) { BitConverter.GetBytes((short)(value * 32767f)).CopyTo(target, offset); return; }
+                if (bits == 24) {
+                    int sample = (int)(value * 8388607f);
+                    target[offset] = (byte)(sample & 0xFF);
+                    target[offset + 1] = (byte)((sample >> 8) & 0xFF);
+                    target[offset + 2] = (byte)((sample >> 16) & 0xFF);
+                    return;
+                }
+                BitConverter.GetBytes((int)(value * 2147483647f)).CopyTo(target, offset);
+            }
+
+            internal byte[] Convert(byte[] source, int frames, out int outputFrames) {
+                outputFrames = 0;
+                if (frames <= 0) return output;
+                int sourceChannels = from.Channels, targetChannels = to.Channels;
+                int need = (frames + 1) * sourceChannels;
+                if (work.Length < need) work = new float[need];
+                Array.Copy(previous, 0, work, 0, sourceChannels);
+                for (int frame = 0; frame < frames; frame++)
+                    for (int channel = 0; channel < sourceChannels; channel++)
+                        work[sourceChannels + frame * sourceChannels + channel] =
+                            Read(source, (frame * sourceChannels + channel) * (from.Bits / 8), from);
+                int capacity = (int)Math.Ceiling(frames * (double)to.Rate / from.Rate) + 2;
+                int bytes = capacity * to.Align;
+                if (output.Length < bytes) output = new byte[bytes];
+                int count = 0;
+                int last = frames - 1;
+                double position = carry;
+                while (position <= last && count < capacity) {
+                    int low = (int)Math.Floor(position);
+                    double fraction = position - low;
+                    if (low < 0) { low = 0; fraction = 0; }
+                    int high = low + 1 <= last ? low + 1 : low;
+                    int offset = count * to.Align;
+                    for (int channel = 0; channel < targetChannels; channel++) {
+                        float value = 0f;
+                        int[] indices = mapFrom[channel];
+                        float[] weights = mapWeight[channel];
+                        for (int i = 0; i < indices.Length; i++) {
+                            int index = indices[i];
+                            float a = work[sourceChannels + low * sourceChannels + index];
+                            float b = work[sourceChannels + high * sourceChannels + index];
+                            value += (a + (b - a) * (float)fraction) * weights[i];
+                        }
+                        Write(output, offset + channel * (to.Bits / 8), to, value);
+                    }
+                    count++;
+                    position += step;
+                }
+                carry = position - last;
+                if (carry < -1) carry = -1;
+                Array.Copy(work, sourceChannels + last * sourceChannels, previous, 0, sourceChannels);
+                converted++;
+                outputFrames = count;
+                return output;
+            }
+        }
 
         private sealed class Track : IDisposable {
             private readonly string name;
+            private readonly bool loopback;
+            private IDevices enumerator;
             private IAudioClient audio;
             private ICaptureClient capture;
-            private bool started;
+            private Format source;
+            private Resampler resampler;
             private byte[] packet = new byte[0];
-            internal readonly Format MixFormat;
+            private bool started, lost, degraded;
+            private long lostSince, nextAttempt;
+            private int switches;
+            private double rmsTotal;
+            private long rmsFrames;
+            internal Format Target { get; private set; }
+            internal string DeviceId { get; private set; }
 
             internal Track(IDevices enumerator, bool loopback) {
+                this.enumerator = enumerator;
+                this.loopback = loopback;
                 name = loopback ? "system-playback" : "microphone";
+                Open(true);
+            }
+
+            internal bool Lost { get { return lost; } }
+            internal bool Degraded { get { return degraded; } }
+            internal long LostSince { get { return lostSince; } }
+            internal long NextAttempt { get { return nextAttempt; } set { nextAttempt = value; } }
+            internal int Switches { get { return switches; } }
+            internal bool Resampled { get { return resampler != null; } }
+
+            internal double TakeRms() {
+                if (rmsFrames == 0) return 0;
+                double value = Math.Sqrt(rmsTotal / rmsFrames);
+                rmsTotal = 0; rmsFrames = 0;
+                return value;
+            }
+
+            private void Close() {
+                try { if (started && audio != null) audio.Stop(); }
+                catch { }
+                started = false;
+                try { Release(capture); } catch { }
+                try { Release(audio); } catch { }
+                capture = null;
+                audio = null;
+            }
+
+            private void Open(bool first) {
                 IDevice device = null;
                 IntPtr mix = IntPtr.Zero;
                 try {
-                    Check(enumerator.GetDefaultAudioEndpoint(loopback ? 0 : 1, ConsoleRole, out device), name + ": default endpoint");
+                    Check(enumerator.GetDefaultAudioEndpoint(loopback ? RenderFlow : CaptureFlow, ConsoleRole, out device),
+                        name + ": default endpoint");
+                    if (device == null) throw new RecorderFault(Faults.NoDevice, name + ": no default endpoint");
+                    string id;
+                    if (device.GetId(out id) >= 0) DeviceId = id;
                     Guid audioId = typeof(IAudioClient).GUID;
-                    Check(device.Activate(ref audioId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out audio), name + ": activate audio client");
+                    IAudioClient client;
+                    Check(device.Activate(ref audioId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out client), name + ": activate audio client");
+                    audio = client;
                     Check(audio.GetMixFormat(out mix), name + ": get mix format");
-                    MixFormat = Format.FromMixFormat(mix);
+                    source = Format.FromMixFormat(mix);
+                    if (first) Target = Format.Cap(source);
+                    resampler = Target.Equals(source) ? null : new Resampler(source, Target);
                     Check(audio.Initialize(0 /* shared */, loopback ? Loopback : 0u, 2000000 /* 200ms */, 0, mix, IntPtr.Zero),
                         name + ": initialize shared capture");
                     Guid captureId = typeof(ICaptureClient).GUID;
-                    Check(audio.GetService(ref captureId, out capture), name + ": get capture service");
+                    ICaptureClient service;
+                    Check(audio.GetService(ref captureId, out service), name + ": get capture service");
+                    capture = service;
                 } catch {
-                    Dispose();
+                    Close();
                     throw;
                 } finally {
                     if (mix != IntPtr.Zero) Marshal.FreeCoTaskMem(mix);
@@ -130,56 +463,138 @@ namespace MeetingWorkspace {
                 }
             }
 
-            internal void Start() {
-                Check(audio.Start(), name + ": start");
-                started = true;
+            internal bool TryReopen() {
+                // Keep the previous client and its format bound until the new endpoint is fully open.
+                IAudioClient previousAudio = audio;
+                ICaptureClient previousCapture = capture;
+                Format previousSource = source;
+                Resampler previousResampler = resampler;
+                audio = null;
+                capture = null;
+                try {
+                    Open(false);
+                    Release(previousCapture);
+                    Release(previousAudio);
+                    lost = degraded = false;
+                    lostSince = 0;
+                    switches++;
+                    started = false;
+                    return true;
+                } catch (Exception fault) {
+                    if (!(fault is RecorderFault) && !(fault is COMException)) throw;
+                    Release(capture);
+                    Release(audio);
+                    audio = previousAudio;
+                    capture = previousCapture;
+                    source = previousSource;
+                    resampler = previousResampler;
+                    return false;
+                }
+            }
+
+            internal void MarkLost(long at) {
+                if (lost) return;
+                Close();
+                lost = true;
+                lostSince = at;
+                nextAttempt = at + ReconnectRetryTicks;
+            }
+
+            internal void MarkDegraded() {
+                degraded = true;
+            }
+
+            internal bool Start() {
+                if (lost) return false;
+                try {
+                    Check(audio.Start(), name + ": start");
+                    started = true;
+                    return true;
+                } catch (RecorderFault fault) {
+                    if (fault.Code == Faults.DeviceInvalidated) return false;
+                    throw;
+                }
             }
 
             internal void Stop() {
-                Check(audio.Stop(), name + ": stop");
-                started = false;
-                Check(audio.Reset(), name + ": reset");
-            }
-
-            internal void Drain(Action<byte[], uint, uint, ulong> append) {
-                // Bound each drain so one busy endpoint cannot starve the other or the timer.
-                for (int i = 0; i < 64; i++) {
-                    uint frames;
-                    Check(capture.GetNextPacketSize(out frames), name + ": next packet");
-                    if (frames == 0) break;
-                    IntPtr data;
-                    uint flags;
-                    ulong position, qpc;
-                    int hr = capture.GetBuffer(out data, out frames, out flags, out position, out qpc);
-                    Check(hr, name + ": acquire buffer");
-                    if (frames == 0) break; // AUDCLNT_S_BUFFER_EMPTY; no buffer to release
-                    try {
-                        int count = checked((int)frames * MixFormat.Align);
-                        if (packet.Length < count) packet = new byte[count];
-                        if ((flags & Silent) == 0) Marshal.Copy(data, packet, 0, count);
-                    } finally {
-                        Check(capture.ReleaseBuffer(frames), name + ": release buffer");
-                    }
-                    append(packet, frames, flags, qpc);
-                }
-            }
-
-            public void Dispose() {
-                // Retry best-effort stop during failure unwinding, then release both interfaces.
+                if (audio == null) { started = false; return; }
                 try { if (started) audio.Stop(); }
+                catch (COMException) { }
                 finally {
-                    try { Release(capture); }
-                    finally { Release(audio); }
+                    started = false;
+                    try { audio.Reset(); } catch (COMException) { }
                 }
             }
-        }
 
-        private const long TicksPerSecond = 10000000;
-        private static long Now() {
-            long ticks = Stopwatch.GetTimestamp(), freq = Stopwatch.Frequency;
-            return ticks / freq * TicksPerSecond + ticks % freq * TicksPerSecond / freq;
+            // Returns false when the endpoint disappeared; the caller enters the reconnect window.
+            internal bool Drain(Action<byte[], int, uint, ulong> append) {
+                if (lost || capture == null) return false;
+                try {
+                    for (int i = 0; i < 64; i++) {
+                        uint frames;
+                        Check(capture.GetNextPacketSize(out frames), name + ": next packet");
+                        if (frames == 0) return true;
+                        IntPtr data;
+                        uint flags;
+                        ulong position, qpc;
+                        Check(capture.GetBuffer(out data, out frames, out flags, out position, out qpc), name + ": acquire buffer");
+                        if (frames == 0) return true; // AUDCLNT_S_BUFFER_EMPTY; no buffer to release
+                        int targetFrames;
+                        byte[] payload;
+                        try {
+                            int count = checked((int)frames * source.Align);
+                            if (packet.Length < count) packet = new byte[count];
+                            if ((flags & Silent) == 0) {
+                                Marshal.Copy(data, packet, 0, count);
+                                Measure(packet, count);
+                            } else if (resampler != null) {
+                                Array.Clear(packet, 0, count);
+                            }
+                            if (resampler == null) {
+                                payload = packet;
+                                targetFrames = (int)frames;
+                            } else {
+                                payload = resampler.Convert(packet, (int)frames, out targetFrames);
+                            }
+                        } finally {
+                            Check(capture.ReleaseBuffer(frames), name + ": release buffer");
+                        }
+                        if (targetFrames > 0) append(payload, targetFrames, flags, qpc);
+                    }
+                    return true;
+                } catch (RecorderFault fault) {
+                    if (fault.Code == Faults.DeviceInvalidated) return false;
+                    throw;
+                }
+            }
+
+            private void Measure(byte[] data, int count) {
+                // Cheap loudness sample for the UI meter: every 16th frame of a packet.
+                // Samples are already in the locked target format at this point.
+                bool floats = Target.IsFloat;
+                if (!floats && Target.Bits != 16) return;
+                int align = Target.Align;
+                if (align < 2) return;
+                int stride = align * 16;
+                for (int offset = 0; offset + align <= count; offset += stride) {
+                    float value = floats ? BitConverter.ToSingle(data, offset) : BitConverter.ToInt16(data, offset) / 32768f;
+                    rmsTotal += value * value;
+                    rmsFrames++;
+                }
+            }
+
+            internal string TelemetryState() { return degraded ? "degraded" : lost ? "reconnecting" : "ok"; }
+
+            internal string MetadataExtra() {
+                return "\"targetFormat\":" + Quote(Target.ToString()) +
+                    ",\"sourceFormat\":" + Quote(source == null ? string.Empty : source.ToString()) +
+                    ",\"resampled\":" + (resampler != null ? "true" : "false") +
+                    ",\"deviceSwitches\":" + switches +
+                    ",\"degraded\":" + (degraded ? "true" : "false");
+            }
+
+            public void Dispose() { Close(); }
         }
-        private static string Ms(long ticks) { return (ticks / 10000m).ToString(CultureInfo.InvariantCulture); }
 
         private sealed class Packet {
             internal byte[] Data;
@@ -195,6 +610,7 @@ namespace MeetingWorkspace {
             private readonly string file;
             private readonly byte[] silence;
             private readonly Queue<Packet> queue = new Queue<Packet>();
+            private readonly Stack<byte[]> pool = new Stack<byte[]>();
             private long endOfLastPacket;
             private long frames, audioFrames, silentFrames, paddingFrames, overlapFrames;
             private long packets, discontinuities, badTimestamps;
@@ -219,8 +635,20 @@ namespace MeetingWorkspace {
 
             private void Id(string value) { writer.Write(Encoding.ASCII.GetBytes(value)); }
             private long Frame(long tick) { return checked((long)Math.Round(tick * (double)format.Rate / TicksPerSecond)); }
+            internal long Bytes { get { return stream.Length; } }
+            internal long Frames { get { return frames; } }
+            internal long Packets { get { return packets; } }
+            internal long BadTimestamps { get { return badTimestamps; } }
 
-            internal void Receive(byte[] bytes, uint count, uint flags, ulong qpc, long origin, long activeStart) {
+            private byte[] Rent(int length) {
+                while (pool.Count > 0) {
+                    byte[] candidate = pool.Pop();
+                    if (candidate.Length >= length) return candidate;
+                }
+                return new byte[length];
+            }
+
+            internal void Receive(byte[] bytes, int count, uint flags, ulong qpc, long origin, long activeStart) {
                 long now = Now();
                 bool timestampValid = (flags & TimestampError) == 0 && qpc > 0 &&
                     qpc <= (ulong)(now + 500000) && qpc >= (ulong)Math.Max(0, origin - 3000000);
@@ -235,10 +663,10 @@ namespace MeetingWorkspace {
                 bool isSilent = (flags & Silent) != 0;
                 byte[] data = null;
                 if (!isSilent) {
-                    data = new byte[checked((int)count * format.Align)];
+                    data = Rent(checked((int)count * format.Align));
                     Buffer.BlockCopy(bytes, 0, data, 0, data.Length);
                 }
-                queue.Enqueue(new Packet { Data = data, Start = start, Frames = (int)count, Offset = trim, Silent = isSilent });
+                queue.Enqueue(new Packet { Data = data, Start = start, Frames = count, Offset = trim, Silent = isSilent });
                 endOfLastPacket = start + count;
             }
 
@@ -250,12 +678,18 @@ namespace MeetingWorkspace {
                 }
             }
 
+            private void Recycle(Packet packet) {
+                if (packet.Data != null && pool.Count < 256) pool.Push(packet.Data);
+                packet.Data = null;
+            }
+
             // Commit only up to a common timeline cursor. Preserve native sample bytes and rates;
             // pad uncovered timeline regions and trim overlaps without resampling either endpoint.
             internal void Commit(long activeTicks, bool endSegment) {
                 long goal = Frame(activeTicks);
-                long length = writer.BaseStream.Position + (goal - frames) * format.Align;
-                if (length + length % 2 - 8 > uint.MaxValue) throw new IOException(file + ": RIFF size limit reached.");
+                long length = stream.Position + (goal - frames) * format.Align;
+                if (length + length % 2 - 8 > RiffLimitBytes)
+                    throw new RecorderFault(Faults.RiffLimit, file + ": RIFF size limit reached");
                 while (queue.Count != 0) {
                     Packet packet = queue.Peek();
                     long start = packet.Start + packet.Offset;
@@ -266,7 +700,7 @@ namespace MeetingWorkspace {
                         packet.Offset += trim;
                         start += trim;
                     }
-                    if (packet.Offset == packet.Frames) { queue.Dequeue(); continue; }
+                    if (packet.Offset == packet.Frames) { Recycle(queue.Dequeue()); continue; }
                     if (start > frames) { WriteSilence(start - frames); paddingFrames += start - frames; frames = start; }
                     int take = (int)Math.Min(packet.Frames - packet.Offset, goal - frames);
                     if (!firstCapturedFrame.HasValue) firstCapturedFrame = frames;
@@ -275,21 +709,25 @@ namespace MeetingWorkspace {
                     audioFrames += take;
                     frames += take;
                     packet.Offset += take;
-                    if (packet.Offset == packet.Frames) queue.Dequeue();
+                    if (packet.Offset == packet.Frames) Recycle(queue.Dequeue());
                 }
                 if (goal > frames) { WriteSilence(goal - frames); paddingFrames += goal - frames; frames = goal; }
-                if (endSegment) { queue.Clear(); endOfLastPacket = frames; }
+                if (endSegment) { while (queue.Count != 0) Recycle(queue.Dequeue()); endOfLastPacket = frames; }
                 writer.Flush(); stream.Flush(true);
             }
 
+            internal Func<string> Extra;
+
             internal string Metadata(string id) {
+                string extra = Extra == null ? string.Empty : Extra();
                 return "{\"id\":" + Quote(id) + ",\"file\":" + Quote(file) + ",\"sampleRate\":" + format.Rate +
                     ",\"channels\":" + format.Channels + ",\"bitsPerSample\":" + format.Bits +
                     ",\"encoding\":" + Quote(format.IsFloat ? "ieee-float" : "pcm") + ",\"frames\":" + frames +
                     ",\"capturedFrames\":" + audioFrames + ",\"silentFrames\":" + silentFrames + ",\"paddingFrames\":" + paddingFrames +
                     ",\"overlapFrames\":" + overlapFrames + ",\"packetsObserved\":" + packets +
                     ",\"discontinuityPackets\":" + discontinuities + ",\"timestampFallbackPackets\":" + badTimestamps +
-                    ",\"firstCapturedFrame\":" + (firstCapturedFrame.HasValue ? firstCapturedFrame.Value.ToString(CultureInfo.InvariantCulture) : "null") + "}";
+                    ",\"firstCapturedFrame\":" + (firstCapturedFrame.HasValue ? firstCapturedFrame.Value.ToString(CultureInfo.InvariantCulture) : "null") +
+                    (extra.Length == 0 ? string.Empty : "," + extra) + "}";
             }
 
             public void Dispose() { writer.Dispose(); }
@@ -348,7 +786,8 @@ namespace MeetingWorkspace {
                     int error = Marshal.GetLastWin32Error();
                     // A reader or scanner may briefly deny delete sharing on either path.
                     if ((error != 5 && error != 32 && error != 33) || attempt >= backoffMs.Length)
-                        throw new IOException("Recorder checkpoint publication failed (Windows error " + error + "): " + new Win32Exception(error).Message);
+                        throw new RecorderFault(Faults.CheckpointLocked,
+                            "Recorder checkpoint publication failed (Windows error " + error + ")");
                     if (drainDuringRetry == null) Thread.Sleep(backoffMs[attempt]);
                     else {
                         // The endpoint buffer is only ~200 ms; keep collecting packets for
@@ -360,13 +799,34 @@ namespace MeetingWorkspace {
             } finally {
                 if (ownsTemp) {
                     // Leave the last published checkpoint untouched, even if cleanup is blocked.
-                    try { File.Delete(temp); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                    try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             }
         }
 
+        private static void EnsureDiskSpace(string directory) {
+            long free;
+            try {
+                string rootPath = Path.GetPathRoot(Path.GetFullPath(directory));
+                free = new DriveInfo(rootPath).AvailableFreeSpace;
+            } catch (Exception) { return; } // unknown volume: the RIFF guard still applies
+            if (free < MinFreeBytesToStart)
+                throw new RecorderFault(Faults.DiskFull, "Recorder disk space is below the 256 MiB start threshold");
+        }
+
         // The PowerShell entry point runs this on an MTA thread. The input thread never touches COM.
         public static void Run(string directory) {
+            try {
+                RunCore(directory);
+            } catch (RecorderFault fault) {
+                Console.WriteLine("error " + fault.Code + " " + fault.Message);
+                Console.Out.Flush();
+                throw;
+            }
+        }
+
+        private static void RunCore(string directory) {
+            EnsureDiskSpace(directory);
             var commands = new ConcurrentQueue<string>();
             var reader = new Thread(() => {
                 try {
@@ -391,31 +851,79 @@ namespace MeetingWorkspace {
             using (var marker = new FileStream(Path.Combine(directory, ".recorder-lock"), FileMode.CreateNew,
                 FileAccess.Write, FileShare.None)) {
                 IDevices enumerator = (IDevices)new DeviceEnumerator();
+                var watcher = new DeviceWatcher();
+                bool subscribed = false;
                 try {
+                    // Hot-swap is an enhancement: a machine that refuses the callback still records.
+                    try {
+                        Check(enumerator.RegisterEndpointNotificationCallback(watcher), "register endpoint notifications");
+                        subscribed = true;
+                    } catch (Exception) {
+                        // Marshaling or policy failures must degrade, not abort the recording.
+                        Console.WriteLine("warn RECORDER_NO_DEVICE_NOTIFICATIONS endpoint notifications unavailable");
+                    }
                     using (var mic = new Track(enumerator, false))
                     using (var playback = new Track(enumerator, true))
-                    using (var micWave = new Wave(directory, "microphone.wav", mic.MixFormat))
-                    using (var playbackWave = new Wave(directory, "system-playback.wav", playback.MixFormat)) {
+                    using (var micWave = new Wave(directory, "microphone.wav", mic.Target))
+                    using (var playbackWave = new Wave(directory, "system-playback.wav", playback.Target)) {
+                        micWave.Extra = mic.MetadataExtra;
+                        playbackWave.Extra = playback.MetadataExtra;
                         if (!commands.IsEmpty) return;
-                        Capture(directory, commands, mic, playback, micWave, playbackWave);
+                        Capture(directory, commands, enumerator, watcher, mic, playback, micWave, playbackWave);
                     }
-                } finally { Release(enumerator); }
+                } finally {
+                    if (subscribed) { try { enumerator.UnregisterEndpointNotificationCallback(watcher); } catch (Exception) { } }
+                    Release(enumerator);
+                }
             }
         }
 
-        private static void Capture(string directory, ConcurrentQueue<string> commands, Track mic, Track playback,
-            Wave micWave, Wave playbackWave) {
+        private static void Capture(string directory, ConcurrentQueue<string> commands, IDevices enumerator,
+            DeviceWatcher watcher, Track mic, Track playback, Wave micWave, Wave playbackWave) {
             var segments = new List<Segment>();
             long wallOrigin = Now(), cursor = 0, lastHeartbeat = wallOrigin;
+            long lastTelemetry = 0, checkpoints = 0;
             Segment segment = null;
-            bool running = false;
+            bool running = false, limitReached = false, deviceLost = false;
+            Action<Track, string> markLost = (track, label) => {
+                if (track.Lost) return;
+                track.MarkLost(Now());
+                Console.WriteLine("event {\"type\":\"device-reconnecting\",\"track\":\"" + label + "\"}");
+            };
             Action drain = () => {
-                mic.Drain((data, count, flags, qpc) => micWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset));
-                playback.Drain((data, count, flags, qpc) => playbackWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset));
+                if (!mic.Lost &&
+                    !mic.Drain((data, count, flags, qpc) => micWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset)))
+                    markLost(mic, "mic");
+                if (!playback.Lost &&
+                    !playback.Drain((data, count, flags, qpc) => playbackWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset)))
+                    markLost(playback, "system");
+            };
+            Action reconnect = () => {
+                long now = Now();
+                for (int pass = 0; pass < 2; pass++) {
+                    Track track = pass == 0 ? mic : playback;
+                    if (!track.Lost || now < track.NextAttempt) continue;
+                    if (track.TryReopen()) {
+                        Console.WriteLine("event {\"type\":\"device-switched\",\"track\":\"" + (pass == 0 ? "mic" : "system") +
+                            "\",\"resampled\":" + (track.Resampled ? "true" : "false") + ",\"switches\":" + track.Switches + "}");
+                        if (running) track.Start();
+                    } else if (now - track.LostSince > ReconnectWindowTicks && !track.Degraded) {
+                        track.MarkDegraded();
+                        Console.WriteLine("warn RECORDER_DEVICE_DEGRADED " + (pass == 0 ? "microphone" : "system-playback") +
+                            " device unavailable; timeline padded with silence");
+                    }
+                    track.NextAttempt = now + ReconnectRetryTicks;
+                }
+                // One degraded track still produces a usable meeting; only a full outage stops it.
+                if (mic.Lost && playback.Lost && mic.Degraded && playback.Degraded) deviceLost = true;
             };
             Action begin = () => {
                 long start = Now();
-                mic.Start(); playback.Start();
+                reconnect();
+                bool micStarted = mic.Start();
+                bool playbackStarted = playback.Start();
+                if (!micStarted) markLost(mic, "mic");
+                if (!playbackStarted) markLost(playback, "system");
                 segment = new Segment { Start = start, End = start, Offset = cursor };
                 segments.Add(segment);
                 running = true;
@@ -425,7 +933,15 @@ namespace MeetingWorkspace {
                     segment.End = Math.Max(segment.End, until);
                     cursor = segment.Offset + segment.End - segment.Start;
                 }
-                micWave.Commit(cursor, endSegment); playbackWave.Commit(cursor, endSegment);
+                try {
+                    micWave.Commit(cursor, endSegment); playbackWave.Commit(cursor, endSegment);
+                } catch (RecorderFault fault) {
+                    if (fault.Code != Faults.RiffLimit) throw;
+                    limitReached = true;
+                    status = "stopped";
+                    reason = "limit-reached";
+                    Console.WriteLine("warn RECORDER_RIFF_LIMIT " + fault.Message);
+                }
                 Checkpoint(directory, status, wallOrigin, cursor, segments, micWave, playbackWave, reason, running && !endSegment ? drain : null);
             };
             // This runs on the capture/control thread, not an independent timer: a stalled
@@ -433,6 +949,34 @@ namespace MeetingWorkspace {
             Action heartbeat = () => {
                 Console.WriteLine("heartbeat " + Ms(cursor));
                 lastHeartbeat = Now();
+            };
+            Action telemetry = () => {
+                long window = 1500;
+                if (Now() - lastTelemetry < window * 10000L) return;
+                lastTelemetry = Now();
+                double micRms = mic.TakeRms(), sysRms = playback.TakeRms();
+                long bytes = Math.Max(micWave.Bytes, playbackWave.Bytes);
+                long freeMb = -1;
+                try { freeMb = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace / (1024 * 1024); }
+                catch (Exception) { }
+                double riffPct = bytes * 100.0 / RiffLimitBytes;
+                Console.WriteLine("telemetry {\"ms\":" + Ms(cursor) + ",\"micRms\":" + micRms.ToString("F4", CultureInfo.InvariantCulture) +
+                    ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) + ",\"diskFreeMb\":" + freeMb +
+                    ",\"riffPct\":" + riffPct.ToString("F2", CultureInfo.InvariantCulture) +
+                    ",\"micState\":\"" + mic.TelemetryState() + "\",\"sysState\":\"" + playback.TelemetryState() + "\"}");
+            };
+            Action disk = () => {
+                long bytes = Math.Max(micWave.Bytes, playbackWave.Bytes);
+                if (bytes >= (long)(RiffLimitBytes * RiffWarnRatio)) {
+                    Console.WriteLine("warn RECORDER_RIFF_LIMIT approaching the 4 GiB WAV ceiling");
+                }
+                long freeMb = -1;
+                try { freeMb = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace; }
+                catch (Exception) { return; }
+                if (freeMb >= 0 && freeMb < MinFreeBytesToContinue) {
+                    Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB");
+                    throw new RecorderFault(Faults.DiskFull, "Recorder disk space fell below the 150 MiB safety threshold");
+                }
             };
             Checkpoint(directory, "starting", wallOrigin, cursor, segments, micWave, playbackWave, "start", null);
             if (!commands.IsEmpty) return;
@@ -442,7 +986,7 @@ namespace MeetingWorkspace {
             for (;;) {
                 string cmd;
                 if (commands.TryDequeue(out cmd)) {
-                    if (cmd == "pause" && running || cmd == "stop" || cmd == "eof") {
+                    if ((cmd == "pause" && running) || cmd == "stop" || cmd == "eof") {
                         long end = Now();
                         if (running) { drain(); playback.Stop(); mic.Stop(); }
                         bool pause = cmd == "pause";
@@ -456,15 +1000,39 @@ namespace MeetingWorkspace {
                         begin();
                         lastHeartbeat = Now();
                         Console.WriteLine("recording " + Ms(cursor));
-                    } else throw new InvalidOperationException("Invalid recorder command/state.");
+                    } else throw new RecorderFault(Faults.Internal, "Invalid recorder command/state.");
                 }
-                if (running) drain();
+                if (running) {
+                    if (watcher.TakeCapture()) markLost(mic, "mic");
+                    if (watcher.TakeRender()) markLost(playback, "system");
+                    drain();
+                    reconnect();
+                    if (deviceLost) {
+                        save("stopped", "device-lost", Now(), true);
+                        heartbeat();
+                        throw new RecorderFault(Faults.DeviceLost, "Both audio endpoints were lost for more than 15 seconds");
+                    }
+                }
+                if (limitReached) { heartbeat(); Console.WriteLine("stopped " + Ms(cursor)); return; }
                 long now = Now();
                 if (now - lastHeartbeat >= TicksPerSecond) {
                     // Leave 250 ms of packet delivery slack at periodic checkpoints.
                     if (running) save("recording", "checkpoint", now - 2500000, false);
                     // While paused the committed cursor is unchanged, but the loop is responsive.
                     heartbeat();
+                    telemetry();
+                    if (running && ++checkpoints % 10 == 0) {
+                        try { disk(); }
+                        catch (RecorderFault fault) {
+                            if (fault.Code != Faults.DiskFull) throw;
+                            try { save("stopped", "disk-full", Now(), true); }
+                            catch (IOException) { }
+                            heartbeat();
+                            Console.WriteLine("error RECORDER_DISK_FULL " + fault.Message);
+                            return;
+                        }
+                    }
+                    if (limitReached) { Console.WriteLine("stopped " + Ms(cursor)); return; }
                 }
                 Thread.Sleep(5);
             }

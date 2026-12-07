@@ -2,6 +2,14 @@
 
 Windows MVP 协作快照，未发布。上游基线 `babb0c9`；只共享源码、测试和脱敏摘要。不要清理或覆盖原开发者工作树。
 
+## 2026-12-07 闭环更新（分支 `feat/windows-closure`）
+
+技术方案 `docs/WINDOWS-REMAINING-TECH-PLAN.md` 的模块一、模块二已落地，模块三的自动化可执行部分已交付，详见 [Windows 闭环报告](WINDOWS-CLOSURE-REPORT.md)。
+
+- **采集加固**：默认设备热切换（`IMMNotificationClient` + 15s 退避 + 内置重采样适配）、48 kHz / 2 ch 落盘上限、QPC 统一基准、`Wave.Packet` 缓冲池、磁盘与 RIFF 水位保护、19 个 `RECORDER_*` 结构化错误码及其中文指引。双 WAV 单轨文件契约与 `recorder-checkpoint.json` `version: 1` 未变。
+- **Teams 提醒**：`native/TeamsDetector.cs` + `native/teams-detector.ps1` + `teams-monitor.js` + `teams_status`/`teams_dismiss` RPC + 浮球气泡。仅只读探测麦克风采集会话，8s 进入防抖、12s 离开滞回、停录后 180s 冷却、30 分钟免打扰；开录仍走既有确认弹窗。
+- **门禁**：47 项 Node + 14 项 Python + 6 项 OpenSpec 检查全部通过；两个 C# 子程序编译通过；文件级检查点争用与纯内存重采样测试通过。**尚未进行实体录音、真实模型交接与 Electron Desktop 安装验收**，这三段需要操作者在场。
+
 ## 已验证 vs. 未验证
 
 - Windows 上真实 rc.5 隔离 Web 宿主：原生左导航进入独立会议主区，不依赖聊天右栏；同一会议刷新可找回；本机 SenseVoice、本地音轨 200/206、00:10 定位与播放通过。45 分钟**合成**负载完成 ASR，不代表真会议录音质量或长时间采集。
@@ -29,8 +37,11 @@ Windows MVP 协作快照，未发布。上游基线 `babb0c9`；只共享源码�
 ## 无设备回归
 
 ```powershell
-node --test tests/meeting-engine.test.mjs tests/meeting-host.test.mjs tests/meeting-workflow.test.mjs plugins/meeting-workspace/native/recorder-health.test.js plugins/meeting-workspace/native/recorder-recovery.test.js
+node --test tests/meeting-engine.test.mjs tests/meeting-host.test.mjs tests/meeting-workflow.test.mjs tests/meeting-ui-overlay.test.mjs tests/meeting-teams.test.mjs tests/meeting-bundle.test.mjs plugins/meeting-workspace/native/recorder-health.test.js plugins/meeting-workspace/native/recorder-recovery.test.js plugins/meeting-workspace/native/recorder-protocol.test.js plugins/meeting-workspace/native/teams-monitor.test.js
 python -B -X utf8 -m unittest discover -s tests -p test_meeting_guard.py
+python -X utf8 scripts/run_gate.py run --run-id gate-windows-closure
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder-checkpoint.test.ps1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File plugins/meeting-workspace/native/recorder-resampler.test.ps1
 ```
 
-本次打快照前 Node 29 项、Python 14 项通过，未重跑浏览器、硬件、模型或 Desktop。浏览器驱动需可解析的 `playwright-core` 和 Chrome；只传隔离宿主日志，勿分享日志。旧右栏探针仅供历史参考。
+快照前（`babb0c9`）Node 29 项、Python 14 项通过。闭环后（`c91e7b1` + `feat/windows-closure`）Node 47 项、Python 14 项、OpenSpec 6 项检查通过；仍未重跑浏览器、硬件、模型或 Desktop。浏览器驱动需可解析的 `playwright-core` 和 Chrome；只传隔离宿主日志，勿分享日志。旧右栏探针仅供历史参考。

@@ -6,6 +6,8 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { openStore } from './store.js';
 import { createRecorder, recoverRecording } from './recorder.js';
+import { recorderMessage, isRecorderCode } from './recorder-errors.js';
+import { createTeamsMonitor } from './teams-monitor.js';
 import { transcribeTracks, generateMinutes, listEngineOptions } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
 
@@ -18,7 +20,14 @@ const mime = { '.wav':'audio/wav', '.mp3':'audio/mpeg', '.mp4':'video/mp4', '.m4
 const cleanFilename = x => typeof x === 'string' ? x.replace(/[\x00-\x1f\x7f\\/]/g,'_').trim().slice(0,200) : '';
 const brief = ({id,title,createdAt,status,error,filename,warning}) => ({id,title,createdAt,status,error,filename,warning});
 const userError = message => Object.assign(Error(message), { meetingUserError:true });
-const safeError = err => err?.meetingUserError ? err.message : err?.code && /^(ERR_[A-Z_]+|EACCES|EPERM|ENOENT|EBUSY)$/.test(err.code) ? (String(err.code).startsWith('ERR_') ? String(err.message).slice(0,360) : '本机文件操作失败（' + err.code + '）。') : String(err?.message || '会议处理失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,360);
+const safeError = err => {
+  if (err?.meetingUserError) return err.message;
+  // Structured recorder codes get the exact recovery guidance, never a path or stack.
+  if (isRecorderCode(err?.code)) return recorderMessage(err.code);
+  if (err?.code && /^(ERR_[A-Z_]+|EACCES|EPERM|ENOENT|EBUSY)$/.test(err.code))
+    return String(err.code).startsWith('ERR_') ? String(err.message).slice(0,360) : '本机文件操作失败（' + err.code + '）。';
+  return String(err?.message || '会议处理失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,360);
+};
 
 export function createMeetingService(ctx,root,life,deps={}) {
   const store = openStore(root);
@@ -26,6 +35,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
   const recover = deps.recover ?? recoverRecording;
   const asr = deps.transcribe ?? transcribeTracks, summarize = deps.generate ?? generateMinutes;
   const options = deps.options ?? listEngineOptions;
+  const teams = deps.teams ?? createTeamsMonitor();
+  life.addEventListener('abort', () => teams.dispose?.(), { once:true });
   let activeId, recTail = Promise.resolve(), currentJob, currentId;
   const readSettings = async () => ({...defaults,...await store.readSettings()});
   const trackPath = (id,file) => { if (typeof file !== 'string' || basename(file)!==file || !mime[extname(file)]) throw userError('音轨不存在。'); return join(store.dir(id),file); };
@@ -52,6 +63,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
   const newRecord = (title,extra = {}) => ({ id:randomUUID(), title, createdAt:new Date().toISOString(), status:'queued', version:0, notes:[], ...extra });
   const startup = (async () => {
     await store.ensure();
+    teams.setEnabled((await readSettings()).teamsReminder === true);
     for (const row of await store.list()) {
       if (['transcribing','summarizing'].includes(row.status)) await store.change(row.id,r=>{r.status='queued';});
       if (row.status === 'importing') await store.change(row.id,r=>{r.status='failed';r.error='导入未完成，请重新导入原文件。';});
@@ -125,6 +137,9 @@ export function createMeetingService(ctx,root,life,deps={}) {
       }
       if (config.allowTranscriptUpload && !available.models.some(x=>x.provider===config.summaryProvider && x.model===config.summaryModel)) throw userError('请先选择要固定使用的 DSH 纪要模型。');
       await store.writeSettings(config);
+      // teamsReminder is intentionally outside policyKeys: toggling it must never abort
+      // an in-flight transcription or summary (SC-MS-05 AC-14).
+      if (prevConfig.teamsReminder !== config.teamsReminder) teams.setEnabled(config.teamsReminder === true);
       if (policyKeys.some(k => prevConfig[k] !== config[k])) {
         // Abort the current attempt only when ASR/summary policy changed.
         currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
@@ -222,6 +237,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         activeId=row.id;
         try { await recorder.start(store.dir(row.id)); await store.change(row.id,r=>{r.status='recording';}); }
         catch (err) { activeId=undefined; await store.change(row.id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
+        teams.setRecording(true);
         return {id:row.id};
       }
       if (!activeId || activeId!==payload.id) throw userError('该会议未在录音。');
@@ -236,7 +252,12 @@ export function createMeetingService(ctx,root,life,deps={}) {
           await store.change(id,r=>{r.tracks=tracks;r.recordingElapsedMs=res.elapsedMs;r.status='queued';if(tracks.length<2 || res.status!=='stopped')r.warning='录音不完整或发生设备中断，请核对原声。';});
           kick();
         } catch(err) { await store.change(id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
-        finally { activeId=undefined; }
+        finally {
+          activeId=undefined;
+          teams.setRecording(false);
+          // A call that is still running right after a stop stays quiet for 3 minutes.
+          teams.noticeRecordingStopped();
+        }
       } else throw userError('无效的录音操作。');
       return {id};
     });
@@ -307,6 +328,12 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (!Number.isInteger(index) || index < 0 || index >= r.artifact.action_items.length) throw userError('行动项索引无效。');
         r.artifact.action_items[index][field] = cleanValue;
       }));
+    }
+    if (name==='teams_status') return teams.status();
+    if (name==='teams_dismiss') {
+      const callId = typeof payload.callId === 'string' ? payload.callId.trim() : '';
+      if (payload.mode !== 'snooze_30m' && (!callId || callId.length > 64 || !noCtrl(callId))) throw userError('提醒标识无效。');
+      return teams.dismiss({ callId, mode: payload.mode === 'snooze_30m' ? 'snooze_30m' : 'call' });
     }
     if (name==='handoff') {
       const r=await store.get(id);

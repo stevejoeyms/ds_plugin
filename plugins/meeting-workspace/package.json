@@ -20,6 +20,8 @@
     "store.js",
     "service.js",
     "recorder.js",
+    "recorder-errors.js",
+    "teams-monitor.js",
     "native",
     "cordis.patch.yml",
     "contracts"

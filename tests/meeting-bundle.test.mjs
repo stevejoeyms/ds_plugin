@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readFile, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { test } from 'node:test';
+
+const run = promisify(execFile);
+const root = fileURLToPath(new URL('../', import.meta.url));
+
+test('staged Desktop bundle carries every runtime module with a sha256 manifest', async () => {
+  const { stdout } = await run(process.execPath, ['scripts/stage-meeting-bundle.mjs'], { cwd: root, timeout: 60000 });
+  const bundle = stdout.trim().split(/\r?\n/).pop();
+  try {
+    const pkg = JSON.parse(await readFile(join(root, 'plugins/meeting-workspace/package.json'), 'utf8'));
+    const manifest = JSON.parse(await readFile(join(bundle, 'manifest-sha256.json'), 'utf8'));
+    const files = Object.keys(manifest.files);
+    // Every entry the plugin declares must be in the bundle, except the root-level contracts.
+    for (const declared of pkg.files.filter((file) => file !== 'contracts')) {
+      assert.ok(files.some((file) => file === declared || file.startsWith(declared + '/')), 'bundle is missing ' + declared);
+    }
+    for (const required of ['teams-monitor.js', 'recorder-errors.js', 'native/TeamsDetector.cs', 'native/teams-detector.ps1']) {
+      assert.ok(files.includes(required), 'bundle is missing ' + required);
+    }
+    for (const entry of Object.values(manifest.files)) {
+      assert.match(entry.sha256, /^[0-9a-f]{64}$/);
+      assert.ok(entry.bytes > 0);
+    }
+    assert.equal((await stat(join(bundle, 'client.js'))).size > 0, true);
+  } finally {
+    await rm(bundle, { recursive: true, force: true });
+  }
+});

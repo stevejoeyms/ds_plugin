@@ -1,0 +1,37 @@
+// User-facing Chinese copy for the structured recorder error codes emitted by
+// native/WindowsRecorder.cs. Shared by recorder.js (health) and service.js (safeError)
+// so the same failure always reads the same way and never leaks a local path or stack.
+export const RECORDER_MESSAGES = Object.freeze({
+  RECORDER_PERMISSION_DENIED: '无法访问麦克风，请在 Windows 设置 → 隐私和安全性 → 麦克风中允许桌面应用访问。',
+  RECORDER_NO_DEVICE: '未检测到可用的默认麦克风或播放设备，请检查音频设备连接。',
+  RECORDER_DEVICE_INVALIDATED: '音频设备在录制中断开，已停止并保留截至断连前的已核实录音。',
+  RECORDER_DEVICE_LOST: '音频设备持续不可用，已安全停止并保存当前已录制内容。',
+  RECORDER_DEVICE_DEGRADED: '音频设备暂时不可用，正在用静音填充时间轴；其余音轨仍在正常录制。',
+  RECORDER_DISK_LOW: '磁盘剩余空间偏低，请尽快释放空间，避免录音被安全停止。',
+  RECORDER_NO_DEVICE_NOTIFICATIONS: '未能订阅音频设备变更通知，热插拔后可能需要手动重开录音。',
+  RECORDER_SERVICE_UNAVAILABLE: 'Windows 音频服务（Audiosrv）未运行，请重启音频服务后重试。',
+  RECORDER_DISK_FULL: '本机磁盘空间不足，已安全停止并保存当前已录制内容。',
+  RECORDER_RIFF_LIMIT: '单场录音接近 WAV 格式 4 GiB 上限，已自动封存当前录音。',
+  RECORDER_CHECKPOINT_LOCKED: '录音检查点文件被其他程序（如同步盘或安全软件）持续锁定，请避开同步目录。',
+  RECORDER_HEARTBEAT_STALE: '录音已失去健康确认，可能已中断。请结束并恢复已落盘片段；正式会议请立即使用备用录制。',
+  RECORDER_NO_TRACKS: '未采集到有效音频帧，请检查设备权限与磁盘状态。',
+  RECORDER_FINALIZE: '音频封装失败，已保留原始分片，请检查磁盘状态。',
+  RECORDER_UNSUPPORTED_FORMAT: '当前音频设备格式不受支持，请在 Windows 声音设置中改用 16 位 / 48 kHz 后重试。',
+  RECORDER_PLATFORM: '双轨录音需要 Windows 桌面端。',
+  RECORDER_EXIT: '录音进程已退出，已保留可恢复的录音分片。',
+  RECORDER_TIMEOUT: '录音进程未在预期时间内响应，已尝试安全停止。',
+  RECORDER_ABORTED: '录音宿主已关闭。',
+  RECORDER_DIRECTORY_USED: '录音输出目录已被占用，请更换会议目录后重试。',
+  RECORDER_INTERNAL: '录音器遇到内部错误，已保留可恢复的录音分片。',
+});
+
+const CODE = /^RECORDER_[A-Z_]+$/;
+
+export function isRecorderCode(code) {
+  return typeof code === 'string' && CODE.test(code);
+}
+
+export function recorderMessage(code, fallback) {
+  if (isRecorderCode(code) && RECORDER_MESSAGES[code]) return RECORDER_MESSAGES[code];
+  return typeof fallback === 'string' && fallback.trim() ? fallback : RECORDER_MESSAGES.RECORDER_INTERNAL;
+}

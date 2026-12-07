@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
+import { recorderMessage } from './recorder-errors.js';
 
 const script = fileURLToPath(new URL('./native/recorder.ps1', import.meta.url));
 const checkpointName = 'recorder-checkpoint.json';
@@ -180,16 +181,45 @@ function spawnRecorder(directory) {
 
 function sidecar(child, onHeartbeat) {
   let stderr = '', pending, failure, closed = false, watchdog;
+  // The recorder extends its stdout contract without breaking the original
+  // "heartbeat|recording|paused|stopped <ms>" lines: telemetry/warn/error/event are optional.
+  const state = { telemetry: null, warnings: [], events: [], fault: null };
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
     const result = /^(heartbeat|recording|paused|stopped) (\d+(?:\.\d+)?)$/.exec(line);
-    if (!result) return;
-    const ms = Number(result[2]);
-    if (!Number.isFinite(ms)) return;
-    if (result[1] === 'heartbeat') onHeartbeat(ms);
-    else if (pending?.expected === result[1]) pending.finish(null, ms);
+    if (result) {
+      const ms = Number(result[2]);
+      if (!Number.isFinite(ms)) return;
+      if (result[1] === 'heartbeat') onHeartbeat(ms);
+      else if (pending?.expected === result[1]) pending.finish(null, ms);
+      return;
+    }
+    if (line.startsWith('telemetry ')) {
+      try {
+        const value = JSON.parse(line.slice(10));
+        if (value && typeof value === 'object' && !Array.isArray(value)) state.telemetry = value;
+      } catch { /* a torn telemetry line must never break the control loop */ }
+      return;
+    }
+    const signal = /^(warn|error) (RECORDER_[A-Z_]+)(?: (.*))?$/.exec(line);
+    if (signal) {
+      const message = recorderMessage(signal[2], signal[3]);
+      if (signal[1] === 'error') state.fault = { code: signal[2], message };
+      else if (state.warnings.length < 20 && !state.warnings.some(item => item.code === signal[2]))
+        state.warnings.push({ code: signal[2], message });
+      return;
+    }
+    if (line.startsWith('event ')) {
+      try {
+        const value = JSON.parse(line.slice(6));
+        if (value && typeof value === 'object') {
+          state.events.push(value);
+          if (state.events.length > 20) state.events.shift();
+        }
+      } catch { /* diagnostics only */ }
+    }
   });
   child.stdin.on('error', err => { failure ||= err; });
   child.on('error', err => { failure ||= err; });
@@ -197,8 +227,10 @@ function sidecar(child, onHeartbeat) {
     child.once('close', (code, signal) => {
       closed = true;
       clearTimeout(watchdog);
-      resolve({ code, signal, stderr: stderr.trim(), failure });
-      pending?.finish(recorderError('RECORDER_EXIT', stderr.trim() || failure?.message ||
+      const fault = state.fault;
+      resolve({ code, signal, stderr: stderr.trim(), failure, fault,
+        telemetry: state.telemetry, warnings: state.warnings.slice(), events: state.events.slice() });
+      pending?.finish(recorderError(fault?.code || 'RECORDER_EXIT', fault ? fault.message : stderr.trim() || failure?.message ||
         'Windows recorder exited before acknowledging ' + pending.expected + ' (' + (signal || code) + ')'));
     });
   });
@@ -227,7 +259,13 @@ function sidecar(child, onHeartbeat) {
       });
     });
   }
-  return { command, exited, shutdown };
+  return {
+    command, exited, shutdown,
+    get telemetry() { return state.telemetry; },
+    get warnings() { return state.warnings; },
+    get events() { return state.events; },
+    get fault() { return state.fault; },
+  };
 }
 
 // Checkpoints arrive about once per second. Allow for bounded rename retries and slow flushes.
@@ -245,9 +283,12 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
     return {
       state: stale ? 'stale' : capturing ? 'healthy' : status,
       code: stale ? 'RECORDER_HEARTBEAT_STALE' : recorderFailure?.code ?? null,
-      message: stale ? 'Windows recorder has not confirmed a checkpoint heartbeat; stop to save any recoverable audio.' :
-        recorderFailure?.message ?? null,
+      message: stale ? recorderMessage('RECORDER_HEARTBEAT_STALE') : recorderFailure?.message ?? null,
       lastHeartbeatAgeMs, committedElapsedMs: committedElapsedMs ?? null,
+      // Optional sidecar telemetry (levels, disk headroom, per-track device state).
+      telemetry: worker?.telemetry ?? null,
+      warnings: worker?.warnings ?? [],
+      events: worker?.events ?? [],
     };
   }
   function elapsedMs() {
@@ -285,9 +326,10 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
     } catch (err) {
       worker.shutdown();
       await worker.exited;
-      recorderFailure = { code: err.code || 'RECORDER_EXIT', message: err.message };
+      // A structured sidecar error (RECORDER_*) wins over the generic control-pipe exit.
+      recorderFailure = worker.fault ? { ...worker.fault } : { code: err.code || 'RECORDER_EXIT', message: err.message };
       setStatus('failed', committedElapsedMs ?? 0);
-      throw err;
+      throw recorderError(recorderFailure.code, recorderFailure.message, err);
     }
   }
   return {
@@ -326,7 +368,7 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
       void current.exited.then(exit => {
         signal?.removeEventListener('abort', abort);
         if (worker === current && ['starting', 'recording', 'paused'].includes(status)) {
-          recorderFailure = { code: 'RECORDER_EXIT', message: exit.stderr || exit.failure?.message ||
+          recorderFailure = exit.fault ? { ...exit.fault } : { code: 'RECORDER_EXIT', message: exit.stderr || exit.failure?.message ||
             'Windows recorder exited unexpectedly (' + (exit.signal || exit.code) + ')' };
           setStatus('failed', committedElapsedMs ?? 0);
         }
@@ -365,8 +407,9 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
         (exit.code === 0 ? undefined : 'Sidecar exited (' + (exit.signal || exit.code) + ')');
       try { return saveResult(await finalizeRecording(directory, { sidecarFailure })); }
       catch (err) {
-        recorderFailure = { code: err.code === 'RECORDER_NO_TRACKS' ? err.code : 'RECORDER_FINALIZE',
-          message: sidecarFailure || err.message };
+        const code = err.code === 'RECORDER_NO_TRACKS' ? err.code
+          : recorderFailure?.code && recorderFailure.code !== 'RECORDER_EXIT' ? recorderFailure.code : 'RECORDER_FINALIZE';
+        recorderFailure = { code, message: recorderFailure?.message || sidecarFailure || err.message };
         setStatus('failed', committedElapsedMs ?? 0);
         if (err.code === 'RECORDER_NO_TRACKS') throw err;
         throw recorderError('RECORDER_FINALIZE', sidecarFailure || err.message, err);

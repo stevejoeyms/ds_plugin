@@ -17,6 +17,9 @@
 | 录音修复复测 | 双轨持续落盘 58.18 秒，并经宿主确认停止；跨页硬件脚本因一次状态读取超时而未全过，不算完整暂停／续录回归。检查点争用与心跳恢复自动化已通过。 |
 | 最新跨页实录复测 | 等待「结束录音」超时；清理确认停录并留下 27.67 秒双轨，跨页未通过。 |
 | Desktop 安装／停用 | 待验 |
+| Windows 采集加固（2026-12-07 闭环） | 编译通过；文件级检查点争用、纯内存重采样（16k mono→48k stereo、跨包连续、stereo→mono）、遥测/警告/结构化错误协议单测通过。**未做实体采集**。 |
+| Teams 开会提醒（2026-12-07 闭环） | 只读探测端编译通过；主机侧状态机 6 项单测通过（8s 防抖、12s 滞回、录音中静默、忽略/30 分钟免打扰、停录后 180s 冷却、非 Windows 不拉起）。**未用真实 Teams 通话验证气泡触发**。 |
+| 打包完整性（2026-12-07 闭环） | `stage-meeting-bundle.mjs` 从当前工作树生成 27 文件包，含 `teams-monitor.js`、`recorder-errors.js`、`native/TeamsDetector.cs`，并输出 `manifest-sha256.json`。未安装到 Electron Desktop。 |
 
 原声错误原因：DSH HTTP bridge 要求明确指定请求体模式，原 media GET/HEAD 未指定，误入 streaming 请求构造导致 400。声明 buffered 后，浏览器播放器以及 Range 抽查通过。操作未使用生产凭据。
 
