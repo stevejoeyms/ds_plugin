@@ -35,6 +35,17 @@ test('staged Desktop bundle carries every runtime module with a sha256 manifest'
       run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', join(root, 'plugins/meeting-workspace'), '--staged', bundle], { cwd: root, timeout: 30000 }),
       (err) => err.code === 1
     );
+    // Tampering a staged file or adding an unexpected .js file must also fail verification.
+    const { writeFile, appendFile } = await import('node:fs/promises');
+    await appendFile(join(bundle, 'teams-monitor.js'), '\n// tamper\n');
+    await writeFile(join(bundle, 'unexpected-extra.js'), 'export {};\n');
+    await assert.rejects(
+      run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', bundle, '--staged', bundle], { cwd: root, timeout: 30000 }),
+      (err) => {
+        const parsed = JSON.parse(err.stdout);
+        return err.code === 1 && parsed.mismatched.some((x) => x.file === 'teams-monitor.js') && parsed.unexpected.includes('unexpected-extra.js');
+      }
+    );
   } finally {
     await rm(bundle, { recursive: true, force: true });
   }

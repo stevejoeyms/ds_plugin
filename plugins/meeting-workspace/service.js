@@ -8,7 +8,7 @@ import { openStore } from './store.js';
 import { createRecorder, recoverRecording } from './recorder.js';
 import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-errors.js';
 import { createTeamsMonitor } from './teams-monitor.js';
-import { transcribeTracks, generateMinutes, listEngineOptions } from './host-engine.js';
+import { transcribeTracks, generateMinutes, listEngineOptions, normalizeExternalAsrUrl } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
 
 const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'' });
@@ -20,13 +20,18 @@ const mime = { '.wav':'audio/wav', '.mp3':'audio/mpeg', '.mp4':'video/mp4', '.m4
 const cleanFilename = x => typeof x === 'string' ? x.replace(/[\x00-\x1f\x7f\\/]/g,'_').trim().slice(0,200) : '';
 const brief = ({id,title,createdAt,status,error,filename,warning}) => ({id,title,createdAt,status,error,filename,warning});
 const userError = message => Object.assign(Error(message), { meetingUserError:true });
+const scrubText = msg => String(msg || '会议处理失败。')
+  .replace(/https?:\/\/\S+/gi, '[URL]')
+  .replace(/[A-Za-z]:\\[^\s'"]+|(?:\/[\w.-]+){2,}/g, '[PATH]')
+  .replace(/\bHRESULT\b(?:\s*[:=]?\s*0x[0-9a-f]+)?|\b0x8[0-9a-f]{7}\b/gi, '[ERR]')
+  .slice(0, 360);
 const safeError = err => {
   if (err?.meetingUserError) return err.message;
   // Structured recorder codes get the exact recovery guidance, never a path or stack.
   if (isRecorderCode(err?.code)) return recorderMessage(err.code);
   if (err?.code && /^(ERR_[A-Z_]+|EACCES|EPERM|ENOENT|EBUSY)$/.test(err.code))
-    return String(err.code).startsWith('ERR_') ? String(err.message).slice(0,360) : '本机文件操作失败（' + err.code + '）。';
-  return String(err?.message || '会议处理失败。').replace(/https?:\/\/\S+/gi,'[URL]').slice(0,360);
+    return String(err.code).startsWith('ERR_') ? scrubText(err.message) : '本机文件操作失败（' + err.code + '）。';
+  return scrubText(err?.message);
 };
 
 export function createMeetingService(ctx,root,life,deps={}) {
@@ -124,9 +129,11 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const input = payload.settings;
       if (typeof input !== 'object' || Array.isArray(input)) throw userError('设置内容无效。');
       const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder','externalAsrBaseUrl','externalAsrApiKey','externalAsrModel'];
+      const longKeys = new Set(['externalAsrBaseUrl','externalAsrApiKey']);
       for (const k of scalarKeys) if (Object.hasOwn(input,k)) {
         const value = input[k];
-        if (typeof value !== typeof defaults[k] || (typeof value === 'string' && (value.length > 250 || !noCtrl(value)))) throw userError('设置内容无效。');
+        const maxLen = longKeys.has(k) ? 2048 : 250;
+        if (typeof value !== typeof defaults[k] || (typeof value === 'string' && (value.length > maxLen || !noCtrl(value)))) throw userError('设置内容无效。');
         config[k] = value;
       }
       if (Object.hasOwn(input,'glossaryText')) {
@@ -166,9 +173,14 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const isExternalApi = config.asrProvider === 'external-api';
       const provider = available.asrProviders.find(p => p.id === config.asrProvider);
       if (isExternalApi) {
-        if (!/^https?:\/\//i.test(config.externalAsrBaseUrl.trim())) throw userError('请填写有效的外部 ASR API Base URL（以 http:// 或 https:// 开头）。');
+        const normUrl = normalizeExternalAsrUrl(config.externalAsrBaseUrl);
+        if (!normUrl) throw userError('请填写有效的外部 ASR API Base URL（以 http:// 或 https:// 开头）。');
         if (!config.externalAsrApiKey.trim()) throw userError('请填写外部 ASR API Key。');
         if (!config.externalAsrModel.trim()) throw userError('请填写外部 ASR 模型名称（如 whisper-1）。');
+        if (input.allowAudioUpload === false) throw userError('使用外部 ASR 前必须单独允许音频外发。');
+        config.externalAsrBaseUrl = normUrl;
+        config.externalAsrApiKey = config.externalAsrApiKey.trim();
+        config.externalAsrModel = config.externalAsrModel.trim();
         config.allowAudioUpload = true;
       } else {
         if (!provider && config.asrProvider !== defaults.asrProvider) throw userError('请选择已配置的转写服务。');
@@ -205,7 +217,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (!row.tracks?.length) throw userError('没有可转写的音轨。');
         row = await store.change(id,r=>{r.status='transcribing';r.error='';});
         const tracks = row.tracks.map(t=>({...t,path:trackPath(id,t.file)}));
-        const route=JSON.stringify([config.asrProvider,config.mixTracks,config.externalAsrBaseUrl,config.externalAsrModel]);
+        const route=JSON.stringify([config.asrProvider,config.mixTracks,normalizeExternalAsrUrl(config.externalAsrBaseUrl),config.externalAsrModel.trim()]);
         const transcript = await asr(ctx,{tracks,settings:config,checkpoint:row.asrRoute===route?row.asrCheckpoint:undefined,saveCheckpoint: checkpoint=>store.change(id,r=>{r.asrCheckpoint=checkpoint;r.asrRoute=route;})},signal);
         signal.throwIfAborted();
         row = await store.change(id,r=>{r.transcript=transcript;r.status='summarizing';delete r.asrCheckpoint;delete r.asrRoute;});
@@ -286,7 +298,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         const row=await store.create(newRecord('会议录音', extra));
         activeId=row.id;
         try { await recorder.start(store.dir(row.id)); await store.change(row.id,r=>{r.status='recording';}); }
-        catch (err) { activeId=undefined; await store.change(row.id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
+        catch (err) { activeId=undefined; const safe = safeError(err); await store.change(row.id,r=>{r.status='failed';r.error=safe;}); throw userError(safe); }
         teams.setRecording(true);
         return {id:row.id, status:'recording'};
       }
@@ -306,13 +318,13 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (current && ['pausing','paused'].includes(current.status)) return { id, status: current.status };
         const res = await recorder.pause();
         const nextStatus = res?.status === 'pausing' ? 'pausing' : 'paused';
-        await store.change(id,r=>{r.status=nextStatus;});
+        await store.change(id,r=>{ if (r.status==='recording') r.status=nextStatus; });
         return { id, status: nextStatus };
       } else if (action==='resume') {
         if (current && ['resuming','recording'].includes(current.status)) return { id, status: current.status };
         const res = await recorder.resume();
         const nextStatus = res?.status === 'resuming' ? 'resuming' : 'recording';
-        await store.change(id,r=>{r.status=nextStatus;});
+        await store.change(id,r=>{ if (r.status==='paused') r.status=nextStatus; });
         return { id, status: nextStatus };
       } else if (action==='stop') {
         if (current && current.status === 'stopping') return { id, status: 'stopping' };
@@ -432,9 +444,12 @@ export function createMeetingService(ctx,root,life,deps={}) {
     }
     if (name==='teams_status') return teams.status();
     if (name==='teams_dismiss') {
-      const callId = typeof payload.callId === 'string' ? payload.callId.trim() : '';
-      if (payload.mode !== 'snooze_30m' && (!callId || callId.length > 64 || !noCtrl(callId))) throw userError('提醒标识无效。');
-      return teams.dismiss({ callId, mode: payload.mode === 'snooze_30m' ? 'snooze_30m' : 'call' });
+      if (payload.mode !== 'call' && payload.mode !== 'snooze_30m') throw userError('提醒关闭模式无效。');
+      const callId = payload.callId == null ? '' : (typeof payload.callId === 'string' ? payload.callId.trim() : null);
+      if (callId === null || (payload.mode === 'call' && !callId) || callId.length > 64 || (callId && !noCtrl(callId))) {
+        throw userError('提醒标识无效。');
+      }
+      return teams.dismiss({ callId, mode: payload.mode });
     }
     if (name==='handoff') {
       const r=await store.get(id);

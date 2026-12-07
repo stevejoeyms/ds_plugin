@@ -132,7 +132,7 @@ test('client overlay and bundle manifest carry the Teams reminder contract', asy
   const client = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
   assert.match(client, /'data-teams-prompt': teamsPrompt\.callId/, 'bubble must expose the call id for E2E');
   assert.match(client, /'data-teams-action': 'start'/, 'bubble must expose the confirm-gated start action');
-  assert.match(client, /startFromTeams\(\) \{\s*\/\/[^\n]*\n\s*publish\(\{ teamsPrompt: null \}\);\s*return this\.act\('start'\);/, 'start must reuse the standard act(start) consent modal');
+  assert.match(client, /startFromTeams\(\) \{\s*\/\/[^\n]*\n\s*publish\(\{ teamsPrompt: null \}\);\s*return this\.act\('start', \{ requireConfirm: true \}\);/, 'start must reuse the standard act(start) consent modal');
   assert.match(client, /call\(ctx, 'teams_status', \{\}, read\.signal\)/, 'poll must query teams_status without affecting recording state');
   assert.match(client, /recordingTelemetry: detail\.recordingTelemetry \?\? null/, 'live recording must carry the sidecar telemetry');
   assert.match(client, /'data-level': Number\.isFinite\(level\)/, 'vol meter must expose the measured level');
@@ -146,4 +146,60 @@ test('client overlay and bundle manifest carry the Teams reminder contract', asy
 
   const index = await readFile(new URL('../plugins/meeting-workspace/index.js', import.meta.url), 'utf8');
   assert.match(index, /'teams_status','teams_dismiss'/);
+});
+
+test('teams_dismiss rejects invalid mode or blank callId without mutating state and safeError scrubs paths/HRESULT across all 24 codes', async () => {
+  const { mkdtemp } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = await mkdtemp(join(tmpdir(), 'meeting-teams-neg-'));
+  const life = new AbortController();
+  let dismissedCalls = 0;
+  const fakeTeams = {
+    status: () => ({ enabled: true, supported: true, prompt: { callId: 'call-9', detectedAt: 100 } }),
+    dismiss: () => { dismissedCalls++; return { ok: true, snoozedUntil: null }; },
+    setEnabled: () => {},
+    setRecording: () => {},
+  };
+  const service = createMeetingService({}, root, life.signal, {
+    teams: fakeTeams,
+    recorder: {
+      health: { state: 'idle', warnings: [], telemetry: null },
+      start: async () => ({}), pause: async () => ({}), resume: async () => ({}), stop: async () => ({ tracks: [], elapsedMs: 0 }),
+    },
+    recover: async () => ({ tracks: [], elapsedMs: 0 }),
+    options: async () => ({ asrProviders: [{ id: 'sensevoice-local', location: 'host-local' }], models: [] }),
+    transcribe: async () => '',
+    generate: async () => '{}',
+  });
+  try {
+    await assert.rejects(service.dispatch('teams_dismiss', { callId: 'call-9', mode: 'bogus' }), /关闭模式/);
+    await assert.rejects(service.dispatch('teams_dismiss', { callId: '   ', mode: 'call' }), /提醒标识/);
+    assert.equal(dismissedCalls, 0);
+    assert.equal((await service.dispatch('teams_status', {})).prompt.callId, 'call-9');
+
+    const codes = Object.keys(RECORDER_MESSAGES);
+    assert.equal(codes.length, 24);
+    for (const code of codes) {
+      const errService = createMeetingService({}, root, life.signal, {
+        teams: fakeTeams,
+        recorder: {
+          health: { state: 'idle', warnings: [], telemetry: null },
+          start: async () => { throw Object.assign(new Error('C:\\Users\\secret\\a.wav HRESULT 0x80070005'), { code }); },
+          pause: async () => ({}), resume: async () => ({}), stop: async () => ({ tracks: [], elapsedMs: 0 }),
+        },
+        recover: async () => ({ tracks: [], elapsedMs: 0 }),
+        options: async () => ({ asrProviders: [{ id: 'sensevoice-local', location: 'host-local' }], models: [] }),
+        transcribe: async () => '',
+        generate: async () => '{}',
+      });
+      await assert.rejects(
+        errService.dispatch('record', { action: 'start', confirmed: true }),
+        (err) => err.message === RECORDER_MESSAGES[code] && !/HRESULT|0x80070005|C:\\Users/i.test(err.message)
+      );
+    }
+  } finally {
+    life.abort();
+    await rm(root, { recursive: true, force: true });
+  }
 });

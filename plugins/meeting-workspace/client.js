@@ -103,6 +103,9 @@ window.__ModuleLoader__.load({
               if (action === 'start' && found && ['starting', 'recording', 'paused'].includes(found.status)) {
                 return { status: 'confirmed', id: found.id, nextStatus: found.status };
               }
+              if (found?.status === 'failed') {
+                throw Object.assign(new Error(found.error || '录音操作失败。'), { isBusinessError: true });
+              }
               if (action === 'pause' && found && ['pausing', 'paused'].includes(found.status)) {
                 return { status: 'confirmed', id: found.id, nextStatus: found.status };
               }
@@ -111,9 +114,6 @@ window.__ModuleLoader__.load({
               }
               if (action === 'stop' && (!found || !recording(found.status) || found.status === 'stopping')) {
                 return { status: 'confirmed', id: targetId || found?.id || null, nextStatus: found?.status ?? 'queued' };
-              }
-              if (found?.status === 'failed') {
-                throw Object.assign(new Error(found.error || '录音操作失败。'), { isBusinessError: true });
               }
             }
           } catch (err) {
@@ -289,9 +289,9 @@ window.__ModuleLoader__.load({
           try { await call(ctx, 'teams_dismiss', { callId: prompt.callId, mode }); } catch { /* reminder is advisory */ }
         },
         startFromTeams() {
-          // Consume the hint first, then reuse the standard confirmed start flow (modal + consent).
+          // Consume the hint first, then require explicit modal confirmation before starting live capture.
           publish({ teamsPrompt: null });
-          return this.act('start');
+          return this.act('start', { requireConfirm: true });
         },
         cancelConfirm() { publish({ confirmAction: null }); },
         confirmPending() {
@@ -329,7 +329,7 @@ window.__ModuleLoader__.load({
             }
             return executeAction('stop');
           }
-          if (action === 'start' && !options.confirmed && !hasSkippedStartConfirm()) {
+          if (action === 'start' && !options.confirmed && (options.requireConfirm || !hasSkippedStartConfirm())) {
             if (busy) return Promise.resolve({ status: 'ignored', reason: 'busy' });
             if (!ready || live || pollError) return Promise.resolve({ status: 'ignored', reason: 'not_ready' });
             publish({ confirmAction: 'start' });
@@ -392,12 +392,13 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = useState(false);
       const [padPos, setPadPos] = useState(null);
       const [padSize, setPadSize] = useState(null);
-      const [rememberSkipStart, setRememberSkipStart] = useState(true);
+      const [rememberSkipStart, setRememberSkipStart] = useState(false);
       const orb = useRef(null);
       const padRef = useRef(null);
       const panelId = useId();
       useEffect(() => recorder.mount(), [recorder]);
       const { live, liveDetail, busy, ready, pollError, actionError, resultWarning, lastId, confirmAction, padOpen, readyBubble, teamsPrompt } = state;
+      useEffect(() => { if (!confirmAction) setRememberSkipStart(false); }, [confirmAction]);
       useEffect(() => {
         if (!live) return;
         const onKey = (event) => {
@@ -867,7 +868,7 @@ window.__ModuleLoader__.load({
         const s = overrideSettings ?? config.settings;
         const payload = {
           asrProvider: s.asrProvider,
-          allowAudioUpload: s.asrProvider !== 'sensevoice-local',
+          allowAudioUpload: s.asrProvider === 'external-api' ? true : Boolean(s.allowAudioUpload),
           allowTranscriptUpload: s.allowTranscriptUpload,
           externalAsrBaseUrl: text(s.externalAsrBaseUrl),
           externalAsrApiKey: text(s.externalAsrApiKey),
@@ -1474,8 +1475,12 @@ window.__ModuleLoader__.load({
                       placeholder: 'sk-...', onChange: (e) => update({ externalAsrApiKey: e.currentTarget.value }) })),
                     h('label', null, '模型名称', h('input', { value: settings.externalAsrModel ?? '', disabled: !!busy,
                       placeholder: 'whisper-1', onChange: (e) => update({ externalAsrModel: e.currentTarget.value }) })))
-                  : h('div', { className: 'mw-actions mw-asr' }, button('准备本机转写模型', { onClick: prepare, disabled: !!busy }),
-                    speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：' + ({ ready: '就绪', standby: '就绪', preparing: '正在准备', unavailable: '不可用' }[speech.phase] ?? speech.phase)))),
+                  : h('div', null,
+                    rows(config.asrProviders).find((entry) => entry.id === settings.asrProvider)?.location !== 'host-local'
+                      && settings.asrProvider !== 'sensevoice-local'
+                      && consent('allowAudioUpload', '允许向外部转写服务上传原始音频'),
+                    h('div', { className: 'mw-actions mw-asr' }, button('准备本机转写模型', { onClick: prepare, disabled: !!busy }),
+                      speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：' + ({ ready: '就绪', standby: '就绪', preparing: '正在准备', unavailable: '不可用' }[speech.phase] ?? speech.phase))))),
               h('section', { className: 'mw-card' }, h('h2', null, '会后自动总结模型'),
                 h('p', { className: 'mw-muted' }, '从 DSH 已配置的模型中指定。继续对话不会自动发送；在普通对话中点击发送时，内容由该会话所选模型处理。'),
                 h('label', null, '会后默认总结模型', h('select', { name: 'summaryModel', value: String(modelIndex), disabled: !!busy,

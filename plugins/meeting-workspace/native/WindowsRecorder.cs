@@ -229,7 +229,7 @@ namespace MeetingWorkspace {
             private static byte[] Build(int rate, int channels, int bits, bool isFloat) {
                 // WAVEFORMATEX: 16 bytes for PCM, 18 bytes (cbSize = 0) for IEEE float.
                 byte[] bytes = new byte[isFloat ? 18 : 16];
-                BitConverter.GetBytes((ushort)1).CopyTo(bytes, 0);
+                BitConverter.GetBytes((ushort)(isFloat ? 3 : 1)).CopyTo(bytes, 0);
                 BitConverter.GetBytes((ushort)channels).CopyTo(bytes, 2);
                 BitConverter.GetBytes(rate).CopyTo(bytes, 4);
                 BitConverter.GetBytes(rate * channels * (bits / 8)).CopyTo(bytes, 8);
@@ -252,8 +252,9 @@ namespace MeetingWorkspace {
             internal static Format Cap(Format source) {
                 int rate = Math.Min(source.Rate, 48000);
                 int channels = Math.Min(source.Channels, 2);
-                if (rate == source.Rate && channels == source.Channels) return source;
-                return new Format(rate, channels, source.Bits, source.IsFloat);
+                int bits = source.IsFloat ? Math.Min(source.Bits, 32) : source.Bits;
+                if (rate == source.Rate && channels == source.Channels && bits == source.Bits) return source;
+                return new Format(rate, channels, bits, source.IsFloat);
             }
 
             public bool Equals(Format other) {
@@ -364,8 +365,8 @@ namespace MeetingWorkspace {
                 double position = carry;
                 while (position <= last && count < capacity) {
                     int low = (int)Math.Floor(position);
+                    if (low < -1) low = -1;
                     double fraction = position - low;
-                    if (low < 0) { low = 0; fraction = 0; }
                     int high = low + 1 <= last ? low + 1 : low;
                     int offset = count * to.Align;
                     for (int channel = 0; channel < targetChannels; channel++) {
@@ -383,7 +384,7 @@ namespace MeetingWorkspace {
                     count++;
                     position += step;
                 }
-                carry = position - last;
+                carry = position - frames;
                 if (carry < -1) carry = -1;
                 Array.Copy(work, sourceChannels + last * sourceChannels, previous, 0, sourceChannels);
                 converted++;

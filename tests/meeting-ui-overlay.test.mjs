@@ -144,6 +144,8 @@ test('service.js supports idempotent record operations and fast async stop ack',
         };
       },
     },
+    transcribe: async () => '[00:01] test',
+    generate: async () => '{}',
   });
   try {
     const start1 = await service.dispatch('record', { action: 'start', confirmed: true, clientOpId: 'op-1' });
@@ -231,4 +233,7 @@ test('client.js store preempts busy pause with stop, recovers from ECONNRESET, a
   assert.match(source, /return Promise\.resolve\(\{ status: 'queued', action \}\);/);
   assert.match(source, /已提交，正在确认…/);
   assert.match(source, /signal\?\.throwIfAborted\?\.\(\)/);
+  assert.match(source, /const \[rememberSkipStart, setRememberSkipStart\] = useState\(false\);/);
+  assert.match(source, /allowAudioUpload: s\.asrProvider === 'external-api' \? true : Boolean\(s\.allowAudioUpload\)/);
+  assert.match(source, /if \(found\?\.status === 'failed'\) \{\s*throw Object\.assign\(new Error\(found\.error \|\| '录音操作失败。'\)/);
 });

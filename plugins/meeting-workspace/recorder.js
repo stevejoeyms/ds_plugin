@@ -217,6 +217,23 @@ function sidecar(child, onHeartbeat, options = {}) {
         }
         return;
       }
+      if (verb === 'paused') {
+        const resumeIdx = pendingQueue.findIndex(entry => entry.final === 'recording' && !entry.acked);
+        if (resumeIdx !== -1) {
+          const entry = pendingQueue.splice(resumeIdx, 1)[0];
+          clearTimeout(entry.ackTimer);
+          clearTimeout(entry.completeTimer);
+          const diskWarn = state.warnings.find(w => w.code === 'RECORDER_DISK_LOW');
+          const err = Object.assign(
+            recorderError(diskWarn ? 'RECORDER_DISK_LOW' : 'RECORDER_EXIT', diskWarn?.message || 'Recorder remained paused'),
+            { keepPaused: true }
+          );
+          entry.acked = true;
+          entry.rejectAck(err);
+          entry.rejectDone(err);
+          return;
+        }
+      }
       if (verb === 'paused' || verb === 'stopped') {
         options.onUnsolicitedStatus?.(verb, ms);
       }
@@ -443,6 +460,7 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
         const tracked = inFlightTransition;
       }
     } catch (err) {
+      if (err?.keepPaused && status === 'paused') throw err;
       worker.shutdown();
       await worker.exited;
       // A structured sidecar error (RECORDER_*) wins over the generic control-pipe exit.

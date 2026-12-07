@@ -122,3 +122,26 @@ test('action_field and speaker_map update metadata in place without altering tra
   assert.equal(cleared.userSpeakerMap['Speaker A'], undefined);
   assert.equal(cleared.artifact.user_speaker_map, undefined);
 });
+
+test('external-api settings support >250 char keys, normalize URLs, reject invalid URLs, and require audio consent', async t => {
+  const { root, service } = await fixture(t);
+  const longKey = 'sk-' + 'a'.repeat(500);
+  await assert.rejects(
+    service.dispatch('settings', { settings: { asrProvider: 'external-api', externalAsrBaseUrl: 'https://', externalAsrApiKey: longKey, externalAsrModel: 'whisper-1' } }),
+    /Base URL/
+  );
+  assert.equal((await service.dispatch('settings', {})).settings.asrProvider, 'sensevoice-local');
+
+  await assert.rejects(
+    service.dispatch('settings', { settings: { asrProvider: 'external-api', externalAsrBaseUrl: 'https://api.example.com/v1/', externalAsrApiKey: longKey, externalAsrModel: 'whisper-1', allowAudioUpload: false } }),
+    /音频外发/
+  );
+
+  const saved = await service.dispatch('settings', {
+    settings: { asrProvider: 'external-api', externalAsrBaseUrl: 'https://api.example.com/v1/', externalAsrApiKey: longKey, externalAsrModel: ' whisper-1 ' },
+  });
+  assert.equal(saved.settings.externalAsrBaseUrl, 'https://api.example.com/v1');
+  assert.equal(saved.settings.externalAsrApiKey, longKey);
+  assert.equal(saved.settings.externalAsrModel, 'whisper-1');
+  assert.equal(saved.settings.allowAudioUpload, true);
+});

@@ -81,11 +81,21 @@ public static class ResamplerTest {
         int downFrames = Convert(down, wide, 1000);
         Require(downFrames == 1000, "48k stereo -> mono changed the frame count to " + downFrames);
 
-        // 48 kHz stereo -> 48 kHz stereo is the identity path and must not be used at all.
+        // 48 kHz stereo -> 48 kHz stereo is the identity path and must preserve exact frame count across packets.
         object identity = Activator.CreateInstance(resamplerType, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.CreateInstance,
             null, new object[] { stereo, stereo }, null);
         int identityFrames = Convert(identity, wide, 1000);
-        Require(identityFrames >= 999 && identityFrames <= 1002, "identity resample produced " + identityFrames + " frames");
+        Require(identityFrames == 1000, "identity resample produced " + identityFrames + " frames");
+        int identityFrames2 = Convert(identity, wide, 1000);
+        Require(identityFrames2 == 1000, "second identity packet produced " + identityFrames2 + " frames");
+
+        // Capped >48 kHz / >2 ch IEEE float must preserve wFormatTag = 3 and cap bits <= 32.
+        object hiFloat = Format(formatType, 96000, 6, 64, true);
+        MethodInfo capMethod = formatType.GetMethod("Cap", BindingFlags.Static | BindingFlags.NonPublic);
+        object capped = capMethod.Invoke(null, new object[] { hiFloat });
+        byte[] capBytes = (byte[])formatType.GetField("Bytes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(capped);
+        Require(BitConverter.ToUInt16(capBytes, 0) == 3, "capped float Format.Build wrote wrong wFormatTag");
+        Require(BitConverter.ToUInt16(capBytes, 14) == 32, "capped float Format.Cap did not cap 64-bit float to 32-bit");
     }
 }
 '@

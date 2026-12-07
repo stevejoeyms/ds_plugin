@@ -209,4 +209,28 @@ test('endpoint-mismatch event and unsolicited disk-low pause update health and s
   assert.equal(rec2.status, 'paused');
   assert.ok(rec2.health.warnings.some((w) => w.code === 'RECORDER_DISK_LOW'));
   assert.ok(recorder2Events.some((e) => e.status === 'paused' && e.elapsedMs === 3400));
+
+  // Subsequent resume while disk is still low rejects with RECORDER_DISK_LOW without killing the sidecar.
+  const { child: c3, output: out3 } = fakeChild((cmd, emit) => {
+    if (cmd === 'start') emit('recording 0');
+    if (cmd === 'resume') {
+      emit('warn RECORDER_DISK_LOW free space below 150 MiB; recording paused');
+      emit('paused 3400');
+    }
+    if (cmd === 'stop') {
+      emit('stopping 3400');
+      emit('stopped 3400');
+      queueMicrotask(() => c3.emit('close', 0, null));
+    }
+  });
+  const dir3 = await fs.mkdtemp(path.join(os.tmpdir(), 'recorder-disklow3-'));
+  t.after(() => fs.rm(dir3, { recursive: true, force: true }));
+  const rec3 = createRecorder({ spawnSidecar: () => c3, now: () => 0 });
+  await rec3.start(dir3);
+  out3('warn RECORDER_DISK_LOW free space below 150 MiB; recording paused');
+  out3('paused 3400');
+  await new Promise((r) => setTimeout(r, 10));
+  await assert.rejects(rec3.resume(), (err) => err.code === 'RECORDER_DISK_LOW');
+  assert.equal(rec3.status, 'paused', 'rejected disk-low resume must keep recorder safely paused');
+  await assert.rejects(rec3.stop(), /ENOENT|checkpoint/i); // confirms stop command reached sidecar cleanly without RECORDER_TIMEOUT
 });

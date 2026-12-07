@@ -98,11 +98,24 @@ export async function transcribeWave(ctx, data, signal) {
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const selected = (snapshot, id) => snapshot?.providers?.find(p => p.id === id);
 
+export function normalizeExternalAsrUrl(raw) {
+  if (!nonempty(raw)) return '';
+  let parsed;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return '';
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.hash) return '';
+  parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+  return parsed.toString().replace(/\/+$/, '');
+}
+
 function externalAsrConfig(settings) {
-  const baseUrl = nonempty(settings?.externalAsrBaseUrl) ? settings.externalAsrBaseUrl.trim().replace(/\/+$/, '') : '';
+  const baseUrl = normalizeExternalAsrUrl(settings?.externalAsrBaseUrl);
   const apiKey = nonempty(settings?.externalAsrApiKey) ? settings.externalAsrApiKey.trim() : '';
   const model = nonempty(settings?.externalAsrModel) ? settings.externalAsrModel.trim() : '';
-  if (!/^https?:\/\//i.test(baseUrl)) throw Error('请在会议设置中填写有效的外部 ASR API Base URL（http/https）。');
+  if (!baseUrl) throw Error('请在会议设置中填写有效的外部 ASR API Base URL（http/https）。');
   if (!apiKey) throw Error('请在会议设置中填写外部 ASR API Key。');
   if (!model) throw Error('请在会议设置中填写外部 ASR 模型名称（如 whisper-1）。');
   return { baseUrl, apiKey, model };
@@ -113,22 +126,36 @@ async function transcribeExternalChunk(cfg, wavBuffer, signal) {
   form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'chunk.wav');
   form.append('model', cfg.model);
   form.append('response_format', 'json');
-  const res = await fetch(cfg.baseUrl + '/audio/transcriptions', {
+  const endpoint = new URL(cfg.baseUrl);
+  endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + '/audio/transcriptions';
+  const reqSignal = typeof AbortSignal?.timeout === 'function'
+    ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+    : signal;
+  const res = await fetch(endpoint.toString(), {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + cfg.apiKey },
     body: form,
-    signal,
+    signal: reqSignal,
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw Error('外部 ASR 请求失败（HTTP ' + res.status + '）：' + body.slice(0, 180));
   }
-  const ct = res.headers.get('content-type') || '';
-  if (ct.includes('application/json')) {
-    const data = await res.json();
-    return typeof data?.text === 'string' ? data.text : '';
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    throw Error('外部 ASR 返回了非预期的 HTML 响应，请检查 API Base URL 与鉴权配置。');
   }
-  return await res.text();
+  const raw = await res.text();
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw Error('外部 ASR 返回了无效的 JSON 响应。');
+  }
+  if (typeof data?.text !== 'string') {
+    throw Error('外部 ASR 响应缺少有效的 text 字段。');
+  }
+  return data.text;
 }
 
 export async function listEngineOptions(ctx) {
@@ -221,6 +248,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
   const isExternalApi = id === 'external-api';
   const extCfg = isExternalApi ? externalAsrConfig(settings) : null;
   const allowAudioUpload = settings.allowAudioUpload === true, mix = settings.mixTracks === true && inputs.length > 1;
+  if (isExternalApi && !allowAudioUpload) throw Error('使用外部 ASR 前必须单独允许音频外发。');
   const speech = isExternalApi ? null : ctx.get('speechToText');
   const initial = isExternalApi
     ? { id: 'external-api', location: 'external-api', languages: ['auto'] }

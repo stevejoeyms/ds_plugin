@@ -186,3 +186,88 @@ test('decodes local MP3 and MP4 with ffmpeg when installed', async t => {
     assert.deepEqual(await readFile(path), original);
   }
 });
+
+test('external-api ASR validates config, rejects HTML/non-2xx/missing-text without advancing checkpoint, and binds key to normalized URL+model', async t => {
+  const root = await temp(t);
+  const wavPath = join(root, 'mic.wav');
+  const pcm = Buffer.alloc(16000 * 2);
+  const waveHeader = Buffer.alloc(44);
+  waveHeader.write('RIFF', 0); waveHeader.writeUInt32LE(36 + pcm.length, 4);
+  waveHeader.write('WAVE', 8); waveHeader.write('fmt ', 12); waveHeader.writeUInt32LE(16, 16);
+  waveHeader.writeUInt16LE(1, 20); waveHeader.writeUInt16LE(1, 22); waveHeader.writeUInt32LE(16000, 24);
+  waveHeader.writeUInt32LE(32000, 28); waveHeader.writeUInt16LE(2, 32); waveHeader.writeUInt16LE(16, 34);
+  waveHeader.write('data', 36); waveHeader.writeUInt32LE(pcm.length, 40);
+  await writeFile(wavPath, Buffer.concat([waveHeader, pcm]));
+
+  const baseSettings = {
+    asrProvider: 'external-api',
+    allowAudioUpload: true,
+    externalAsrBaseUrl: 'https://asr.example.test/v1/',
+    externalAsrApiKey: 'sk-test-123',
+    externalAsrModel: 'whisper-1',
+  };
+
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: { ...baseSettings, externalAsrBaseUrl: 'https://' }, saveCheckpoint: noSave }, signal),
+    /Base URL/
+  );
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: { ...baseSettings, allowAudioUpload: false }, saveCheckpoint: noSave }, signal),
+    /音频外发/
+  );
+
+  const origFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = origFetch; });
+
+  const calls = [];
+  let mode = 'html-200';
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, auth: init.headers.Authorization, body: init.body });
+    if (mode === 'html-200') return new Response('<html>login</html>', { status: 200, headers: { 'Content-Type': 'text/html' } });
+    if (mode === 'missing-text') return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'Application/JSON' } });
+    if (mode === 'http-500') return new Response('upstream err', { status: 500 });
+    return new Response(JSON.stringify({ text: '外部识别通过' }), { status: 200, headers: { 'Content-Type': 'Application/JSON' } });
+  };
+
+  let saved = null;
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: baseSettings, saveCheckpoint: async cp => { saved = cp; } }, signal),
+    /HTML/
+  );
+  assert.equal(saved, null);
+
+  mode = 'missing-text';
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: baseSettings, saveCheckpoint: async cp => { saved = cp; } }, signal),
+    /text/
+  );
+  assert.equal(saved, null);
+
+  mode = 'http-500';
+  await assert.rejects(
+    transcribeTracks({}, { tracks: [{ id: 'mic', path: wavPath }], settings: baseSettings, saveCheckpoint: async cp => { saved = cp; } }, signal),
+    /HTTP 500/
+  );
+  assert.equal(saved, null);
+
+  mode = 'ok';
+  const out = await transcribeTracks({}, {
+    tracks: [{ id: 'mic', path: wavPath }],
+    settings: { ...baseSettings, externalAsrBaseUrl: '  https://asr.example.test/v1  ' },
+    saveCheckpoint: async cp => { saved = cp; },
+  }, signal);
+  assert.match(out, /\[00:00\] 外部识别通过/);
+  assert.equal(calls.at(-1).url, 'https://asr.example.test/v1/audio/transcriptions');
+  assert.equal(calls.at(-1).auth, 'Bearer sk-test-123');
+  assert.equal(saved.next, 1);
+
+  await assert.rejects(
+    transcribeTracks({}, {
+      tracks: [{ id: 'mic', path: wavPath }],
+      settings: { ...baseSettings, externalAsrModel: 'whisper-large-v3' },
+      checkpoint: saved,
+      saveCheckpoint: noSave,
+    }, signal),
+    /检查点不匹配/
+  );
+});
