@@ -1,5 +1,5 @@
 {
-  "description": "Provides project setup and deployment verification for imported Figma Make apps, helping teams prepare production and preview environments before launch.",
+  "description": "Get a comprehensive, minimalist UI/UX review of a plugin, with unified recommendations to improve clarity, layout, and usability while preserving its core features.",
   "robots": {
     "index": false
   },
