@@ -11,7 +11,7 @@ function fakeDetector() {
   child.stdin = new Writable({ write(_chunk, _encoding, done) { done(); } });
   child.killed = 0;
   child.kill = () => { child.killed += 1; child.emit('exit', 0); };
-  child.sample = (active, pid = 4242) => child.stdout.write(JSON.stringify({ active, pid }) + '\n');
+  child.sample = (active, pid = 4242, signal) => child.stdout.write(JSON.stringify({ active, pid, ...(signal ? { signal } : {}) }) + '\n');
   return child;
 }
 
@@ -54,6 +54,16 @@ test('keeps the prompt through a short gap and clears it after three quiet sampl
   detector.sample(true); await tick();
   detector.sample(true); await tick();
   assert.notEqual(monitor.status().prompt.callId, first.callId);
+  monitor.dispose();
+});
+
+test('the listen-only render signal needs three samples instead of two', async () => {
+  const { monitor, detector } = await harness();
+  detector.sample(true, 9, 'render'); await tick();
+  detector.sample(true, 9, 'render'); await tick();
+  assert.equal(monitor.status().prompt, null, 'render activity is weaker evidence and debounces longer');
+  detector.sample(true, 9, 'render'); await tick();
+  assert.ok(monitor.status().prompt);
   monitor.dispose();
 });
 

@@ -9,6 +9,8 @@ export const RECORDER_MESSAGES = Object.freeze({
   RECORDER_DEVICE_DEGRADED: '音频设备暂时不可用，正在用静音填充时间轴；其余音轨仍在正常录制。',
   RECORDER_DISK_LOW: '磁盘剩余空间偏低，请尽快释放空间，避免录音被安全停止。',
   RECORDER_NO_DEVICE_NOTIFICATIONS: '未能订阅音频设备变更通知，热插拔后可能需要手动重开录音。',
+  RECORDER_TIMESTAMP_SKEW: '录音设备时钟与主机时钟偏差较大，音频已按本地时间轴对齐，请核对录音是否完整。',
+  RECORDER_TIMESTAMP_DRIFT: '音频时间戳回退比例偏高，个别片段可能有轻微卡顿，录音已继续。',
   RECORDER_SERVICE_UNAVAILABLE: 'Windows 音频服务（Audiosrv）未运行，请重启音频服务后重试。',
   RECORDER_DISK_FULL: '本机磁盘空间不足，已安全停止并保存当前已录制内容。',
   RECORDER_RIFF_LIMIT: '单场录音接近 WAV 格式 4 GiB 上限，已自动封存当前录音。',
@@ -26,6 +28,16 @@ export const RECORDER_MESSAGES = Object.freeze({
 });
 
 const CODE = /^RECORDER_[A-Z_]+$/;
+
+// Warnings a user can act on. Everything else stays internal diagnostics: showing
+// "device notifications unavailable" in the meeting banner would only add noise.
+export const USER_WARNING_CODES = Object.freeze([
+  'RECORDER_DEVICE_DEGRADED',
+  'RECORDER_DISK_LOW',
+  'RECORDER_RIFF_LIMIT',
+  'RECORDER_TIMESTAMP_SKEW',
+  'RECORDER_TIMESTAMP_DRIFT',
+]);
 
 export function isRecorderCode(code) {
   return typeof code === 'string' && CODE.test(code);

@@ -12,7 +12,7 @@ using System.Threading;
 
 namespace MeetingWorkspace {
     public static class TeamsDetector {
-        private const int CaptureFlow = 1;
+        private const int CaptureFlow = 1, RenderFlow = 0;
         private const int ConsoleRole = 0, CommunicationsRole = 2;
         private const int ActiveState = 1;
         private const int PollMs = 4000;
@@ -148,51 +148,70 @@ namespace MeetingWorkspace {
             return false;
         }
 
-        // Returns true when a Teams-owned session is active on a default capture endpoint.
-        private static bool Probe(out uint owner) {
+        private static bool ProbeEndpoint(IDevices devices, Dictionary<uint, KeyValuePair<uint, string>> processes,
+            int flow, int role, out uint owner) {
             owner = 0;
-            var processes = Snapshot();
+            IDevice device = null;
+            try {
+                if (devices.GetDefaultAudioEndpoint(flow, role, out device) < 0 || device == null) return false;
+                Guid managerId = typeof(IAudioSessionManager2).GUID;
+                IAudioSessionManager2 manager;
+                if (device.Activate(ref managerId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out manager) < 0 || manager == null) return false;
+                try {
+                    IAudioSessionEnumerator sessions;
+                    if (manager.GetSessionEnumerator(out sessions) < 0 || sessions == null) return false;
+                    try {
+                        int count;
+                        if (sessions.GetCount(out count) < 0) return false;
+                        for (int i = 0; i < count; i++) {
+                            IAudioSessionControl2 session;
+                            if (sessions.GetSession(i, out session) < 0 || session == null) continue;
+                            try {
+                                int state;
+                                if (session.GetState(out state) < 0 || state != ActiveState) continue;
+                                if (session.IsSystemSoundsSession() == 0) continue; // S_OK means system sounds
+                                uint pid;
+                                if (session.GetProcessId(out pid) < 0 || pid == 0) continue;
+                                if (!BelongsToTeams(pid, processes)) continue;
+                                owner = pid;
+                                return true;
+                            } finally { Release(session); }
+                        }
+                    } finally { Release(sessions); }
+                } finally { Release(manager); }
+            } catch (Exception) {
+                // One broken endpoint never aborts the probe.
+            } finally { Release(device); }
+            return false;
+        }
+
+        // Main signal: Teams owns an active microphone capture session (still true when the
+        // user is soft-muted inside Teams). A plain notification chime never keeps it active.
+        private static bool ProbeCapture(Dictionary<uint, KeyValuePair<uint, string>> processes, out uint owner) {
+            owner = 0;
             IDevices devices = null;
             try {
                 devices = (IDevices)new DeviceEnumerator();
                 int[] roles = { ConsoleRole, CommunicationsRole };
-                for (int index = 0; index < roles.Length; index++) {
-                    IDevice device = null;
-                    try {
-                        if (devices.GetDefaultAudioEndpoint(CaptureFlow, roles[index], out device) < 0 || device == null) continue;
-                        Guid managerId = typeof(IAudioSessionManager2).GUID;
-                        IAudioSessionManager2 manager;
-                        if (device.Activate(ref managerId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out manager) < 0 || manager == null) continue;
-                        try {
-                            IAudioSessionEnumerator sessions;
-                            if (manager.GetSessionEnumerator(out sessions) < 0 || sessions == null) continue;
-                            try {
-                                int count;
-                                if (sessions.GetCount(out count) < 0) continue;
-                                for (int i = 0; i < count; i++) {
-                                    IAudioSessionControl2 session;
-                                    if (sessions.GetSession(i, out session) < 0 || session == null) continue;
-                                    try {
-                                        int state;
-                                        if (session.GetState(out state) < 0 || state != ActiveState) continue;
-                                        if (session.IsSystemSoundsSession() == 0) continue; // S_OK means system sounds
-                                        uint pid;
-                                        if (session.GetProcessId(out pid) < 0 || pid == 0) continue;
-                                        if (!BelongsToTeams(pid, processes)) continue;
-                                        owner = pid;
-                                        return true;
-                                    } finally { Release(session); }
-                                }
-                            } finally { Release(sessions); }
-                        } finally { Release(manager); }
-                    } catch (Exception) {
-                        // One broken endpoint never aborts the probe.
-                    } finally { Release(device); }
-                }
+                for (int index = 0; index < roles.Length; index++)
+                    if (ProbeEndpoint(devices, processes, CaptureFlow, roles[index], out owner)) return true;
             } catch (Exception) {
                 return false;
             } finally { Release(devices); }
             return false;
+        }
+
+        // Auxiliary signal for a listen-only meeting (no capture session, for example when the
+        // OS denies microphone access). Lower confidence, so the host debounces it longer.
+        private static bool ProbeRender(Dictionary<uint, KeyValuePair<uint, string>> processes, out uint owner) {
+            owner = 0;
+            IDevices devices = null;
+            try {
+                devices = (IDevices)new DeviceEnumerator();
+                return ProbeEndpoint(devices, processes, RenderFlow, CommunicationsRole, out owner);
+            } catch (Exception) {
+                return false;
+            } finally { Release(devices); }
         }
 
         private static volatile bool stopping;
@@ -210,9 +229,16 @@ namespace MeetingWorkspace {
             while (!stopping) {
                 uint owner = 0;
                 bool active = false;
-                try { active = Probe(out owner); }
+                string signal = "capture";
+                Dictionary<uint, KeyValuePair<uint, string>> processes = Snapshot();
+                try { active = ProbeCapture(processes, out owner); }
                 catch (Exception) { active = false; owner = 0; }
-                Console.WriteLine("{\"active\":" + (active ? "true" : "false") + ",\"pid\":" + owner + "}");
+                if (!active) {
+                    try { if (ProbeRender(processes, out owner)) { active = true; signal = "render"; } }
+                    catch (Exception) { active = false; owner = 0; }
+                }
+                Console.WriteLine("{\"active\":" + (active ? "true" : "false") + ",\"pid\":" + owner +
+                    ",\"signal\":\"" + signal + "\"}");
                 Console.Out.Flush();
                 if (stopping) break;
                 Thread.Sleep(PollMs);

@@ -58,7 +58,7 @@
 
 ### 已完成（2026-12-07，分支 `feat/windows-closure`）
 
-- [x] `WindowsRecorder.cs`：`IMMNotificationClient` 设备热切换 + 15s 退避 + 内置重采样适配；48 kHz/2 ch 落盘上限防 4 GiB；统一 QPC 基准；`Wave.Packet` 缓冲池；磁盘/RIFF 水位保护；19 个 `RECORDER_*` 结构化错误码与中文指引。
+- [x] `WindowsRecorder.cs`：`IMMNotificationClient` 设备热切换 + 15s 退避 + 内置重采样适配；48 kHz/2 ch 落盘上限防 4 GiB；统一 QPC 基准；`Wave.Packet` 缓冲池；磁盘/RIFF 水位保护；QPC 首包偏差与回退包比例告警；21 个 `RECORDER_*` 结构化错误码与中文指引（可操作告警进入会议行与浮球，遥测电平驱动音量条）。
 - [x] Microsoft Teams 开会提醒：只读 `IAudioSessionManager2` 会话探测（零采集、零读屏）、8s 防抖 / 12s 滞回 / 180s 冷却 / 30 分钟免打扰、`teams_status`/`teams_dismiss` RPC、浮球气泡（开录仍走确认弹窗）。
 - [x] `stage-meeting-bundle.mjs`：`files` 完整性 + 相对 import 解析 + `manifest-sha256.json`。
 - [x] `ui-workspace-e2e.mjs`：Windows 下 `playwright-core` 自动回退加载。

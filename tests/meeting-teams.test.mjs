@@ -91,12 +91,52 @@ test('a structured recorder failure reaches the user as recovery guidance, not a
   }
 });
 
+test('degraded-track warnings and live RMS reach the meeting row and detail', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mw-teams-health-'));
+  const life = new AbortController();
+  const service = createMeetingService({}, root, life.signal, {
+    teams: stubTeams(),
+    options,
+    recorder: {
+      start: async () => {}, pause: async () => {}, resume: async () => {},
+      stop: async () => ({ tracks: [], elapsedMs: 0 }),
+      elapsedMs: () => 4200,
+      health: {
+        state: 'healthy',
+        warnings: [
+          { code: 'RECORDER_DEVICE_DEGRADED', message: RECORDER_MESSAGES.RECORDER_DEVICE_DEGRADED },
+          { code: 'RECORDER_NO_DEVICE_NOTIFICATIONS', message: RECORDER_MESSAGES.RECORDER_NO_DEVICE_NOTIFICATIONS },
+        ],
+        telemetry: { micRms: 0.031, sysRms: 0.002, riffPct: 1.2, diskFreeMb: 42000 },
+      },
+    },
+    recover: async () => ({ tracks: [], elapsedMs: 0 }),
+    transcribe: async () => '',
+    generate: async () => '{}',
+  });
+  try {
+    const { id } = await service.dispatch('record', { action: 'start', confirmed: true });
+    const [row] = await service.dispatch('list', {});
+    assert.equal(row.warning, RECORDER_MESSAGES.RECORDER_DEVICE_DEGRADED, 'only user-actionable warnings reach the row');
+    assert.equal(row.recordingHealth, 'degraded');
+    const detail = await service.dispatch('get', { id });
+    assert.equal(detail.recordingTelemetry.micRms, 0.031);
+    assert.equal(detail.recordingTelemetry.diskFreeMb, 42000);
+  } finally {
+    life.abort();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('client overlay and bundle manifest carry the Teams reminder contract', async () => {
   const client = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
   assert.match(client, /'data-teams-prompt': teamsPrompt\.callId/, 'bubble must expose the call id for E2E');
   assert.match(client, /'data-teams-action': 'start'/, 'bubble must expose the confirm-gated start action');
   assert.match(client, /startFromTeams\(\) \{\s*\/\/[^\n]*\n\s*publish\(\{ teamsPrompt: null \}\);\s*return this\.act\('start'\);/, 'start must reuse the standard act(start) consent modal');
   assert.match(client, /call\(ctx, 'teams_status', \{\}, read\.signal\)/, 'poll must query teams_status without affecting recording state');
+  assert.match(client, /recordingTelemetry: detail\.recordingTelemetry \?\? null/, 'live recording must carry the sidecar telemetry');
+  assert.match(client, /'data-level': Number\.isFinite\(level\)/, 'vol meter must expose the measured level');
+  assert.match(client, /\.mw-vol-meter\.is-metered i\.is-on\{opacity:1;height:12px\}/, 'metered bars must render the measured level');
   assert.ok(!/teamsPrompt[^}]*confirmAction: 'start'/.test(client), 'the bulletin must never bypass the modal');
 
   const pkg = JSON.parse(await readFile(new URL('../plugins/meeting-workspace/package.json', import.meta.url), 'utf8'));

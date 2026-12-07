@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(new URL('./native/teams-detector.ps1', import.meta.url));
 
 export const TEAMS_DEFAULTS = Object.freeze({
-  enterSamples: 2,      // 2 x 4 s = 8 s before a call is announced
+  enterSamples: 2,      // 2 x 4 s = 8 s before a call is announced (capture session)
+  renderSamples: 3,     // 3 x 4 s = 12 s for the lower-confidence listen-only (render) signal
   exitSamples: 3,       // 3 x 4 s = 12 s of silence before the call is considered over
   cooldownMs: 180000,   // 3 min suppression right after any recording stops
   snoozeMs: 1800000,    // 30 min "do not remind me"
@@ -45,21 +46,27 @@ export function createTeamsMonitor(options = {}) {
   let restarts = 0;
   let restartTimer = null;
   let activeStreak = 0;
+  let activeSignal = '';
   let idleStreak = 0;
   let detected = null;
   let snoozedUntil = 0;
   let cooldownUntil = 0;
   const dismissed = [];
 
-  function sample(active, pid) {
+  function sample(active, pid, signal = 'capture') {
     if (active) {
       idleStreak = 0;
+      // A capture session is much stronger evidence than render activity, so switching
+      // signal resets the streak instead of letting two weak samples inherit a strong one.
+      if (signal !== activeSignal) { activeStreak = 0; activeSignal = signal; }
       activeStreak += 1;
-      if (!detected && activeStreak >= limits.enterSamples)
-        detected = { callId: randomUUID(), detectedAt: new Date(now()).toISOString(), pid: Number(pid) || 0 };
+      const needed = signal === 'render' ? limits.renderSamples : limits.enterSamples;
+      if (!detected && activeStreak >= needed)
+        detected = { callId: randomUUID(), detectedAt: new Date(now()).toISOString(), pid: Number(pid) || 0, signal };
       return;
     }
     activeStreak = 0;
+    activeSignal = '';
     idleStreak += 1;
     if (detected && idleStreak >= limits.exitSamples) {
       // The call is over: a future call gets a fresh id and a fresh prompt.
@@ -83,10 +90,11 @@ export function createTeamsMonitor(options = {}) {
     if (spawned.stdout) {
       const lines = createInterface({ input: spawned.stdout });
       lines.on('line', (line) => {
-        const value = /^\s*\{\s*"active"\s*:\s*(true|false)\s*,\s*"pid"\s*:\s*(\d+)\s*\}\s*$/.exec(line);
+        // signal is optional so an older sidecar keeps working unchanged.
+        const value = /^\s*\{\s*"active"\s*:\s*(true|false)\s*,\s*"pid"\s*:\s*(\d+)(?:\s*,\s*"signal"\s*:\s*"(capture|render)")?\s*\}\s*$/.exec(line);
         if (!value) return;
         restarts = 0;
-        sample(value[1] === 'true', Number(value[2]));
+        sample(value[1] === 'true', Number(value[2]), value[3] ?? 'capture');
       });
     }
     spawned.once?.('exit', () => {

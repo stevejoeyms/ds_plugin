@@ -16,7 +16,7 @@ namespace MeetingWorkspace {
         private const uint Loopback = 0x00020000;
         private const uint Discontinuity = 1, Silent = 2, TimestampError = 4;
         private const int ConsoleRole = 0; // eConsole; same defaults as the read-only preflight
-        private const int CaptureFlow = 1, RenderFlow = 0;
+        private const int CaptureFlow = 1, RenderFlow = 0, CommunicationsRole = 2;
         private const long TicksPerSecond = 10000000;
         private const long ReconnectWindowTicks = 15 * TicksPerSecond;
         private const long ReconnectRetryTicks = TicksPerSecond / 2;
@@ -44,6 +44,8 @@ namespace MeetingWorkspace {
             internal const string RiffLimit = "RECORDER_RIFF_LIMIT";
             internal const string CheckpointLocked = "RECORDER_CHECKPOINT_LOCKED";
             internal const string UnsupportedFormat = "RECORDER_UNSUPPORTED_FORMAT";
+            internal const string TimestampSkew = "RECORDER_TIMESTAMP_SKEW";
+            internal const string TimestampDrift = "RECORDER_TIMESTAMP_DRIFT";
             internal const string Internal = "RECORDER_INTERNAL";
         }
 
@@ -392,7 +394,7 @@ namespace MeetingWorkspace {
             private Format source;
             private Resampler resampler;
             private byte[] packet = new byte[0];
-            private bool started, lost, degraded;
+            private bool started, lost, degraded, commDiffers;
             private long lostSince, nextAttempt;
             private int switches;
             private double rmsTotal;
@@ -413,6 +415,7 @@ namespace MeetingWorkspace {
             internal long NextAttempt { get { return nextAttempt; } set { nextAttempt = value; } }
             internal int Switches { get { return switches; } }
             internal bool Resampled { get { return resampler != null; } }
+            internal bool CommEndpointDiffers { get { return commDiffers; } }
 
             internal double TakeRms() {
                 if (rmsFrames == 0) return 0;
@@ -440,6 +443,10 @@ namespace MeetingWorkspace {
                     if (device == null) throw new RecorderFault(Faults.NoDevice, name + ": no default endpoint");
                     string id;
                     if (device.GetId(out id) >= 0) DeviceId = id;
+                    // Diagnostic only: a Teams call routed to a Bluetooth communications
+                    // headset while media stays on the console speakers. The recorder keeps
+                    // following eConsole; we just record that the two endpoints differ.
+                    if (first && loopback) commDiffers = DetectCommEndpointDiffers();
                     Guid audioId = typeof(IAudioClient).GUID;
                     IAudioClient client;
                     Check(device.Activate(ref audioId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out client), name + ": activate audio client");
@@ -461,6 +468,19 @@ namespace MeetingWorkspace {
                     if (mix != IntPtr.Zero) Marshal.FreeCoTaskMem(mix);
                     Release(device);
                 }
+            }
+
+            private bool DetectCommEndpointDiffers() {
+                IDevice comm = null;
+                try {
+                    if (enumerator.GetDefaultAudioEndpoint(RenderFlow, CommunicationsRole, out comm) < 0 || comm == null)
+                        return false;
+                    string id;
+                    if (comm.GetId(out id) < 0 || string.IsNullOrEmpty(id)) return false;
+                    return !string.Equals(id, DeviceId, StringComparison.OrdinalIgnoreCase);
+                } catch (Exception) {
+                    return false;
+                } finally { Release(comm); }
             }
 
             internal bool TryReopen() {
@@ -590,6 +610,7 @@ namespace MeetingWorkspace {
                     ",\"sourceFormat\":" + Quote(source == null ? string.Empty : source.ToString()) +
                     ",\"resampled\":" + (resampler != null ? "true" : "false") +
                     ",\"deviceSwitches\":" + switches +
+                    ",\"commEndpointDiffers\":" + (commDiffers ? "true" : "false") +
                     ",\"degraded\":" + (degraded ? "true" : "false");
             }
 
@@ -614,7 +635,7 @@ namespace MeetingWorkspace {
             private long endOfLastPacket;
             private long frames, audioFrames, silentFrames, paddingFrames, overlapFrames;
             private long packets, discontinuities, badTimestamps;
-            private long? firstCapturedFrame;
+            private long? firstCapturedFrame, firstSkew;
 
             internal Wave(string directory, string file, Format format) {
                 this.format = format;
@@ -639,6 +660,7 @@ namespace MeetingWorkspace {
             internal long Frames { get { return frames; } }
             internal long Packets { get { return packets; } }
             internal long BadTimestamps { get { return badTimestamps; } }
+            internal long? FirstSkew { get { return firstSkew; } }
 
             private byte[] Rent(int length) {
                 while (pool.Count > 0) {
@@ -652,6 +674,9 @@ namespace MeetingWorkspace {
                 long now = Now();
                 bool timestampValid = (flags & TimestampError) == 0 && qpc > 0 &&
                     qpc <= (ulong)(now + 500000) && qpc >= (ulong)Math.Max(0, origin - 3000000);
+                // First valid device timestamp doubles as the clock calibration sample:
+                // a large offset means the endpoint is on a different QPC origin than the host.
+                if (timestampValid && !firstSkew.HasValue) firstSkew = now - (long)qpc;
                 long start = timestampValid ? Frame(activeStart + (long)qpc - origin) :
                     Math.Max(Math.Max(frames, endOfLastPacket), Frame(activeStart + now - origin) - count);
                 ++packets;
@@ -726,6 +751,7 @@ namespace MeetingWorkspace {
                     ",\"capturedFrames\":" + audioFrames + ",\"silentFrames\":" + silentFrames + ",\"paddingFrames\":" + paddingFrames +
                     ",\"overlapFrames\":" + overlapFrames + ",\"packetsObserved\":" + packets +
                     ",\"discontinuityPackets\":" + discontinuities + ",\"timestampFallbackPackets\":" + badTimestamps +
+                    ",\"firstQpcSkewMs\":" + (firstSkew.HasValue ? (firstSkew.Value / 10000m).ToString(CultureInfo.InvariantCulture) : "null") +
                     ",\"firstCapturedFrame\":" + (firstCapturedFrame.HasValue ? firstCapturedFrame.Value.ToString(CultureInfo.InvariantCulture) : "null") +
                     (extra.Length == 0 ? string.Empty : "," + extra) + "}";
             }
@@ -868,6 +894,10 @@ namespace MeetingWorkspace {
                     using (var playbackWave = new Wave(directory, "system-playback.wav", playback.Target)) {
                         micWave.Extra = mic.MetadataExtra;
                         playbackWave.Extra = playback.MetadataExtra;
+                        // Diagnostic only: the console and communications render endpoints differ,
+                        // which is what happens when Teams routes the call to a Bluetooth headset.
+                        if (playback.CommEndpointDiffers)
+                            Console.WriteLine("event {\"type\":\"endpoint-mismatch\",\"track\":\"system\"}");
                         if (!commands.IsEmpty) return;
                         Capture(directory, commands, enumerator, watcher, mic, playback, micWave, playbackWave);
                     }
@@ -882,7 +912,9 @@ namespace MeetingWorkspace {
             DeviceWatcher watcher, Track mic, Track playback, Wave micWave, Wave playbackWave) {
             var segments = new List<Segment>();
             long wallOrigin = Now(), cursor = 0, lastHeartbeat = wallOrigin;
-            long lastTelemetry = 0, checkpoints = 0;
+            long lastTelemetry = 0, checkpoints = 0, lastDriftWarn = 0;
+            long windowStart = Now(), windowPackets = 0, windowBad = 0;
+            bool skewChecked = false;
             Segment segment = null;
             bool running = false, limitReached = false, deviceLost = false;
             Action<Track, string> markLost = (track, label) => {
@@ -1021,6 +1053,27 @@ namespace MeetingWorkspace {
                     // While paused the committed cursor is unchanged, but the loop is responsive.
                     heartbeat();
                     telemetry();
+                    // 2.3.2: a large first-packet offset means the endpoint clock is not the host clock.
+                    if (running && !skewChecked) {
+                        long? skew = micWave.FirstSkew ?? playbackWave.FirstSkew;
+                        if (skew.HasValue) {
+                            skewChecked = true;
+                            if (Math.Abs(skew.Value) > 5000000L)
+                                Console.WriteLine("warn RECORDER_TIMESTAMP_SKEW first packet deviates more than 500 ms from the host clock");
+                        }
+                    }
+                    long totalPackets = micWave.Packets + playbackWave.Packets;
+                    long totalBad = micWave.BadTimestamps + playbackWave.BadTimestamps;
+                    if (now - windowStart >= 60 * TicksPerSecond) {
+                        long packetDelta = totalPackets - windowPackets;
+                        long badDelta = totalBad - windowBad;
+                        if (packetDelta > 100 && badDelta * 100.0 / packetDelta > 5.0 &&
+                            now - lastDriftWarn > 5 * 60 * TicksPerSecond) {
+                            lastDriftWarn = now;
+                            Console.WriteLine("warn RECORDER_TIMESTAMP_DRIFT timestamp fallback above 5% in the last minute");
+                        }
+                        windowStart = now; windowPackets = totalPackets; windowBad = totalBad;
+                    }
                     if (running && ++checkpoints % 10 == 0) {
                         try { disk(); }
                         catch (RecorderFault fault) {

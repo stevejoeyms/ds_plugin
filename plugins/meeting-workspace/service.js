@@ -6,7 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { openStore } from './store.js';
 import { createRecorder, recoverRecording } from './recorder.js';
-import { recorderMessage, isRecorderCode } from './recorder-errors.js';
+import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-errors.js';
 import { createTeamsMonitor } from './teams-monitor.js';
 import { transcribeTracks, generateMinutes, listEngineOptions } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
@@ -44,6 +44,9 @@ export function createMeetingService(ctx,root,life,deps={}) {
     if (dirname(resolve(path)) !== resolve(store.dir(id))) throw userError('录音输出目录不匹配。');
     return { id:key,label,file:basename(path) };
   });
+  // Only user-actionable recorder warnings reach the meeting row; the rest stay diagnostics.
+  const liveWarnings = health => (health?.warnings ?? [])
+    .filter(item => USER_WARNING_CODES.includes(item.code)).map(item => item.message);
   const presented = row => {
     const view=brief(row);
     if (row.id===activeId && ['recording','paused'].includes(row.status)) {
@@ -51,6 +54,10 @@ export function createMeetingService(ctx,root,life,deps={}) {
       if (health && ['stale','failed'].includes(health.state)) {
         view.warning='录音已失去健康确认，可能已中断。请结束并恢复已落盘片段；正式会议请立即使用备用录制。';
         view.recordingHealth=health.state;
+      } else if (health) {
+        // A single degraded track still records: surface it without sounding like a failure.
+        const warnings = liveWarnings(health);
+        if (warnings.length) { view.warning = warnings.join(' '); view.recordingHealth = 'degraded'; }
       }
     }
     return view;
@@ -59,7 +66,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
     approved:row.review?.approved ?? [], notes:row.notes ?? [],
     userSpeakerMap:row.userSpeakerMap ?? {}, templateId:row.templateId ?? '', templateName:row.templateName ?? '', templateSource:row.templateSource ?? '',
     tracks:(row.tracks ?? []).map(({id,label,file}) => ({ id,label,mime:mime[extname(file)],url:'/api/meeting-workspace/media?id='+row.id+'&track='+encodeURIComponent(id) })),
-    recordingElapsedMs:row.id===activeId ? (['stale','failed'].includes(recorder.health?.state) ? (recorder.health.committedElapsedMs ?? 0) : recorder.elapsedMs()) : (row.recordingElapsedMs ?? 0) });
+    recordingElapsedMs:row.id===activeId ? (['stale','failed'].includes(recorder.health?.state) ? (recorder.health.committedElapsedMs ?? 0) : recorder.elapsedMs()) : (row.recordingElapsedMs ?? 0),
+    recordingTelemetry:row.id===activeId ? (recorder.health?.telemetry ?? null) : null });
   const newRecord = (title,extra = {}) => ({ id:randomUUID(), title, createdAt:new Date().toISOString(), status:'queued', version:0, notes:[], ...extra });
   const startup = (async () => {
     await store.ensure();
@@ -249,7 +257,13 @@ export function createMeetingService(ctx,root,life,deps={}) {
         try {
           const res=await recorder.stop(); const tracks=recordResult(id,res);
           if (!tracks.length) throw userError('录音未生成可用音轨。');
-          await store.change(id,r=>{r.tracks=tracks;r.recordingElapsedMs=res.elapsedMs;r.status='queued';if(tracks.length<2 || res.status!=='stopped')r.warning='录音不完整或发生设备中断，请核对原声。';});
+          const incident = tracks.length<2 || res.status!=='stopped' ? '录音不完整或发生设备中断，请核对原声。' : '';
+          // Device/timestamp warnings must survive the stop so the finished meeting still explains itself.
+          const warnings = liveWarnings(recorder.health);
+          await store.change(id,r=>{
+            r.tracks=tracks; r.recordingElapsedMs=res.elapsedMs; r.status='queued';
+            r.warning=[incident,...warnings].filter(Boolean).join(' ') || undefined;
+          });
           kick();
         } catch(err) { await store.change(id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
         finally {

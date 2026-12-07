@@ -56,8 +56,9 @@ window.__ModuleLoader__.load({
     }
 
     const recordingFault = (meeting) => ['stale', 'failed'].includes(meeting?.recordingHealth);
-    const recordingWarning = (meeting) => recordingFault(meeting)
-      ? meeting.warning || '录音设备状态异常，请核对录音。' : '';
+    // A warning can be non-fatal (one degraded track) or fatal (stale/failed recorder).
+    const recordingWarning = (meeting) => meeting?.warning
+      || (recordingFault(meeting) ? '录音设备状态异常，请核对录音。' : '');
 
     // The shell owns recording state and mutations so opening another main panel cannot stop the poll or abort an action.
     function createRecordingStore(ctx) {
@@ -96,7 +97,8 @@ window.__ModuleLoader__.load({
               const detail = await call(ctx, 'get', { id: live.id }, read.signal);
               if (recording(detail.status) || detail.status === 'starting') {
                 live = { ...live, status: detail.status, recordingHealth: detail.recordingHealth,
-                  warning: detail.warning, recordingElapsedMs: detail.recordingElapsedMs, receivedAt: Date.now() };
+                  warning: detail.warning, recordingElapsedMs: detail.recordingElapsedMs,
+                  recordingTelemetry: detail.recordingTelemetry ?? null, receivedAt: Date.now() };
                 liveDetail = detail;
               } else {
                 live = null;
@@ -225,10 +227,18 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function VolMeter({ active, paused }) {
-      const cls = 'mw-vol-meter' + (active && !paused ? ' is-live' : '');
-      return h('span', { className: cls, 'aria-hidden': true },
-        h('i'), h('i'), h('i'), h('i'), h('i'));
+    // Five bars driven by the recorder's real RMS telemetry. Until the sidecar reports a
+    // level the CSS animation stays in charge, so nothing regresses on older builds.
+    function VolMeter({ active, paused, level }) {
+      const live = Boolean(active && !paused);
+      const measured = live && Number.isFinite(level)
+        ? Math.round(Math.min(1, Math.sqrt(Math.max(0, level)) * 2.4) * 5) : 0;
+      const lit = measured > 0 ? Math.max(1, measured) : 0;
+      return h('span', {
+        className: 'mw-vol-meter' + (live ? ' is-live' : '') + (lit ? ' is-metered' : ''),
+        'aria-hidden': true,
+        'data-level': Number.isFinite(level) ? Number(level).toFixed(3) : '',
+      }, [0, 1, 2, 3, 4].map((index) => h('i', { key: index, className: index < lit ? 'is-on' : undefined })));
     }
 
     function RecordControls({ state, onAction, disabled }) {
@@ -266,7 +276,10 @@ window.__ModuleLoader__.load({
       }, [live, recorder]);
       const warning = recordingWarning(live) || resultWarning;
       const problem = actionError || pollError || warning;
-      const phase = problem ? 'error' : busy === 'start' || live?.status === 'starting' ? 'starting' : live?.status ?? 'idle';
+      // A degraded peer track is a caution, not a failure: keep the orb in its recording
+      // state and show the notice inside the panel instead of switching to the red "!".
+      const fatal = Boolean(actionError || pollError || recordingFault(live) || (!live && warning));
+      const phase = fatal ? 'error' : busy === 'start' || live?.status === 'starting' ? 'starting' : live?.status ?? 'idle';
       const status = phase === 'error' ? '录音异常' : phase === 'starting' ? '正在开始录音…' :
         STATUS[phase] ?? (ready ? '录音待命' : '正在读取录音状态…');
       const timing = live && recording(live.status) && h(Elapsed, { key: live.id, meeting: live, freeze: Boolean(pollError) });
@@ -361,7 +374,7 @@ window.__ModuleLoader__.load({
         onPointerDown: (ev) => startResize(dir, ev) })),
       h('div', { className: 'mw-pad-head', onPointerDown: startDrag },
         h('strong', null, '会中速记'),
-        h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused' }),
+        h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused', level: live?.recordingTelemetry?.micRms }),
         timing,
         button('最小化', { onClick: () => { recorder.setPadOpen(false); setExpanded(true); } })),
       h(Notes, { key: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy),
@@ -390,9 +403,9 @@ window.__ModuleLoader__.load({
       h('section', { id: panelId, className: 'mw-orb-panel', hidden: !expanded, 'aria-label': '录音操作' },
         h('div', { className: 'mw-orb-heading' }, h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
           h('strong', { role: 'status' }, status),
-          live && recording(live.status) && h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused' }),
+          live && recording(live.status) && h(VolMeter, { active: live.status === 'recording', paused: live.status === 'paused', level: live?.recordingTelemetry?.micRms }),
           expanded && timing, button('收起', { onClick: close })),
-        problem && h('div', { className: 'mw-orb-warning', role: 'alert' },
+        problem && h('div', { className: 'mw-orb-warning' + (fatal ? '' : ' is-warn'), role: 'alert' },
           [...new Set([actionError, pollError, warning].filter(Boolean))].map((notice) => h('div', { key: notice }, notice))),
         h('div', { className: 'mw-orb-actions' },
           h(RecordControls, { state, onAction: recorder.act }),
@@ -1379,6 +1392,8 @@ window.__ModuleLoader__.load({
       .mw-vol-meter{display:inline-flex;align-items:center;gap:2px;height:14px;padding:0 2px}
       .mw-vol-meter i{width:2.5px;height:4px;border-radius:2px;background:currentColor;opacity:.45}
       .mw-vol-meter.is-live i{opacity:1;animation:mw-wave .75s ease-in-out infinite alternate}
+      .mw-vol-meter.is-metered i{opacity:.28;animation:none;height:5px}
+      .mw-vol-meter.is-metered i.is-on{opacity:1;height:12px}
       .mw-vol-meter.is-live i:nth-child(2){height:10px;animation-delay:.12s}
       .mw-vol-meter.is-live i:nth-child(3){height:14px;animation-delay:.24s}
       .mw-vol-meter.is-live i:nth-child(4){height:9px;animation-delay:.36s}
@@ -1402,6 +1417,7 @@ window.__ModuleLoader__.load({
       .mw-float .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
       .mw-float .mw-danger:not(:disabled):hover{background:#be123c}
       .mw-orb-warning{max-width:260px;margin-bottom:6px;padding:6px 10px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px}
+      .mw-orb-warning.is-warn{color:#b45309;background:#fffbeb;border-color:#fde68a}
       .mw-float .mw-clock{font-variant-numeric:tabular-nums}
       .mw-pad-float{position:fixed;right:26px;bottom:26px;width:368px;min-width:300px;min-height:240px;max-width:min(580px,calc(100vw - 24px));max-height:min(78vh,calc(100dvh - 24px));
         overflow:auto;border:1px solid #d7dde8;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.16);padding:12px;display:grid;gap:8px}

@@ -6,7 +6,7 @@ The host owns the recorder; a browser neither opens capture devices nor controls
 
 - `microphone.wav`: default console microphone, shared-mode WASAPI capture.
 - `system-playback.wav`: default console render endpoint, WASAPI loopback (system playback, not application-isolated).
-- `recorder-checkpoint.json`: relative file names, checkpoint status and reason, shared duration and segments, per-track target/source format, device switch count, packet counters and padding/trimming counts. The marker `.recorder-lock` also reserves the directory against reuse.
+- `recorder-checkpoint.json`: relative file names, checkpoint status and reason, shared duration and segments, per-track target/source format, device switch count, whether the console and communications render endpoints differed, first-packet QPC skew, degraded flag, packet counters and padding/trimming counts. The marker `.recorder-lock` also reserves the directory against reuse.
 
 Each track locks its file format at the first successful open. That format is capped at **48 kHz / 2 channels** (encoding preserved) so a 7.1 32-bit endpoint cannot reach the 4 GiB RIFF ceiling inside a 90-minute meeting; capped 48 kHz/2ch/32-bit float is about 2.0 GB per track for 90 minutes. WASAPI QPC timestamps place packets on one monotonic active timeline (fallback placement and discontinuities are counted). Uncovered positions are written as format-correct silence, and overlapping positions are trimmed. Both tracks have the same active duration to within their sample rounding. Segment metadata maps active timeline offsets to relative wall-time offsets: paused time is removed from the WAVs. Both clients are stopped and reset during pause.
 
