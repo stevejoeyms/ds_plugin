@@ -9,7 +9,10 @@ import { createRecorder, recoverRecording } from './recorder.js';
 import { transcribeTracks, generateMinutes, listEngineOptions } from './host-engine.js';
 import { buildWorkflow } from './workflow.js';
 
-const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true });
+const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false });
+const policyKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','glossaryText'];
+const noCtrl = s => typeof s === 'string' && !/[\x00-\x1f\x7f]/.test(s);
+const noCtrlMultiline = s => typeof s === 'string' && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s);
 const maxText = 1024 * 1024, maxMedia = 1024 * 1024 * 1024;
 const mime = { '.wav':'audio/wav', '.mp3':'audio/mpeg', '.mp4':'video/mp4', '.m4a':'audio/mp4', '.webm':'audio/webm' };
 const cleanFilename = x => typeof x === 'string' ? x.replace(/[\x00-\x1f\x7f\\/]/g,'_').trim().slice(0,200) : '';
@@ -43,6 +46,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
   };
   const detail = row => ({ ...presented(row), transcript:row.transcript ?? '', artifact:row.artifact ?? null, version:row.version ?? 0,
     approved:row.review?.approved ?? [], notes:row.notes ?? [],
+    userSpeakerMap:row.userSpeakerMap ?? {}, templateId:row.templateId ?? '', templateName:row.templateName ?? '', templateSource:row.templateSource ?? '',
     tracks:(row.tracks ?? []).map(({id,label,file}) => ({ id,label,mime:mime[extname(file)],url:'/api/meeting-workspace/media?id='+row.id+'&track='+encodeURIComponent(id) })),
     recordingElapsedMs:row.id===activeId ? (['stale','failed'].includes(recorder.health?.state) ? (recorder.health.committedElapsedMs ?? 0) : recorder.elapsedMs()) : (row.recordingElapsedMs ?? 0) });
   const newRecord = (title,extra = {}) => ({ id:randomUUID(), title, createdAt:new Date().toISOString(), status:'queued', version:0, notes:[], ...extra });
@@ -68,26 +72,63 @@ export function createMeetingService(ctx,root,life,deps={}) {
 
   async function settings(payload) {
     const available = await options(ctx);
-    let config = await readSettings();
+    const prevConfig = await readSettings();
+    let config = { ...prevConfig };
     if (payload.settings != null) {
       const input = payload.settings;
       if (typeof input !== 'object' || Array.isArray(input)) throw userError('设置内容无效。');
-      const keys = Object.keys(defaults);
-      for (const k of keys) if (Object.hasOwn(input,k)) {
+      const scalarKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','teamsReminder'];
+      for (const k of scalarKeys) if (Object.hasOwn(input,k)) {
         const value = input[k];
-        if (typeof value !== typeof defaults[k] || (typeof value === 'string' && (value.length > 250 || /[\x00-\x1f]/.test(value)))) throw userError('设置内容无效。');
+        if (typeof value !== typeof defaults[k] || (typeof value === 'string' && (value.length > 250 || !noCtrl(value)))) throw userError('设置内容无效。');
         config[k] = value;
+      }
+      if (Object.hasOwn(input,'glossaryText')) {
+        const gt = input.glossaryText;
+        if (!noCtrlMultiline(gt) || gt.length > 20000) throw userError('术语表内容无效或过长。');
+        for (const rawLine of gt.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          const parts = line.split('=>');
+          const canonical = parts[0]?.trim();
+          const aliases = parts[1]?.split(',').map(x=>x.trim()).filter(Boolean);
+          if (parts.length !== 2 || !canonical || !aliases?.length) throw userError('术语表语法无效：每行须为「规范词 => 别名1, 别名2」。');
+        }
+        config.glossaryText = gt;
+      }
+      if (Object.hasOwn(input,'keyPeople')) {
+        if (!Array.isArray(input.keyPeople) || input.keyPeople.length > 100) throw userError('关键人列表无效。');
+        config.keyPeople = input.keyPeople.map(p => {
+          if (!p || typeof p !== 'object' || Array.isArray(p) || !noCtrl(p.name) || !p.name.trim() || p.name.trim().length > 60) throw userError('关键人姓名无效。');
+          const role = p.role == null ? '' : p.role;
+          if (!noCtrl(role) || role.trim().length > 80) throw userError('关键人角色备注无效。');
+          return { name: p.name.trim(), role: role.trim() };
+        });
+      }
+      if (Object.hasOwn(input,'templates')) {
+        if (!Array.isArray(input.templates) || input.templates.length > 40) throw userError('模板列表无效。');
+        config.templates = input.templates.map(t => {
+          if (!t || typeof t !== 'object' || Array.isArray(t)) throw userError('模板配置无效。');
+          if (!noCtrl(t.id) || !t.id.trim() || t.id.trim().length > 80) throw userError('模板 ID 无效。');
+          if (!noCtrl(t.name) || !t.name.trim() || t.name.trim().length > 60) throw userError('模板名称无效。');
+          const trigger = t.trigger == null ? '' : t.trigger;
+          const prompt = t.prompt == null ? '' : t.prompt;
+          if (!noCtrlMultiline(trigger) || trigger.length > 300 || !noCtrlMultiline(prompt) || prompt.length > 4000) throw userError('模板描述或提示词无效。');
+          return { id: t.id.trim(), name: t.name.trim(), builtin: Boolean(t.builtin), isDefaultFallback: Boolean(t.isDefaultFallback), trigger: trigger.trim(), prompt: prompt.trim() };
+        });
       }
       const provider = available.asrProviders.find(p => p.id === config.asrProvider);
       if (!provider && config.asrProvider !== defaults.asrProvider) throw userError('请选择已配置的转写服务。');
       if (provider && provider.location !== 'host-local' && !config.allowAudioUpload) {
-        if (input.allowAudioUpload === false && config.asrProvider === (await readSettings()).asrProvider) config.asrProvider = defaults.asrProvider;
+        if (input.allowAudioUpload === false && config.asrProvider === prevConfig.asrProvider) config.asrProvider = defaults.asrProvider;
         else throw userError('使用外部 ASR 前必须单独允许音频外发。');
       }
       if (config.allowTranscriptUpload && !available.models.some(x=>x.provider===config.summaryProvider && x.model===config.summaryModel)) throw userError('请先选择要固定使用的 DSH 纪要模型。');
       await store.writeSettings(config);
-      // Abort the current attempt if policy changed; its durable stage can be retried under the new settings.
-      currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
+      if (policyKeys.some(k => prevConfig[k] !== config[k])) {
+        // Abort the current attempt only when ASR/summary policy changed.
+        currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
+      }
     }
     return {settings:config,...available};
   }
@@ -115,6 +156,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const result = await buildWorkflow({
         transcript:row.transcript, meetingId:id, notes:row.notes,
         userSpeakerMap:row.userSpeakerMap, templateId:row.templateId, templateName:row.templateName, templateSource:row.templateSource,
+        glossaryText:config.glossaryText,
         checkpoint:row.summaryRoute===route?row.summaryCheckpoint:undefined,
         saveCheckpoint:checkpoint=>store.change(id,r=>{r.summaryCheckpoint=checkpoint;r.summaryRoute=route;}),
         generate:args=>summarize(ctx,args,signal,config),
@@ -216,6 +258,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (typeof payload.templateName === 'string') r.templateName = payload.templateName.trim() || undefined;
         if (['auto','manual'].includes(payload.templateSource)) r.templateSource = payload.templateSource;
         if (payload.userSpeakerMap && typeof payload.userSpeakerMap === 'object' && !Array.isArray(payload.userSpeakerMap)) r.userSpeakerMap = payload.userSpeakerMap;
+        if (payload.retranscribe === true && r.tracks?.length) { delete r.transcript; delete r.asrCheckpoint; delete r.asrRoute; }
         r.status='queued';r.error='';r.review=null;delete r.summaryCheckpoint;delete r.summaryRoute;
       });
       kick(); return {id};
@@ -237,6 +280,34 @@ export function createMeetingService(ctx,root,life,deps={}) {
       if (!Array.isArray(payload.approved) || payload.approved.some(x=>!valid.has(x))) throw userError('审核条目无效。');
       r.review={version:r.version,approved:[...new Set(payload.approved)],at:new Date().toISOString()};
     }));
+    if (name==='speaker_map') {
+      const speaker = typeof payload.speaker === 'string' ? payload.speaker.trim() : '';
+      if (!speaker || speaker.length > 80 || !noCtrl(speaker)) throw userError('说话人标识无效。');
+      const mapped = payload.mapped == null ? '' : payload.mapped;
+      if (typeof mapped !== 'string' || mapped.trim().length > 80 || !noCtrl(mapped)) throw userError('说话人姓名无效。');
+      const cleanMapped = mapped.trim();
+      return detail(await store.change(id, r => {
+        const next = { ...(r.userSpeakerMap && typeof r.userSpeakerMap === 'object' ? r.userSpeakerMap : {}) };
+        if (cleanMapped) next[speaker] = cleanMapped;
+        else delete next[speaker];
+        r.userSpeakerMap = next;
+        if (r.artifact && typeof r.artifact === 'object') {
+          if (Object.keys(next).length) r.artifact.user_speaker_map = { ...next };
+          else delete r.artifact.user_speaker_map;
+        }
+      }));
+    }
+    if (name==='action_field') {
+      const { index, field, value } = payload;
+      if (!['owner','due_date'].includes(field)) throw userError('不支持修改该字段。');
+      if (typeof value !== 'string' || !value.trim() || value.trim().length > 120 || !noCtrl(value)) throw userError('字段内容无效。');
+      const cleanValue = value.trim();
+      return detail(await store.change(id, r => {
+        if (r.status !== 'ready' || !Array.isArray(r.artifact?.action_items)) throw userError('当前状态不可编辑行动项。');
+        if (!Number.isInteger(index) || index < 0 || index >= r.artifact.action_items.length) throw userError('行动项索引无效。');
+        r.artifact.action_items[index][field] = cleanValue;
+      }));
+    }
     if (name==='handoff') {
       const r=await store.get(id);
       if (!(await readSettings()).allowTranscriptUpload) throw userError('设置未允许将转写内容交给模型；请先检查设置。');

@@ -24,25 +24,32 @@ function fail(code, detail) {
   throw Object.assign(new Error('[' + code + '] ' + detail), { code });
 }
 
-const glossary = readContract('glossary.txt').split(/\r?\n/).map((line) => line.trim())
-  .filter((line) => line && !line.startsWith('#')).map((line) => {
-    const parts = line.split('=>');
-    const canonical = parts[0].trim();
-    const aliases = parts[1]?.split(',').map((alias) => alias.trim()).filter(Boolean);
-    if (parts.length !== 2 || !canonical || !aliases?.length) {
-      fail('ERR_INVALID_GLOSSARY', '术语表条目必须为规范词 => 别名。');
-    }
-    return { canonical, aliases };
-  });
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const aliases = glossary.flatMap(({ canonical, aliases }) => aliases.map((alias) => ({ alias, canonical })))
-  .sort((a, b) => b.alias.length - a.alias.length);
-const aliasPattern = new RegExp(aliases.map(({ alias }) => {
-  const literal = escapeRegExp(alias);
-  return /^[A-Za-z0-9_.\- ]+$/.test(alias) ? '(?<![A-Za-z0-9_])' + literal + '(?![A-Za-z0-9_])' : literal;
-}).join('|'), 'giu');
-const canonicalTerms = new Map(aliases.map(({ alias, canonical }) => [alias.toLowerCase(), canonical]));
-const normalize = (text) => canonicalTerms.size ? text.replace(aliasPattern, (match) => canonicalTerms.get(match.toLowerCase()) ?? match) : text;
+
+function compileGlossary(rawText) {
+  const entries = String(rawText ?? '').split(/\r?\n/).map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#')).map((line) => {
+      const parts = line.split('=>');
+      const canonical = parts[0].trim();
+      const aliases = parts[1]?.split(',').map((alias) => alias.trim()).filter(Boolean);
+      if (parts.length !== 2 || !canonical || !aliases?.length) {
+        fail('ERR_INVALID_GLOSSARY', '术语表条目必须为规范词 => 别名。');
+      }
+      return { canonical, aliases };
+    });
+  const aliasList = entries.flatMap(({ canonical, aliases }) => aliases.map((alias) => ({ alias, canonical })))
+    .sort((a, b) => b.alias.length - a.alias.length);
+  const canonicalTerms = new Map(aliasList.map(({ alias, canonical }) => [alias.toLowerCase(), canonical]));
+  if (!canonicalTerms.size) return (text) => text;
+  const aliasPattern = new RegExp(aliasList.map(({ alias }) => {
+    const literal = escapeRegExp(alias);
+    return /^[A-Za-z0-9_.\- ]+$/.test(alias) ? '(?<![A-Za-z0-9_])' + literal + '(?![A-Za-z0-9_])' : literal;
+  }).join('|'), 'giu');
+  return (text) => text.replace(aliasPattern, (match) => canonicalTerms.get(match.toLowerCase()) ?? match);
+}
+
+const defaultNormalize = compileGlossary(readContract('glossary.txt'));
+const normalize = defaultNormalize;
 
 // Kept short on purpose: a long rule list burns the small output budget before any JSON appears.
 const system = [
@@ -267,7 +274,8 @@ const formatNoteTs = (note) => (typeof note?.ts === 'string' && userNoteStampPat
   : Number.isFinite(note?.atMs) && note.atMs >= 0 ? new Date(note.atMs).toISOString().slice(11, 19).replace(/^00:/, '') : '会后';
 
 /** Generate a review draft using only the caller's original transcript, isolated notes, and model callback. */
-export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, userSpeakerMap, templateId, templateName, templateSource } = {}) {
+export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, userSpeakerMap, templateId, templateName, templateSource, glossaryText } = {}) {
+  const normalizeTerm = typeof glossaryText === 'string' && glossaryText.trim() ? compileGlossary(glossaryText) : defaultNormalize;
   if (transcript == null || (typeof transcript === 'string' && !transcript.trim())) {
     fail('ERR_EMPTY_TRANSCRIPT', rules.error_codes.ERR_EMPTY_TRANSCRIPT);
   }
@@ -324,5 +332,13 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   });
   // Keep authored notes separate with schema-compliant `ts` field; never silently turn them into model-confirmed decisions.
   if (formattedNotes.length) artifact.user_notes = formattedNotes;
+  if (normalizeTerm !== defaultNormalize) {
+    artifact.title = normalizeTerm(artifact.title);
+    artifact.executive_summary = artifact.executive_summary.map(normalizeTerm);
+    artifact.decisions = artifact.decisions.map((d) => ({ ...d, statement: normalizeTerm(d.statement) }));
+    artifact.action_items = artifact.action_items.map((a) => ({ ...a, task: normalizeTerm(a.task) }));
+    artifact.open_questions = artifact.open_questions.map((q) => ({ ...q, question: normalizeTerm(q.question),
+      ...(q.context ? { context: normalizeTerm(q.context) } : {}) }));
+  }
   return { transcript, artifact, reuseMarkdown: renderReuse(artifact) };
 }

@@ -75,3 +75,50 @@ test('stale recorder exposes only confirmed time and retains stop recovery', asy
   assert.ok(stopped);
   assert.equal((await service.dispatch('get',{id})).status,'failed');
 });
+
+test('settings persist keyPeople, glossaryText, templates, and teamsReminder with validation', async t => {
+  const { service } = await fixture(t);
+  await assert.rejects(service.dispatch('settings', { settings: { glossaryText: 'bad line without separator' } }), /=>/);
+  await assert.rejects(service.dispatch('settings', { settings: { keyPeople: [{ name: '   ', role: 'PM' }] } }), /关键人/);
+  const saved = await service.dispatch('settings', {
+    settings: {
+      keyPeople: [{ name: '陈明', role: '数据团队' }],
+      glossaryText: 'DSH => DeepSeek Harness, dsh',
+      templates: [{ id: 'custom-1', name: '周报', builtin: false, isDefaultFallback: false, trigger: '周会', prompt: '输出周报' }],
+      teamsReminder: true,
+    },
+  });
+  assert.equal(saved.settings.keyPeople[0].name, '陈明');
+  assert.equal(saved.settings.glossaryText, 'DSH => DeepSeek Harness, dsh');
+  assert.equal(saved.settings.templates[0].id, 'custom-1');
+  assert.equal(saved.settings.teamsReminder, true);
+});
+
+test('action_field and speaker_map update metadata in place without altering transcript or review', async t => {
+  const actionArtifact = {
+    title: '行动项测试', date: '待确认', scene_type: 'meeting-tech-design', secondary_scenes: [],
+    executive_summary: ['确认接口。'],
+    decisions: [{ statement: '沿用现有接口', status: '已确认', evidence_timestamp: '00:04', evidence_quote: '确认沿用现有接口。' }],
+    action_items: [{ task: '更新文档', owner: '待确认', due_date: '待确认', evidence_timestamp: '00:04', evidence_quote: '确认沿用现有接口。' }],
+    open_questions: [],
+  };
+  const { service } = await fixture(t, { generate: async () => JSON.stringify(actionArtifact) });
+  await service.dispatch('settings', { settings: { allowTranscriptUpload: true, summaryProvider: 'fixed', summaryModel: 'summary' } });
+  const imported = await service.importFile(new Request('http://localhost/import', { method: 'POST', headers: { 'x-meeting-name': 'a.txt' }, body: '[00:04] Speaker A: 确认沿用现有接口。\n' }));
+  const ready = await waitStatus(service, imported.id, 'ready');
+  await service.dispatch('review', { id: ready.id, version: ready.version, approved: ['d:0'] });
+
+  await assert.rejects(service.dispatch('action_field', { id: ready.id, index: 0, field: 'owner', value: '   ' }), /无效/);
+  await assert.rejects(service.dispatch('action_field', { id: ready.id, index: 9, field: 'owner', value: '陈明' }), /索引/);
+  const updated = await service.dispatch('action_field', { id: ready.id, index: 0, field: 'owner', value: '陈明' });
+  assert.equal(updated.artifact.action_items[0].owner, '陈明');
+  assert.equal(updated.version, ready.version);
+  assert.deepEqual(updated.approved, ['d:0']);
+
+  const mapped = await service.dispatch('speaker_map', { id: ready.id, speaker: 'Speaker A', mapped: '陈明' });
+  assert.equal(mapped.userSpeakerMap['Speaker A'], '陈明');
+  assert.equal(mapped.artifact.user_speaker_map['Speaker A'], '陈明');
+  const cleared = await service.dispatch('speaker_map', { id: ready.id, speaker: 'Speaker A', mapped: '' });
+  assert.equal(cleared.userSpeakerMap['Speaker A'], undefined);
+  assert.equal(cleared.artifact.user_speaker_map, undefined);
+});
