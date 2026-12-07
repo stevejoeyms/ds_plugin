@@ -30,6 +30,84 @@ window.__ModuleLoader__.load({
     const text = (value) => typeof value === 'string' ? value : '';
     const button = (label, props = {}) => h('button', { type: 'button', ...props }, label);
     const message = (error) => error?.message || '操作失败，请重试。';
+    const cleanEmptyReason = (value) => text(value).replace(/^ERR_NO_EXTRACTABLE_ITEMS\s*[：:]\s*/i, '').trim();
+    const SETTINGS_SUBTITLES = {
+      asr: '配置语音转写引擎与会后固定总结模型。原始音频与原文始终保持只读隔离。',
+      glossary: '维护常用与会人与专有名词映射，提升中英混杂场景的转写与总结准确度。',
+      templates: '会后自动匹配会议类型（默认兜底「通用纪要」）；模板编辑将即时保存。',
+      teams: '管理开会检测提醒与录音前确认偏好，始终由你主动确认后才开始录音。',
+    };
+    const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
+
+    function Icon({ name, size = 14 }) {
+      const paths = {
+        mic: [h('rect', { key: 'a', x: 9, y: 2.5, width: 6, height: 12.5, rx: 3 }), h('path', { key: 'b', d: 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6' })],
+        plus: [h('path', { key: 'a', d: 'M12 5v14M5 12h14' })],
+        settings: [h('circle', { key: 'a', cx: 12, cy: 12, r: 3 }), h('path', { key: 'b', d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })],
+        search: [h('circle', { key: 'a', cx: 11, cy: 11, r: 7 }), h('path', { key: 'b', d: 'm20 20-3.5-3.5' })],
+        copy: [h('rect', { key: 'a', x: 9, y: 9, width: 11, height: 11, rx: 2 }), h('path', { key: 'b', d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' })],
+        chat: [h('path', { key: 'a', d: 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z' })],
+        more: [h('circle', { key: 'a', cx: 5, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' }), h('circle', { key: 'b', cx: 12, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' }), h('circle', { key: 'c', cx: 19, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' })],
+        split: [h('rect', { key: 'a', x: 3, y: 4, width: 18, height: 16, rx: 2.5 }), h('path', { key: 'b', d: 'M13 4v16' })],
+        chevronDown: [h('path', { key: 'a', d: 'm6 9 6 6 6-6' })],
+        play: [h('polygon', { key: 'a', points: '7 5 19 12 7 19 7 5', fill: 'currentColor', stroke: 'none' })],
+        pause: [h('rect', { key: 'a', x: 6, y: 5, width: 4, height: 14, rx: 1, fill: 'currentColor', stroke: 'none' }), h('rect', { key: 'b', x: 14, y: 5, width: 4, height: 14, rx: 1, fill: 'currentColor', stroke: 'none' })],
+        stop: [h('rect', { key: 'a', x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor', stroke: 'none' })],
+        note: [h('path', { key: 'a', d: 'M12 20h9' }), h('path', { key: 'b', d: 'M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z' })],
+        pin: [h('path', { key: 'a', d: 'M15 3h6v6' }), h('path', { key: 'b', d: 'M10 14 21 3' }), h('path', { key: 'c', d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' })],
+        close: [h('path', { key: 'a', d: 'M18 6 6 18M6 6l12 12' })],
+        back: [h('path', { key: 'a', d: 'M19 12H5m6-7-7 7 7 7' })],
+        send: [h('path', { key: 'a', d: 'M12 19V5m-6 6 6-6 6 6' })],
+        check: [h('path', { key: 'a', d: 'M20 6 9 17l-5-5' })],
+        alert: [h('circle', { key: 'a', cx: 12, cy: 12, r: 9 }), h('path', { key: 'b', d: 'M12 8v4m0 4h.01' })],
+        eye: [h('path', { key: 'a', d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z' }), h('circle', { key: 'b', cx: 12, cy: 12, r: 3 })],
+        eyeOff: [h('path', { key: 'a', d: 'M17.94 17.94A10.94 10.94 0 0 1 12 19c-6.5 0-10-7-10-7a18.4 18.4 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19M1 1l22 22' })],
+        collapse: [h('path', { key: 'a', d: 'M5 12h14' })],
+        open: [h('path', { key: 'a', d: 'M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5' })],
+      };
+      return h('svg', {
+        className: 'mw-ico', width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, ...(paths[name] || []));
+    }
+
+    function Toast({ notice, onDismiss }) {
+      if (!notice?.text) return null;
+      const tone = notice.tone || 'info';
+      return h('div', { className: 'mw-toast is-' + tone, role: tone === 'error' ? 'alert' : 'status' },
+        tone === 'success' && h(Icon, { name: 'check', size: 13 }),
+        tone === 'error' && h(Icon, { name: 'alert', size: 13 }),
+        h('span', null, notice.text),
+        tone === 'error' && onDismiss && h('button', { type: 'button', className: 'mw-toast-close', 'aria-label': '关闭提示', onClick: onDismiss },
+          h(Icon, { name: 'close', size: 12 })));
+    }
+
+    function loadStoredOrbPos() {
+      try {
+        if (typeof localStorage === 'undefined' || typeof window === 'undefined') return null;
+        const raw = localStorage.getItem('mw.orbPos');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!Number.isFinite(parsed?.left) || !Number.isFinite(parsed?.top)) return null;
+        return clampOrbPos(parsed.left, parsed.top);
+      } catch { return null; }
+    }
+    function clampOrbPos(left, top) {
+      const w = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
+      const hgt = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
+      return {
+        left: Math.max(12, Math.min(Math.max(12, w - 60), Math.round(left))),
+        top: Math.max(12, Math.min(Math.max(12, hgt - 60), Math.round(top))),
+      };
+    }
+    function notesDifferFromArtifact(notes, artifact) {
+      const liveNotes = rows(notes).map((n) => text(n?.text).trim()).filter(Boolean);
+      if (!liveNotes.length) return false;
+      if (!artifact) return true;
+      const syncedNotes = rows(artifact.user_notes).map((n) => text(n?.text).trim()).filter(Boolean);
+      if (liveNotes.length !== syncedNotes.length) return true;
+      return liveNotes.some((item, idx) => item !== syncedNotes[idx]);
+    }
 
     function resolveCreatePortal() {
       try {
@@ -443,8 +521,8 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'mw-telemetry' },
         h(VolMeter, { active, paused, level: tel.micRms, label: '麦', track: 'mic' }),
         h(VolMeter, { active, paused, level: tel.sysRms, label: '扬', track: 'sys' }),
-        !compact && Number.isFinite(freeMb) && h('span', {
-          className: 'mw-disk-badge' + (critDisk ? ' is-crit' : lowDisk ? ' is-warn' : ''),
+        !compact && (lowDisk || critDisk) && h('span', {
+          className: 'mw-disk-badge' + (critDisk ? ' is-crit' : ' is-warn'),
           title: '可用磁盘空间',
         }, freeMb >= 1024 ? (freeMb / 1024).toFixed(1) + ' GB' : Math.round(freeMb) + ' MB'),
         (micDegraded || sysDegraded) && h('span', { className: 'mw-chip warn', title: '单轨采集降级' },
@@ -455,8 +533,8 @@ window.__ModuleLoader__.load({
       const { live, busy, queuedAction, confirming, ready, pollError } = state;
       const blocked = Boolean(busy || disabled);
       if (live?.status === 'starting') return null;
-      if (!live) return button('开始录音', { className: 'mw-primary mw-record', disabled: blocked || !ready || Boolean(pollError),
-        onClick: () => onAction('start') });
+      if (!live) return h('button', { type: 'button', className: 'mw-primary mw-record', disabled: blocked || !ready || Boolean(pollError),
+        onClick: () => onAction('start') }, h(Icon, { name: 'mic', size: 14 }), '开始录音');
       const pausing = busy === 'pause' || live.status === 'pausing' || queuedAction === 'pause';
       const resuming = busy === 'resume' || live.status === 'resuming' || queuedAction === 'resume';
       const stopping = busy === 'stop' || live.status === 'stopping' || queuedAction === 'stop';
@@ -465,16 +543,18 @@ window.__ModuleLoader__.load({
       const pauseDisabled = Boolean(disabled || busy || !canPauseResume(live.status) || pollError || recordingFault(live));
       const stopDisabled = Boolean(disabled || stopping || !canStop(live.status));
       return h('div', { className: 'mw-actions' },
-        button(pauseLabel, { disabled: pauseDisabled,
-          onClick: () => onAction(live.status === 'paused' ? 'resume' : 'pause') }),
-        button(stopping ? '正在停止并保存…' : '结束录音', { className: 'mw-danger', disabled: stopDisabled, onClick: () => onAction('stop') }),
+        h('button', { type: 'button', disabled: pauseDisabled,
+          onClick: () => onAction(live.status === 'paused' ? 'resume' : 'pause') },
+          h(Icon, { name: live.status === 'paused' ? 'play' : 'pause', size: 12 }), pauseLabel),
+        h('button', { type: 'button', className: 'mw-danger', disabled: stopDisabled, onClick: () => onAction('stop') },
+          h(Icon, { name: 'stop', size: 11 }), stopping ? '正在停止并保存…' : '结束录音'),
         confirming && h('small', { className: 'mw-muted', role: 'status' }, '已提交，正在确认…'));
     }
 
     function RecordingOverlay({ ctx, recorder }) {
       const state = useSyncExternalStore(recorder.subscribe, recorder.getSnapshot);
       const [expanded, setExpanded] = useState(false);
-      const [orbPos, setOrbPos] = useState(null);
+      const [orbPos, setOrbPos] = useState(loadStoredOrbPos);
       const [padPos, setPadPos] = useState(null);
       const [padSize, setPadSize] = useState(null);
       const [rememberSkipStart, setRememberSkipStart] = useState(false);
@@ -501,10 +581,17 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         unmountedRef.current = false;
         const onHostHide = () => closePip();
-        if (typeof window !== 'undefined') window.addEventListener('pagehide', onHostHide);
+        const onResize = () => setOrbPos((prev) => (prev ? clampOrbPos(prev.left, prev.top) : prev));
+        if (typeof window !== 'undefined') {
+          window.addEventListener('pagehide', onHostHide);
+          window.addEventListener('resize', onResize);
+        }
         return () => {
           unmountedRef.current = true;
-          if (typeof window !== 'undefined') window.removeEventListener('pagehide', onHostHide);
+          if (typeof window !== 'undefined') {
+            window.removeEventListener('pagehide', onHostHide);
+            window.removeEventListener('resize', onResize);
+          }
           closePip();
         };
       }, [closePip]);
@@ -596,17 +683,20 @@ window.__ModuleLoader__.load({
         const sx = event.clientX, sy = event.clientY;
         const ox = sx - rect.left, oy = sy - rect.top;
         orbDraggedRef.current = false;
+        let latestPos = null;
         const onMove = (ev) => {
           if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 4) orbDraggedRef.current = true;
           if (!orbDraggedRef.current) return;
-          const left = Math.max(12, Math.min(window.innerWidth - rect.width - 12, ev.clientX - ox));
-          const top = Math.max(12, Math.min(window.innerHeight - rect.height - 12, ev.clientY - oy));
-          setOrbPos({ left, top });
+          latestPos = clampOrbPos(ev.clientX - ox, ev.clientY - oy);
+          setOrbPos(latestPos);
         };
         const onUp = () => {
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
           window.removeEventListener('pointercancel', onUp);
+          if (latestPos) {
+            try { if (typeof localStorage !== 'undefined') localStorage.setItem('mw.orbPos', JSON.stringify(latestPos)); } catch {}
+          }
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
@@ -698,27 +788,33 @@ window.__ModuleLoader__.load({
       !isPip && ['n', 's', 'w', 'se'].map((dir) => h('div', { key: dir, className: 'mw-pad-resize mw-pad-resize-' + dir, 'data-resize': dir,
         onPointerDown: (ev) => startResize(dir, ev) })),
       h('div', { className: 'mw-pad-head', onPointerDown: isPip ? undefined : startDrag },
-        h('strong', null, '会中速记'),
-        h(DualTelemetry, { meeting: live, compact: true }),
-        timing,
+        h('div', { className: 'mw-pad-title' },
+          h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
+          h('strong', null, '速记'),
+          timing,
+          h(DualTelemetry, { meeting: live, compact: true })),
         h('div', { className: 'mw-pad-head-actions' },
-          live && canPauseResume(live.status) && button(live.status === 'paused' ? '继续' : '暂停', {
+          live && canPauseResume(live.status) && h('button', {
+            type: 'button', className: 'mw-ico-btn', title: live.status === 'paused' ? '继续录音' : '暂停录音',
+            'aria-label': live.status === 'paused' ? '继续' : '暂停',
             disabled: Boolean(busy || pollError || recordingFault(live)),
             onClick: () => recorder.act(live.status === 'paused' ? 'resume' : 'pause'),
-          }),
-          live && canStop(live.status) && button('结束', {
-            className: 'mw-danger',
+          }, h(Icon, { name: live.status === 'paused' ? 'play' : 'pause', size: 12 })),
+          live && canStop(live.status) && h('button', {
+            type: 'button', className: 'mw-ico-btn mw-danger', title: '结束录音', 'aria-label': '结束',
             disabled: Boolean(busy === 'stop' || live.status === 'stopping' || state.queuedAction === 'stop'),
             onClick: () => recorder.act('stop'),
-          }),
-          !isPip && button('置顶', { className: 'mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', onClick: openPip }),
+          }, h(Icon, { name: 'stop', size: 11 })),
+          !isPip && h('button', { type: 'button', className: 'mw-ico-btn mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', 'aria-label': '置顶', onClick: openPip },
+            h(Icon, { name: 'pin', size: 13 })),
           isPip && button('收回', { onClick: closePip }),
-          button('最小化', { onClick: () => { recorder.setPadOpen(false); setExpanded(true); } }))),
+          h('button', { type: 'button', className: 'mw-ico-btn', title: '收回到悬浮控制条', 'aria-label': '最小化',
+            onClick: () => { recorder.setPadOpen(false); setExpanded(true); } }, h(Icon, { name: 'collapse', size: 13 })))),
       !isPip && pipNotice && h('div', { className: 'mw-orb-warning is-warn', role: 'status' },
         h('span', null, pipNotice), ' ', button('关闭', { onClick: () => setPipNotice('') })),
       noteError && h('div', { className: 'mw-orb-warning', role: 'alert' }, noteError),
       h(Notes, { key: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy), emptyText: '随手记下要点，点击内容可直接修改',
-        submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }));
+        footerHint: 'Enter 保存 · Alt+N 显隐', submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }));
 
       const renderCapsule = (isPip = false) => h('section', { id: isPip ? undefined : panelId, className: 'mw-orb-panel',
         hidden: !isPip && mode !== 'capsule', 'aria-label': '录音操作' },
@@ -727,13 +823,18 @@ window.__ModuleLoader__.load({
         live && recording(live.status)
           ? h('span', { className: 'mw-orb-cap-status', role: 'status' }, timing, h(DualTelemetry, { meeting: live }))
           : h('strong', { className: 'mw-orb-cap-label', role: 'status' }, status),
+        h('span', { className: 'mw-cap-sep', 'aria-hidden': true }),
         h(RecordControls, { state, onAction: recorder.act }),
-        recording(live?.status) && button(padOpen ? '收起速记' : '记手记', {
+        recording(live?.status) && h('button', { type: 'button',
           onClick: () => recorder.setPadOpen(!padOpen),
-        }),
-        button('打开会议', { onClick: () => openMeeting() }),
-        !isPip && button('桌面置顶', { className: 'mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', onClick: openPip }),
-        isPip ? button('收回应用内', { className: 'mw-orb-collapse', onClick: closePip }) : button('收起', { className: 'mw-orb-collapse', onClick: close })),
+        }, h(Icon, { name: 'note', size: 13 }), padOpen ? '收起速记' : '记手记'),
+        h('button', { type: 'button', className: 'mw-cap-ghost', onClick: () => openMeeting() },
+          h(Icon, { name: 'open', size: 13 }), '打开会议'),
+        !isPip && h('button', { type: 'button', className: 'mw-cap-ghost mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', onClick: openPip },
+          h(Icon, { name: 'pin', size: 13 }), '桌面置顶'),
+        isPip ? button('收回应用内', { className: 'mw-orb-collapse', onClick: closePip })
+          : h('button', { type: 'button', className: 'mw-orb-collapse', 'aria-label': '收起', title: '收起为微球', onClick: close },
+            h(Icon, { name: 'collapse', size: 13 }))),
       pipNotice && !isPip && h('div', { className: 'mw-orb-warning is-warn', role: 'status' },
         h('span', null, pipNotice), ' ', button('关闭', { onClick: () => setPipNotice('') })),
       problem && h('div', { className: 'mw-orb-warning' + (fatal ? '' : ' is-warn'), role: 'alert' },
@@ -741,22 +842,41 @@ window.__ModuleLoader__.load({
 
       const renderBubbles = () => [
         readyBubble && h('div', { key: 'ready', className: 'mw-orb-bubble', role: 'status' },
-          h('span', null, '纪要已生成：' + readyBubble.title),
-          button('查看纪要', { className: 'mw-primary', onClick: () => openMeeting(readyBubble.id) }),
-          button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() })),
+          h('div', { className: 'mw-bubble-head' },
+            h('span', { className: 'mw-bubble-dot is-ready', 'aria-hidden': true }),
+            h('span', { className: 'mw-bubble-title' }, '纪要已生成：' + readyBubble.title),
+            h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() },
+              h(Icon, { name: 'close', size: 12 }))),
+          h('div', { className: 'mw-bubble-foot' },
+            button('查看纪要', { className: 'mw-accent', onClick: () => openMeeting(readyBubble.id) }))),
         // Teams hint is advisory only: the primary action still opens the standard consent modal.
         !readyBubble && teamsPrompt && !live && h('div', {
           key: 'teams', className: 'mw-orb-bubble mw-orb-bubble-teams', role: 'status', 'data-teams-prompt': teamsPrompt.callId },
-        h('span', null, '检测到 Teams 正在开会'),
-        h('div', { className: 'mw-actions' },
-          button('开启双轨录音', { className: 'mw-primary', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
-          button('忽略', { 'data-teams-action': 'ignore', onClick: () => recorder.dismissTeams('call') }),
-          button('30 分钟内不提醒', { 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }),
-          button('×', { 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') }))),
+        h('div', { className: 'mw-bubble-head' },
+          h('span', { className: 'mw-bubble-dot', 'aria-hidden': true }),
+          h('span', { className: 'mw-bubble-title' }, '检测到 Teams 正在开会'),
+          h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') },
+            h(Icon, { name: 'close', size: 12 }))),
+        h('div', { className: 'mw-bubble-foot' },
+          button('开启双轨录音', { className: 'mw-accent', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
+          button('忽略', { className: 'mw-ghost', 'data-teams-action': 'ignore', onClick: () => recorder.dismissTeams('call') }),
+          button('30 分钟内不提醒', { className: 'mw-ghost', 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }))),
       ];
 
       const portal = pipWin && !pipWin.closed ? resolveCreatePortal() : null;
       const pipActive = Boolean(pipWin && !pipWin.closed && typeof portal === 'function');
+      const anchorStyle = !pipActive && orbPos ? (() => {
+        const w = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
+        const hgt = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
+        const isLeft = orbPos.left < w / 2;
+        const isTop = orbPos.top < hgt / 2;
+        return {
+          ...(isLeft ? { left: orbPos.left + 'px', right: 'auto', alignItems: 'flex-start' }
+            : { right: Math.max(12, w - orbPos.left - 48) + 'px', left: 'auto', alignItems: 'flex-end' }),
+          ...(isTop ? { top: orbPos.top + 'px', bottom: 'auto' }
+            : { bottom: Math.max(12, hgt - orbPos.top - 48) + 'px', top: 'auto' }),
+        };
+      })() : undefined;
       const pipSurface = pipActive ? portal(
         h('aside', { className: 'mw-float is-pip', 'data-meeting-recording-overlay': 'pip', 'data-status': phase,
           'aria-label': '桌面置顶录音控制',
@@ -770,6 +890,7 @@ window.__ModuleLoader__.load({
       ) : null;
 
       return h('aside', { className: 'mw-float', 'data-meeting-recording-overlay': '', 'data-status': phase,
+        style: anchorStyle,
         'aria-label': '应用内录音控制', onKeyDown: (event) => {
           if (event.key === 'Escape' && confirmAction) { event.stopPropagation(); recorder.cancelConfirm(); }
           else if (event.key === 'Escape' && expanded) { event.stopPropagation(); close(); }
@@ -787,7 +908,6 @@ window.__ModuleLoader__.load({
             renderCapsule(false),
             mode === 'orb' && h('button', { type: 'button', ref: orb,
               className: 'mw-orb' + (readyBubble || teamsPrompt ? ' is-ping' : '') + (live?.status === 'recording' ? ' is-live' : ''),
-              style: orbPos ? { position: 'fixed', left: orbPos.left + 'px', top: orbPos.top + 'px', right: 'auto', bottom: 'auto' } : undefined,
               'aria-expanded': expanded, 'aria-controls': panelId,
               'aria-label': status + ' · ' + (expanded ? '收起录音控制' : '展开录音控制'), title: problem || status,
               onPointerDown: startOrbDrag,
@@ -799,7 +919,10 @@ window.__ModuleLoader__.load({
             hasNotes && h('span', { className: 'mw-orb-note-dot', title: '已有会中速记', 'aria-hidden': true }),
             timing && h('span', { 'aria-hidden': true }, timing))),
           pipNotice && mode === 'orb' && h('div', { key: 'pipn', className: 'mw-orb-bubble', role: 'status' },
-            h('span', null, pipNotice), button('×', { 'aria-label': '关闭提示', onClick: () => setPipNotice('') })),
+            h('div', { className: 'mw-bubble-head' },
+              h('span', { className: 'mw-bubble-title' }, pipNotice),
+              h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提示', onClick: () => setPipNotice('') },
+                h(Icon, { name: 'close', size: 12 })))),
         ]);
     }
 
@@ -820,7 +943,7 @@ window.__ModuleLoader__.load({
       const [range, setRange] = useState('all');
       const [split, setSplit] = useState(false);
       const [seek, setSeek] = useState(null);
-      const [notice, setNotice] = useState('');
+      const [notice, setNotice] = useState(null);
       const [busy, setBusy] = useState('');
       const [settingsOpen, setSettingsOpen] = useState(false);
       const [config, setConfig] = useState(null);
@@ -830,16 +953,35 @@ window.__ModuleLoader__.load({
       const [importPct, setImportPct] = useState(null);
       const [preview, setPreview] = useState(false);
       const [regenOpen, setRegenOpen] = useState(false);
+      const [moreOpen, setMoreOpen] = useState(false);
+      const [optimisticApproved, setOptimisticApproved] = useState(null);
       const savedSettingsRef = useRef('');
       const regenRef = useRef(null);
       const moreRef = useRef(null);
+      const noticeTimerRef = useRef(null);
+      const reviewTargetRef = useRef(null);
+      const reviewFlushingRef = useRef(false);
       usePopoverDismiss(regenOpen, regenRef, useCallback(() => setRegenOpen(false), []));
+      usePopoverDismiss(moreOpen, moreRef, useCallback(() => setMoreOpen(false), []));
       const [, refreshFallback] = useState(0);
       const current = detail?.id === selected ? detail : history?.find((item) => item.id === selected);
       const artifact = current?.artifact;
       const live = recording(recordingState.live?.status) ? recordingState.live : null;
       const detailId = live && live.id !== selected ? live.id : null;
       const [padDetail, setPadDetail] = useState(null);
+
+      const clearNotice = useCallback(() => {
+        clearTimeout(noticeTimerRef.current);
+        setNotice(null);
+      }, []);
+      const showNotice = useCallback((msg, tone = 'info') => {
+        clearTimeout(noticeTimerRef.current);
+        if (!msg) { setNotice(null); return; }
+        setNotice({ text: msg, tone });
+        if (tone !== 'error') {
+          noticeTimerRef.current = setTimeout(() => setNotice(null), 3200);
+        }
+      }, []);
 
       const rpc = useCallback((endpoint, body = {}, signal) => call(ctx, endpoint, body, signal), [ctx]);
       const pass = useCallback(async (id, signal) => {
@@ -857,6 +999,7 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         lifeController.current = controller;
         return () => {
+          clearTimeout(noticeTimerRef.current);
           controller.abort();
           active.current?.abort();
         };
@@ -873,13 +1016,13 @@ window.__ModuleLoader__.load({
         async function poll() {
           if (!active.current) {
             try { await pass(selected, controller.signal); }
-            catch (error) { if (!controller.signal.aborted) setNotice(message(error)); }
+            catch (error) { if (!controller.signal.aborted) showNotice(message(error), 'error'); }
           }
           if (!controller.signal.aborted) timeout = setTimeout(poll, 2500);
         }
         poll();
         return () => { controller.abort(); clearTimeout(timeout); };
-      }, [selected, pass]);
+      }, [selected, pass, showNotice]);
 
       const listedStatus = history?.find((item) => item.id === selected)?.status;
       useEffect(() => {
@@ -929,7 +1072,7 @@ window.__ModuleLoader__.load({
             setConfig(value);
             savedSettingsRef.current = JSON.stringify(value?.settings ?? {});
           }
-        }).catch((error) => { if (!controller.signal.aborted) setNotice(message(error)); });
+        }).catch((error) => { if (!controller.signal.aborted) showNotice(message(error), 'error'); });
         rpc('status', {}, controller.signal).then((value) => {
           if (!controller.signal.aborted) { setSpeech(value); setSpeechError(''); }
         }).catch((error) => {
@@ -942,12 +1085,14 @@ window.__ModuleLoader__.load({
       }, [rpc, settingsOpen]);
 
       function select(id, nextTab = 'summary') {
-        if (id !== selected) { setDetail(null); setDetailError(''); }
+        if (id !== selected) { setDetail(null); setDetailError(''); setOptimisticApproved(null); reviewTargetRef.current = null; }
         setSelected(id);
         setTab(nextTab);
         setSplit(false);
         setSeek(null);
         setPreview(false);
+        setMoreOpen(false);
+        setRegenOpen(false);
         comparisonTrigger.current = null;
       }
 
@@ -966,9 +1111,9 @@ window.__ModuleLoader__.load({
         active.current = controller;
         generation.current++;
         setBusy(kind);
-        setNotice('');
+        clearNotice();
         try { return await work(controller.signal); }
-        catch (error) { if (!controller.signal.aborted) setNotice(message(error)); }
+        catch (error) { if (!controller.signal.aborted) showNotice(message(error), 'error'); }
         finally {
           if (active.current === controller) active.current = null;
           if (!controller.signal.aborted) setBusy('');
@@ -1036,7 +1181,7 @@ window.__ModuleLoader__.load({
         // Recording actions are serialized inside the recorder store, which owns busy/error
         // state. Routing them through run() dropped the click entirely whenever another
         // read was still in flight (for example right after switching pages).
-        setNotice('');
+        clearNotice();
         return Promise.resolve(recorder.act(action)).then(async (res) => {
           const id = typeof res === 'string' ? res : res?.id;
           if (!id) return res;
@@ -1045,7 +1190,7 @@ window.__ModuleLoader__.load({
           }
           await refresh(id, lifeController.current?.signal);
           return res;
-        }).catch((error) => { setNotice(message(error)); });
+        }).catch((error) => { showNotice(message(error), 'error'); });
       }
 
       function saveNote(id, value, noteId) {
@@ -1083,7 +1228,7 @@ window.__ModuleLoader__.load({
           const updated = await rpc('action_field', { id: selected, index, field, value }, signal);
           signal.throwIfAborted();
           setDetail(updated);
-          setNotice(field === 'owner' ? '已更新行动项负责人。' : '已更新行动项截止日期。');
+          showNotice(field === 'owner' ? '已更新行动项负责人。' : '已更新行动项截止日期。', 'success');
         });
       }
 
@@ -1092,20 +1237,62 @@ window.__ModuleLoader__.load({
           const updated = await rpc('speaker_map', { id: selected, speaker, mapped }, signal);
           signal.throwIfAborted();
           setDetail(updated);
-          setNotice(mapped ? `已将 ${speaker} 备注为 ${mapped}（原文只读未改）。` : `已恢复 ${speaker}。`);
+          showNotice(mapped ? `已将 ${speaker} 备注为 ${mapped}（原文只读未改）。` : `已恢复 ${speaker}。`, 'success');
         });
       }
 
+      const effectiveApproved = useMemo(() => (
+        optimisticApproved && optimisticApproved.id === selected && optimisticApproved.version === current?.version
+          ? optimisticApproved.items
+          : rows(current?.approved)
+      ), [optimisticApproved, selected, current?.version, current?.approved]);
+
+      function flushReviews() {
+        if (reviewFlushingRef.current) return;
+        reviewFlushingRef.current = true;
+        (async () => {
+          try {
+            while (reviewTargetRef.current && !lifeController.current?.signal?.aborted) {
+              const nextTarget = reviewTargetRef.current;
+              reviewTargetRef.current = null;
+              const updated = await rpc('review', {
+                id: nextTarget.id, version: nextTarget.version, approved: nextTarget.items,
+              }, lifeController.current?.signal);
+              if (lifeController.current?.signal?.aborted) return;
+              if (!reviewTargetRef.current) {
+                if (nextTarget.id === selected) {
+                  setDetail(updated);
+                  setOptimisticApproved(null);
+                }
+                if (fallback.current?.id === nextTarget.id) fallback.current = null;
+                showNotice('已保存审核结果。', 'success');
+              }
+            }
+          } catch (error) {
+            reviewTargetRef.current = null;
+            if (!lifeController.current?.signal?.aborted) {
+              setOptimisticApproved(null);
+              showNotice(message(error), 'error');
+            }
+          } finally {
+            reviewFlushingRef.current = false;
+            if (reviewTargetRef.current && !lifeController.current?.signal?.aborted) flushReviews();
+          }
+        })();
+      }
+
+      function commitApproved(nextList) {
+        if (!current || current.version == null || current.status !== 'ready') return;
+        const deduped = [...new Set(nextList)];
+        setOptimisticApproved({ id: selected, version: current.version, items: deduped });
+        reviewTargetRef.current = { id: selected, version: current.version, items: deduped };
+        flushReviews();
+      }
+
       function mark(itemId) {
-        const approved = new Set(rows(current.approved));
+        const approved = new Set(effectiveApproved);
         if (approved.has(itemId)) approved.delete(itemId); else approved.add(itemId);
-        run('review', async (signal) => {
-          const updated = await rpc('review', { id: selected, version: current.version, approved: [...approved] }, signal);
-          signal.throwIfAborted();
-          setDetail(updated);
-          if (fallback.current?.id === selected) fallback.current = null;
-          setNotice('已保存审核结果。');
-        });
+        commitApproved([...approved]);
       }
 
       function handoff() {
@@ -1127,8 +1314,8 @@ window.__ModuleLoader__.load({
       }
 
       function copy(value, label) {
-        navigator.clipboard?.writeText(value).then(() => setNotice(label), () => setNotice('无法访问剪贴板，请选中文本后手动复制。'))
-          ?? setNotice('无法访问剪贴板，请选中文本后手动复制。');
+        navigator.clipboard?.writeText(value).then(() => showNotice(label, 'success'), () => showNotice('无法访问剪贴板，请选中文本后手动复制。', 'error'))
+          ?? showNotice('无法访问剪贴板，请选中文本后手动复制。', 'error');
       }
 
       async function copyRich(targetArtifact) {
@@ -1140,19 +1327,19 @@ window.__ModuleLoader__.load({
               'text/plain': new Blob([plain], { type: 'text/plain' }),
             });
             await navigator.clipboard.write([item]);
-            setNotice('已复制富文本纪要（无时间戳）。');
+            showNotice('已复制富文本纪要（无时间戳）。', 'success');
             return;
           }
           if (navigator.clipboard) {
             await navigator.clipboard.writeText(plain);
-            setNotice('已复制纯净文本纪要（无时间戳）。');
+            showNotice('已复制纯净文本纪要（无时间戳）。', 'success');
             return;
           }
         } catch {}
         copy(plain, '已复制纯净文本纪要（无时间戳）。');
       }
 
-      function showSettings() { setNotice(''); setConfig(null); setSettingsOpen(true); }
+      function showSettings() { clearNotice(); setConfig(null); setSettingsOpen(true); }
       const closeSettings = () => {
         if (savedSettingsRef.current) {
           try {
@@ -1161,7 +1348,7 @@ window.__ModuleLoader__.load({
           } catch {}
         }
         setSettingsOpen(false);
-        setNotice('');
+        clearNotice();
       };
       const saveSettings = (overrideSettings, opts = {}) => run('settings', async (signal) => {
         if (opts?.partial && overrideSettings) {
@@ -1173,7 +1360,7 @@ window.__ModuleLoader__.load({
             savedSettingsRef.current = JSON.stringify({ ...prevSaved, ...overrideSettings });
             return { ...next, settings: draft };
           });
-          setNotice('已保存模板设置。');
+          showNotice('已保存模板设置。', 'success');
           return;
         }
         const s = overrideSettings ?? config.settings;
@@ -1196,7 +1383,7 @@ window.__ModuleLoader__.load({
         signal.throwIfAborted();
         savedSettingsRef.current = JSON.stringify(next?.settings ?? {});
         setConfig(next);
-        setNotice('已保存设置。');
+        showNotice('已保存设置。', 'success');
         rpc('teams_status', {}, signal).then((st) => {
           if (!signal.aborted) setTeamsStatus(st);
         }).catch(() => {});
@@ -1210,7 +1397,7 @@ window.__ModuleLoader__.load({
       const prepare = () => run('prepare', async (signal) => {
         const value = await rpc('prepare', {}, signal);
         signal.throwIfAborted(); setSpeech(value); setSpeechError('');
-        setNotice(['ready', 'standby'].includes(value.phase) ? '本机转写已就绪。' : '正在准备本机转写模型，请稍后查看状态。');
+        showNotice(['ready', 'standby'].includes(value.phase) ? '本机转写已就绪。' : '正在准备本机转写模型，请稍后查看状态。', 'info');
       });
 
       useEffect(() => {
@@ -1246,6 +1433,7 @@ window.__ModuleLoader__.load({
       const dated = useMemo(() => (history ?? []).filter((item) => range === 'all' || dayGroup(item.createdAt) === range), [history, range]);
       const matches = useHistorySearch(rpc, dated, search, detail);
       const canHandoff = current?.status === 'ready' && artifact && current.version != null;
+      const approvedCount = effectiveApproved.length;
       const hasSource = Boolean(current?.transcript || current?.tracks?.length);
       const keyPeople = resolvedPeople(config?.settings);
       const templateList = resolvedTemplates(config?.settings);
@@ -1255,124 +1443,203 @@ window.__ModuleLoader__.load({
         ...(live.id === selected ? current : {}), ...live };
       const renderRecordControls = () => h(RecordControls, { state: recordingState, onAction: record, disabled: Boolean(busy) });
       const recordProblem = recordingState.actionError || recordingState.pollError || recordingWarning(live);
-      const minutes = () => h(Minutes, { key: selected, artifact, version: current.version, approved: rows(current.approved), locked: !!busy || !canHandoff, mark,
+      const minutes = () => h(Minutes, { key: selected, artifact, version: current.version, approved: effectiveApproved, locked: !!busy || !canHandoff, mark, onToggleAll: commitApproved,
         keyPeople, onUpdateField: updateActionField,
         evidence: (event, stamp, source) => source === 'user_note' ? changeTab('notes') : target(event, stamp) });
 
       const dirtySettings = Boolean(settingsOpen && config?.settings && savedSettingsRef.current && JSON.stringify(config.settings) !== savedSettingsRef.current);
       const isPreparingSpeech = speech?.phase === 'preparing';
-      const closeMore = () => { if (moreRef.current) moreRef.current.open = false; };
+      const closeMore = () => setMoreOpen(false);
+      const noteCount = rows(current?.notes).length;
+      const hasUnsyncedNotes = notesDifferFromArtifact(current?.notes, artifact);
       return h('div', { className: 'mw-root', 'data-meeting-workspace': '' }, h('style', null, CSS),
-        settingsOpen ? h(Settings, { config, setConfig, close: closeSettings, save: saveSettings, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty: dirtySettings, busy, notice }) :
+        settingsOpen ? h(Settings, { config, setConfig, close: closeSettings, save: saveSettings, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty: dirtySettings, busy, notice, onDismissNotice: clearNotice, onLocalNotice: showNotice }) :
           h('div', { className: 'mw-shell' },
             h('aside', { className: 'mw-rail', 'aria-label': '会议历史' },
               h('div', { className: 'mw-rail-head' },
                 h('div', { className: 'mw-row' }, h('h2', null, TITLE), h('div', { className: 'mw-actions' },
-                  button(importPct != null ? `导入 ${importPct}%` : '+ 导入', { disabled: !!busy, onClick: () => input.current?.click() }),
-                  button('设置', { disabled: !!busy, title: '会议助手设置', onClick: showSettings }))),
+                  h('button', { type: 'button', className: 'mw-import-btn', disabled: !!busy, onClick: () => input.current?.click(),
+                    style: importPct != null ? { '--mw-pct': importPct + '%' } : undefined },
+                    importPct == null && h(Icon, { name: 'plus', size: 13 }),
+                    importPct != null ? `导入 ${importPct}%` : '导入'),
+                  h('button', { type: 'button', className: 'mw-ghost', disabled: !!busy, title: '会议助手设置', 'aria-label': '设置', onClick: showSettings },
+                    h(Icon, { name: 'settings', size: 14 })))),
                 h('input', { type: 'file', name: 'meetingImport', hidden: true, accept: '.wav,.mp3,.m4a,.mp4,.webm,.txt,.md', ref: input, onChange: importMeeting }),
                 live ? h('div', { className: 'mw-recording', 'data-status': recordingFault(live) ? 'error' : live.status },
-                  h('div', { className: 'mw-row' }, button(recordingFault(live) ? '录音异常' : STATUS[live.status],
-                    { onClick: () => select(live.id, 'notes'), disabled: !!busy }),
-                    h(Elapsed, { meeting: recordDetail, freeze: Boolean(recordingState.pollError) }),
-                    button(recordingState.padOpen ? '收起速记' : '记手记', { onClick: () => recorder.setPadOpen(!recordingState.padOpen) })),
+                  h('div', { className: 'mw-row' },
+                    h('button', { type: 'button', className: 'mw-rec-status-btn', onClick: () => select(live.id, 'notes'), disabled: !!busy },
+                      h('span', { className: 'mw-rec-dot', 'aria-hidden': true }),
+                      recordingFault(live) ? '录音异常' : STATUS[live.status]),
+                    h('div', { className: 'mw-actions' },
+                      h(Elapsed, { meeting: recordDetail, freeze: Boolean(recordingState.pollError) }),
+                      h('button', { type: 'button', className: 'mw-rec-note-btn', onClick: () => recorder.setPadOpen(!recordingState.padOpen) },
+                        h(Icon, { name: 'note', size: 12 }), recordingState.padOpen ? '收起' : '速记'))),
                   h(DualTelemetry, { meeting: recordDetail }),
                   renderRecordControls())
                   : recordingState.busy === 'start' || recordingState.live?.status === 'starting'
-                    ? h('small', { role: 'status' }, '正在开始录音…') : renderRecordControls(),
+                    ? h('small', { className: 'mw-muted', role: 'status' }, '正在开始录音…') : renderRecordControls(),
                 recordProblem && h('small', { className: 'mw-error', role: 'status' }, recordProblem),
-                h('input', { type: 'search', className: 'mw-search', placeholder: '搜索标题、纪要或原文…', 'aria-label': '搜索会议',
-                  value: query, onChange: (event) => setQuery(event.currentTarget.value) }),
+                h('div', { className: 'mw-search-wrap' },
+                  h(Icon, { name: 'search', size: 13 }),
+                  h('input', { type: 'search', className: 'mw-search', placeholder: '搜索标题、纪要或原文…', 'aria-label': '搜索会议',
+                    value: query, onChange: (event) => setQuery(event.currentTarget.value) })),
                 h('div', { className: 'mw-dates', 'aria-label': '按日期筛选' }, DATES.map(([id, label]) => button(label, {
                   key: id, 'aria-pressed': range === id, onClick: () => setRange(id),
                 })))),
-              h('ul', { className: 'mw-history' }, matches.items.length ? matches.items.map((item) => {
-                const prog = item.processingProgress;
-                const progLabel = prog && prog.total > 0 ? ` (${prog.completed}/${prog.total})` : '';
-                return h('li', { key: item.id },
-                  button(h('span', null, h('strong', null, meetingTitle(item)), h('small', null, dateLabel(item.createdAt), ' · ', (STATUS[item.status] ?? item.status) + progLabel, item.warning ? h('span', { className: 'mw-row-warn', title: item.warning }, ' · ⚠ 注意') : null)), {
-                    className: 'mw-meeting', 'data-meeting-id': item.id, 'aria-current': item.id === selected ? 'true' : undefined,
-                    disabled: !!busy, onClick: () => { setNotice(''); select(item.id); },
-                  }));
-              }) : h('li', { className: 'mw-muted', role: 'status' }, !history ? '正在读取会议历史…' : matches.pending ? '正在搜索纪要和原文…'
+              h('ul', { className: 'mw-history' }, matches.items.length ? (() => {
+                let lastGroup = '';
+                const nodes = [];
+                for (const item of matches.items) {
+                  const grp = dayGroup(item.createdAt);
+                  if (range === 'all' && grp !== lastGroup) {
+                    lastGroup = grp;
+                    nodes.push(h('li', { key: 'grp-' + grp, className: 'mw-group-hd', 'aria-hidden': true }, DAY_GROUP_LABELS[grp] || grp));
+                  }
+                  const prog = item.processingProgress;
+                  const progLabel = prog && prog.total > 0 ? ` ${prog.completed}/${prog.total}` : '';
+                  const isProc = processing(item.status);
+                  const isRec = recording(item.status);
+                  const isFail = item.status === 'failed';
+                  const showStatus = item.status && item.status !== 'ready';
+                  const pct = prog && Number.isFinite(prog.percent) ? prog.percent : null;
+                  nodes.push(h('li', { key: item.id },
+                    h('button', {
+                      type: 'button', className: 'mw-meeting' + (isProc ? ' is-proc' : ''), 'data-meeting-id': item.id,
+                      'aria-current': item.id === selected ? 'true' : undefined,
+                      title: dateLabel(item.createdAt),
+                      disabled: !!busy, onClick: () => { clearNotice(); select(item.id); },
+                    },
+                    h('strong', null, meetingTitle(item)),
+                    h('small', { className: 'mw-meeting-meta' },
+                      h('span', { className: 'mw-clock' }, shortDateLabel(item.createdAt)),
+                      showStatus && h('span', { className: 'mw-status-pill' + (isRec ? ' is-live' : isFail ? ' is-err' : isProc ? ' is-proc' : '') },
+                        h('i', { className: 'mw-status-dot', 'aria-hidden': true }),
+                        (STATUS[item.status] ?? item.status) + progLabel),
+                      item.warning && h('span', { className: 'mw-row-warn', title: item.warning },
+                        h('i', { className: 'mw-warn-dot', 'aria-hidden': true }), '异常')),
+                    isProc && h('span', { className: 'mw-row-prog' + (pct == null ? ' is-indet' : ''), 'aria-hidden': true },
+                      h('span', { style: pct != null ? { width: Math.max(8, pct) + '%' } : undefined })))));
+                }
+                return nodes;
+              })() : h('li', { className: 'mw-history-empty mw-muted', role: 'status' }, !history ? '正在读取会议历史…' : matches.pending ? '正在搜索纪要和原文…'
                 : history.length ? '没有匹配的会议' : '暂无会议'))),
-            h('div', { className: 'mw-detail-wrap', onKeyDown: (event) => { if (event.key === 'Escape' && split) { event.stopPropagation(); closeSplit(); } } },
+            h('div', { className: 'mw-detail-wrap', onKeyDown: (event) => {
+              if (event.key === 'Escape' && preview) { event.stopPropagation(); setPreview(false); }
+              else if (event.key === 'Escape' && split) { event.stopPropagation(); closeSplit(); }
+            } },
               h('section', { className: 'mw-stage', 'aria-label': '会议详情' },
+                h(Toast, { notice, onDismiss: clearNotice }),
                 current && h('header', { className: 'mw-header' },
                   h('div', { className: 'mw-header-row' }, h('div', { className: 'mw-header-meta-wrap' },
                     h('h1', null, meetingTitle(current)),
                     h('div', { className: 'mw-muted mw-meta-line' },
-                      h('span', null, [dateLabel(current.createdAt), STATUS[current.status],
+                      h('span', { className: 'mw-clock' }, [dateLabel(current.createdAt), current.status !== 'ready' ? STATUS[current.status] : '',
                         current.processingProgress?.total > 0 ? `${current.processingProgress.completed}/${current.processingProgress.total}` : ''].filter(Boolean).join(' · ')),
-                      (artifact || hasSource) && button((artifact?.template_name || SCENES[artifact?.scene_type] || '通用纪要') + ' ▾', {
-                        className: 'mw-tpl-btn', 'data-popover-trigger': 'tpl', title: '切换纪要模板重新生成', disabled: !!busy || !hasSource,
-                        onClick: () => setRegenOpen((open) => !open) })),
+                      (artifact || hasSource) && h('button', {
+                        type: 'button', className: 'mw-tpl-btn', 'data-popover-trigger': 'tpl', title: '切换纪要模板重新生成', disabled: !!busy || !hasSource,
+                        onClick: () => { setMoreOpen(false); setRegenOpen((open) => !open); },
+                      }, artifact?.template_name || SCENES[artifact?.scene_type] || '通用纪要', h(Icon, { name: 'chevronDown', size: 12 }))),
                     regenOpen && h('div', { ref: regenRef, className: 'mw-pop-menu', role: 'menu', 'aria-label': '切换纪要模板' },
                       h('div', { className: 'mw-pop-title' }, '切换模板重新生成'),
                       templateList.map((tpl) => button(tpl.name + (tpl.isDefaultFallback ? '（默认）' : ''), {
                         key: tpl.id, role: 'menuitem',
                         onClick: () => retry({ templateId: tpl.id, templateName: tpl.name, templateSource: 'manual' }),
                       })),
-                      button('取消', { onClick: () => setRegenOpen(false) }))),
+                      button('取消', { className: 'mw-pop-cancel', onClick: () => setRegenOpen(false) }))),
                     h('div', { className: 'mw-actions' },
-                      artifact && button('复制纪要', { onClick: () => copyRich(artifact) }),
-                      button('继续对话', { className: 'mw-accent', disabled: !!busy || !canHandoff,
-                        title: '将勾选的「决策 / 行动项」放入普通对话草稿，不会自动发送', onClick: handoff }),
-                      (artifact || hasSource) && h('details', { className: 'mw-more', ref: moreRef }, h('summary', { 'aria-label': '更多操作' }, '···'),
-                        h('div', null,
+                      artifact && h('button', { type: 'button', onClick: () => copyRich(artifact) },
+                        h(Icon, { name: 'copy', size: 13 }), '复制纪要'),
+                      h('button', {
+                        type: 'button', className: 'mw-accent', 'aria-label': '继续对话',
+                        disabled: !!busy || !canHandoff || approvedCount === 0,
+                        title: approvedCount === 0 ? '请先在下方勾选至少一条「决策 / 行动项」' : '将勾选的已核验事实带入新会话草稿，不会自动发送',
+                        onClick: handoff,
+                      }, h(Icon, { name: 'chat', size: 13 }), '继续对话',
+                        approvedCount > 0 && h('span', { className: 'mw-count-pill', 'aria-hidden': true }, approvedCount)),
+                      (artifact || hasSource) && h('div', { className: 'mw-more' },
+                        h('button', {
+                          type: 'button', className: 'mw-ico-btn', 'aria-label': '更多操作', 'aria-expanded': moreOpen,
+                          'data-popover-trigger': 'more', onClick: () => { setRegenOpen(false); setMoreOpen((open) => !open); },
+                        }, h(Icon, { name: 'more', size: 15 })),
+                        moreOpen && h('div', { ref: moreRef, className: 'mw-pop-menu mw-pop-right', role: 'menu', 'aria-label': '更多操作' },
                           artifact && button('预览富文本输出效果', { onClick: () => { closeMore(); setPreview((open) => !open); } }),
                           artifact && button('复制纯净文本（无时间戳）', { onClick: () => { closeMore(); copy(cleanMinutes(artifact), '已复制纯净文本纪要（无时间戳）。'); } }),
+                          (artifact && (current.tracks?.length > 0 || current.transcript)) && h('div', { className: 'mw-pop-sep', role: 'separator' }),
                           artifact && button('切换模板重新生成', { disabled: !!busy || !canHandoff, onClick: () => { closeMore(); setRegenOpen(true); } }),
                           current.tracks?.length > 0 && button('应用术语表重新转写', { disabled: !!busy, onClick: () => { closeMore(); retry({ retranscribe: true }); } }),
                           current.transcript && button('导出转写原文 (.txt)', { onClick: () => { closeMore(); download(current.transcript, meetingTitle(current)); } }))))),
                   h('div', { className: 'mw-header-row mw-tabrow' },
-                    h('div', { role: 'tablist', 'aria-label': '会议内容', className: 'mw-tabs' }, TABS.map(([id, label], index) => button(label, {
-                      key: id, id: uid + '-' + id, role: 'tab', 'aria-selected': tab === id, 'aria-controls': uid + '-body',
+                    h('div', { role: 'tablist', 'aria-label': '会议内容', className: 'mw-tabs' }, TABS.map(([id, label], index) => h('button', {
+                      type: 'button',
+                      key: id, id: uid + '-' + id, role: 'tab', 'aria-label': label, 'aria-selected': tab === id, 'aria-controls': uid + '-body',
                       tabIndex: tab === id ? 0 : -1, ref: (node) => { tabButtons.current[index] = node; }, onClick: () => changeTab(id),
                       onKeyDown: (event) => {
                         const next = ({ ArrowRight: (index + 1) % TABS.length, ArrowLeft: (index + TABS.length - 1) % TABS.length,
                           Home: 0, End: TABS.length - 1 })[event.key];
                         if (next !== undefined) { event.preventDefault(); changeTab(TABS[next][0]); tabButtons.current[next]?.focus(); }
                       },
-                    }))),
-                    tab !== 'transcript' && button('分栏对照', { disabled: !hasSource, 'aria-expanded': split, onClick: (event) => {
-                      if (split) closeSplit(); else { comparisonTrigger.current = event.currentTarget; setSeek(null); setSplit(true); }
-                    } }))),
-                notice && h('div', { className: 'mw-notice', role: 'status' }, notice),
+                    }, label, id === 'notes' && noteCount > 0 && h('span', { className: 'mw-tab-badge', 'aria-hidden': true }, noteCount)))),
+                    tab !== 'transcript' && h('button', {
+                      type: 'button', className: 'mw-split-toggle' + (split ? ' is-active' : ''),
+                      'aria-label': '分栏对照', disabled: !hasSource, 'aria-expanded': split, onClick: (event) => {
+                        if (split) closeSplit(); else { comparisonTrigger.current = event.currentTarget; setSeek(null); setSplit(true); }
+                      },
+                    }, h(Icon, { name: 'split', size: 13 }), '分栏对照'))),
                 h('div', { className: 'mw-scroll' }, h('div', { className: 'mw-reading', id: uid + '-body', role: current ? 'tabpanel' : undefined,
                   'aria-labelledby': current ? uid + '-' + tab : undefined },
-                  !current ? h('div', { className: 'mw-card mw-empty' }, h('strong', null, '整理一次会议'),
-                    h('div', { className: 'mw-muted' }, '开始录音，或导入录音 / 转写文件。'),
-                    h('div', { className: 'mw-actions', style: { justifyContent: 'center', marginTop: '8px' } },
-                      !live && button('开始录音', { className: 'mw-primary', disabled: !!busy || !recordingState.ready || Boolean(recordingState.pollError), onClick: () => record('start') }),
-                      button('导入文件', { disabled: !!busy, onClick: () => input.current?.click() }))) : null,
-                  detailError && h('div', { className: 'mw-card mw-error', role: 'alert' }, detailError),
-                  current?.warning && h('div', { className: 'mw-card mw-error', role: 'status' }, current.warning),
-                  current?.status === 'failed' && h('div', { className: 'mw-card mw-error', role: 'alert' }, h('strong', null, '处理失败'),
+                  !current ? h('div', { className: 'mw-empty-hero' },
+                    h('div', { className: 'mw-empty-icon' }, h(MeetingIcon, { size: 22 })),
+                    h('strong', null, '整理一次会议'),
+                    h('p', { className: 'mw-muted' }, '双轨录音或导入音视频与文字稿，沉淀可溯源的会议结论与工作上下文。'),
+                    h('div', { className: 'mw-actions' },
+                      !live && h('button', { type: 'button', className: 'mw-primary', disabled: !!busy || !recordingState.ready || Boolean(recordingState.pollError), onClick: () => record('start') },
+                        h(Icon, { name: 'mic', size: 14 }), '开始录音'),
+                      h('button', { type: 'button', disabled: !!busy, onClick: () => input.current?.click() },
+                        h(Icon, { name: 'plus', size: 13 }), '导入文件'))) : null,
+                  detailError && h('div', { className: 'mw-banner is-err', role: 'alert' }, h(Icon, { name: 'alert', size: 15 }), h('span', null, detailError)),
+                  current?.warning && h('div', { className: 'mw-banner is-warn', role: 'status' }, h(Icon, { name: 'alert', size: 15 }), h('span', null, current.warning)),
+                  current?.status === 'failed' && h('div', { className: 'mw-card mw-error-card', role: 'alert' }, h('strong', null, '处理失败'),
                     current.error && h('p', null, typeof current.error === 'string' ? current.error : message(current.error)),
                     h('div', { className: 'mw-actions' }, button('重试处理', { onClick: retry, disabled: !!busy }), button('检查设置', { onClick: showSettings, disabled: !!busy }))),
-                  busy === 'import' && h('p', { role: 'status' }, '正在导入会议…'),
-                  current?.status === 'stopping' && h('div', { className: 'mw-card mw-empty', role: 'status' },
-                    h('strong', null, '正在停止录音并保存音频…'), h('span', { className: 'mw-muted' }, '请稍候，完成后将自动进入转写与纪要队列。')),
-                  current && processing(current.status) && h('div', { className: 'mw-card mw-empty', role: 'status' },
-                    h('strong', null, STATUS[current.status] + '…'), h('span', { className: 'mw-muted' }, '你可以先查看会中手记或其他会议。')),
+                  busy === 'import' && h('p', { className: 'mw-muted', role: 'status' }, '正在导入会议…'),
+                  current?.status === 'stopping' && h('div', { className: 'mw-card mw-state-card', role: 'status' },
+                    h('strong', null, '正在停止录音并保存音频…'),
+                    h('span', { className: 'mw-muted' }, '请稍候，完成后将自动进入转写与纪要队列。'),
+                    h('div', { className: 'mw-progress-track is-indet', 'aria-hidden': true }, h('div'))),
+                  current && processing(current.status) && h('div', { className: 'mw-card mw-state-card', role: 'status' },
+                    h('strong', null, STATUS[current.status] + (current.processingProgress?.total > 0 ? ` (${current.processingProgress.completed}/${current.processingProgress.total})` : '…')),
+                    h('span', { className: 'mw-muted' }, '后台处理中，你可以先记录或查看会中手记，完成后浮球将主动提醒。'),
+                    h('div', { className: 'mw-progress-track' + (Number.isFinite(current.processingProgress?.percent) ? '' : ' is-indet'), 'aria-hidden': true },
+                      h('div', { style: Number.isFinite(current.processingProgress?.percent) ? { width: Math.max(8, current.processingProgress.percent) + '%' } : undefined }))),
                   current && tab === 'summary' && (artifact ? minutes() : !processing(current.status) && current.status !== 'failed' &&
                     h('p', { className: 'mw-muted' }, detail?.id === selected ? '暂无会议纪要。' : '正在读取会议详情…')),
                   current && tab === 'notes' && h(Notes, { key: selected, notes: rows(current.notes), submit: (value, noteId) => saveNote(selected, value, noteId),
                     busy: !!busy || detail?.id !== selected, jump: hasSource ? target : null,
+                    dirtySync: hasUnsyncedNotes,
                     onSync: current?.transcript && !processing(current?.status) ? retry : null }),
                   current && tab === 'transcript' && playback(),
-                  preview && artifact && h('div', { className: 'mw-card' }, h('div', { className: 'mw-row' }, h('strong', null, '富文本纪要预览'),
-                    h('div', { className: 'mw-actions' },
-                      button('复制富文本', { className: 'mw-accent', onClick: () => copyRich(artifact) }),
-                      button('关闭预览', { onClick: () => setPreview(false) }))),
-                    h('div', { className: 'mw-richtext-preview', dangerouslySetInnerHTML: { __html: buildCleanOutputs(artifact).html } })),
                   fallback.current?.id === selected && h('div', { className: 'mw-card' }, h('p', null, '对话草稿未确认写入。你可以手动复制后粘贴到对话中。'),
                     button('复制对话草稿', { onClick: () => copy(fallback.current.prompt, '已复制对话草稿。') }),
                     h('textarea', { readOnly: true, rows: 4, 'aria-label': '对话草稿', value: fallback.current.prompt }))))),
+              preview && artifact && h('div', { className: 'mw-modal-mask', role: 'dialog', 'aria-modal': 'true', 'aria-label': '富文本纪要预览',
+                onClick: (event) => { if (event.target === event.currentTarget) setPreview(false); } },
+                h('div', { className: 'mw-modal-box mw-modal-wide' },
+                  h('div', { className: 'mw-row' },
+                    h('div', null,
+                      h('strong', null, '富文本纪要预览'),
+                      h('div', { className: 'mw-muted' }, '已自动剔除原文时间戳，可直接粘贴至邮件 / 文档 / IM')),
+                    h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': '关闭预览', onClick: () => setPreview(false) },
+                      h(Icon, { name: 'close', size: 14 }))),
+                  h('div', { className: 'mw-richtext-preview', dangerouslySetInnerHTML: { __html: buildCleanOutputs(artifact).html } }),
+                  h('div', { className: 'mw-modal-actions' },
+                    button('关闭预览', { onClick: () => setPreview(false) }),
+                    h('button', { type: 'button', className: 'mw-accent', onClick: () => copyRich(artifact) },
+                      h(Icon, { name: 'copy', size: 13 }), '复制富文本')))),
               split && current && h('div', { className: 'mw-split-backdrop', onClick: closeSplit, 'aria-hidden': 'true' }),
               split && current && h('aside', { className: 'mw-split', 'aria-label': '分栏对照' },
-                h('div', { className: 'mw-split-head mw-row' }, h('strong', null, '转写原文与原声'), button('关闭', { onClick: closeSplit, 'aria-label': '关闭分栏对照' })),
+                h('div', { className: 'mw-split-head mw-row' }, h('strong', null, '转写原文与原声'),
+                  h('button', { type: 'button', className: 'mw-ico-btn', onClick: closeSplit, 'aria-label': '关闭分栏对照', title: '关闭分栏 (Esc)' },
+                    h(Icon, { name: 'close', size: 14 }))),
                 h('div', { className: 'mw-scroll mw-split-body' }, playback())))));
     }
 
@@ -1383,6 +1650,17 @@ window.__ModuleLoader__.load({
       return Number.isNaN(+date) ? '' : date.toLocaleString('zh-CN', {
         year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
       });
+    }
+    function shortDateLabel(value) {
+      if (value == null) return '';
+      const date = new Date(value);
+      if (Number.isNaN(+date)) return '';
+      const hm = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+      const grp = dayGroup(value);
+      if (grp === 'today') return hm;
+      if (grp === 'yesterday') return '昨天 ' + hm;
+      const md = date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
+      return md + ' ' + hm;
     }
     function dayGroup(value) {
       if (value == null) return 'earlier';
@@ -1457,15 +1735,23 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'mw-clock' }, Number.isFinite(base) ? clock(ms / 1000) : '—:—');
     }
 
-    function Minutes({ artifact, version, approved, locked, mark, evidence, keyPeople = [], onUpdateField }) {
+    function Minutes({ artifact, version, approved, locked, mark, onToggleAll, evidence, keyPeople = [], onUpdateField }) {
       const [pop, setPop] = useState(null);
       const [custom, setCustom] = useState('');
       const popRef = useRef(null);
       usePopoverDismiss(pop ? JSON.stringify(pop) : '', popRef, useCallback(() => setPop(null), []));
       const sections = [
-        ['摘要', rows(artifact.executive_summary), null], ['决策', rows(artifact.decisions), 'd'],
-        ['行动项', rows(artifact.action_items), 'a'], ['未决问题', rows(artifact.open_questions), null],
+        ['摘要', rows(artifact.executive_summary), null, 'mw-sec-summary'],
+        ['决策', rows(artifact.decisions), 'd', 'mw-sec-decisions'],
+        ['行动项', rows(artifact.action_items), 'a', 'mw-sec-actions'],
+        ['未决问题', rows(artifact.open_questions), null, 'mw-sec-questions'],
       ];
+      const allIds = [
+        ...sections[1][1].map((_, i) => 'd:' + i),
+        ...sections[2][1].map((_, i) => 'a:' + i),
+      ];
+      const totalReviewable = allIds.length;
+      const allSelected = totalReviewable > 0 && approved.length >= totalReviewable;
       function openPop(idx, field) { setCustom(''); setPop({ idx, field }); }
       function applyField(idx, field, val) {
         const clean = text(val).trim();
@@ -1476,12 +1762,19 @@ window.__ModuleLoader__.load({
       const dueOpts = ['今天下班前', '明天', '本周五', '下周一', '待确认'];
       return h('div', { className: 'mw-minutes' },
         h('div', { className: 'mw-review-bar' },
-          h('span', null, '已审核 ' + approved.length + ' / ' + (sections[1][1].length + sections[2][1].length) + (version != null ? ' · 版本 ' + version : '')),
-          h('span', { className: 'mw-muted' }, '勾选下方「决策 / 行动项」作为已确认事实，点「继续对话」时仅带入已勾选项')),
-        sections.map(([name, items, prefix]) => h('section', { key: name }, h('h2', null, name),
+          h('div', { className: 'mw-review-stat' },
+            h('span', { className: 'mw-clock mw-review-count' }, '已审核 ' + approved.length + ' / ' + totalReviewable),
+            version != null && h('span', { className: 'mw-muted mw-clock' }, 'v' + version),
+            h('span', { className: 'mw-muted mw-review-hint' }, '勾选确认事实后，点右上角「继续对话」带入新会话')),
+          totalReviewable > 0 && onToggleAll && button(allSelected ? '清空已选' : '全选事实', {
+            className: 'mw-ghost mw-review-toggle', disabled: locked,
+            onClick: () => onToggleAll(allSelected ? [] : allIds),
+          })),
+        sections.map(([name, items, prefix, secClass]) => h('section', { key: name, className: secClass }, h('h2', null, name),
           items.length ? h('ul', null, items.map((item, idx) => {
             if (typeof item === 'string') return h('li', { key: idx }, item);
             const id = prefix && prefix + ':' + idx;
+            const isApproved = Boolean(id && approved.includes(id));
             const stamp = item.evidence_timestamp;
             const start = text(stamp).split(/\s*[-–—]\s*/)[0];
             const statement = item.statement || item.task || item.question;
@@ -1489,10 +1782,10 @@ window.__ModuleLoader__.load({
             const dueVal = item.due_date || '待确认';
             const showOwnerPop = pop?.idx === idx && pop?.field === 'owner';
             const showDuePop = pop?.idx === idx && pop?.field === 'due_date';
-            return h('li', { key: idx },
-              id ? h('label', { className: 'mw-review-label' }, h('input', { type: 'checkbox', checked: approved.includes(id),
+            return h('li', { key: idx, className: isApproved ? 'is-approved' : undefined },
+              id ? h('label', { className: 'mw-review-label' }, h('input', { type: 'checkbox', checked: isApproved,
                 disabled: locked, onChange: () => mark(id), 'aria-label': '审核：' + statement }), h('span', null, statement)) : statement,
-              item.context && h('div', { className: 'mw-muted' }, item.context),
+              item.context && h('div', { className: 'mw-muted mw-item-context' }, item.context),
               (item.task || stamp) && h('div', { className: 'mw-item-meta' },
                 item.task && h('span', { className: 'mw-inline-wrap' },
                   button('负责人：' + ownerVal, { className: 'mw-chip' + (ownerVal === '待确认' ? ' warn' : ''), 'data-popover-trigger': 'owner',
@@ -1504,7 +1797,7 @@ window.__ModuleLoader__.load({
                       h('input', { value: custom, placeholder: '自定义姓名…', onChange: (e) => setCustom(e.currentTarget.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') applyField(idx, 'owner', custom); if (e.key === 'Escape') setPop(null); } }),
                       button('确定', { onClick: () => applyField(idx, 'owner', custom) }),
-                      button('×', { onClick: () => setPop(null) })))),
+                      h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': '关闭', onClick: () => setPop(null) }, h(Icon, { name: 'close', size: 12 }))))),
                 item.task && h('span', { className: 'mw-inline-wrap' },
                   button('截止：' + dueVal, { className: 'mw-chip' + (dueVal === '待确认' ? ' warn' : ''), 'data-popover-trigger': 'due',
                     disabled: locked || !onUpdateField, onClick: () => showDuePop ? setPop(null) : openPop(idx, 'due_date') }),
@@ -1515,13 +1808,13 @@ window.__ModuleLoader__.load({
                       h('input', { value: custom, placeholder: '如：12月10日', onChange: (e) => setCustom(e.currentTarget.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') applyField(idx, 'due_date', custom); if (e.key === 'Escape') setPop(null); } }),
                       button('确定', { onClick: () => applyField(idx, 'due_date', custom) }),
-                      button('×', { onClick: () => setPop(null) })))),
+                      h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': '关闭', onClick: () => setPop(null) }, h(Icon, { name: 'close', size: 12 }))))),
                 stamp && (secondsOf(start) !== null || item.evidence_source === 'user_note'
-                  ? button(stamp, { className: 'mw-stamp', title: '查看证据', onClick: (event) => evidence(event, start, item.evidence_source) })
-                  : h('span', { className: 'mw-muted' }, stamp))));
-          })) : h('p', { className: 'mw-muted' }, prefix === 'd' && artifact.explicit_empty_reason || '暂无'))));
+                  ? button(stamp, { className: 'mw-stamp mw-stamp-end', title: '查看证据', onClick: (event) => evidence(event, start, item.evidence_source) })
+                  : h('span', { className: 'mw-muted mw-stamp-end' }, stamp))));
+          })) : h('p', { className: 'mw-muted mw-sec-empty' }, (prefix === 'd' && cleanEmptyReason(artifact.explicit_empty_reason)) || '暂无'))));
     }
-    function Notes({ notes, submit, busy, jump, onSync, emptyText = '暂无会中手记。' }) {
+    function Notes({ notes, submit, busy, jump, onSync, dirtySync = true, footerHint = '', emptyText = '暂无会中手记。' }) {
       const [draft, setDraft] = useState('');
       const [editId, setEditId] = useState(null);
       const [editText, setEditText] = useState('');
@@ -1549,9 +1842,9 @@ window.__ModuleLoader__.load({
         Promise.resolve(submit(clean, noteId)).then((saved) => { if (saved) { setEditId(null); setEditText(''); } }, () => {});
       }
       return h('div', { className: 'mw-notes mw-card' },
-        onSync && notes.length > 0 && h('div', { className: 'mw-notes-bar' },
-          h('span', { className: 'mw-muted' }, '手记与转写原文隔离保存，可随时融合进纪要'),
-          button('根据最新手记更新纪要', { className: 'mw-accent', disabled: busy, onClick: onSync })),
+        onSync && notes.length > 0 && h('div', { className: 'mw-notes-bar' + (dirtySync ? ' is-dirty' : '') },
+          h('span', { className: 'mw-muted' }, dirtySync ? '手记有新改动，可融合更新至纪要' : '手记与转写原文隔离保存，当前已与纪要同步'),
+          button('根据最新手记更新纪要', { className: dirtySync ? 'mw-accent' : '', disabled: busy, onClick: onSync })),
         notes.length ? h('ul', null, notes.map((note) => {
           const tsLabel = note.ts || (typeof note.atMs === 'number' ? clock(note.atMs / 1000) : '—:—');
           const isEditing = editId === note.id;
@@ -1577,8 +1870,8 @@ window.__ModuleLoader__.load({
                 } }))
               : h('span', { className: 'mw-note-text', title: '点击编辑（Enter 保存，失焦自动保存）',
                 onClick: () => { if (!busy) { setEditId(note.id); setEditText(note.text); } } }, note.text),
-            !isEditing && button('×', { className: 'mw-note-del', disabled: busy, 'aria-label': '删除手记', title: '删除手记',
-              onClick: () => Promise.resolve(submit('', note.id)).catch(() => {}) }));
+            !isEditing && h('button', { type: 'button', className: 'mw-note-del', disabled: busy, 'aria-label': '删除手记', title: '删除手记',
+              onClick: () => Promise.resolve(submit('', note.id)).catch(() => {}) }, h(Icon, { name: 'close', size: 12 })));
         }))
           : h('p', { className: 'mw-muted mw-note-empty' }, emptyText),
         h('form', { className: 'mw-note-form', onSubmit: addNote },
@@ -1592,7 +1885,8 @@ window.__ModuleLoader__.load({
                 }
               } }),
             h('button', { type: 'submit', className: 'mw-accent mw-note-send', disabled: busy || !draft.trim(),
-              title: '添加手记 (Enter)', 'aria-label': '添加手记' }, '↑'))));
+              title: '添加手记 (Enter)', 'aria-label': '添加手记' }, h(Icon, { name: 'send', size: 13 }))),
+          footerHint && h('div', { className: 'mw-note-hint' }, footerHint)));
     }
 
     const SPEAKER_LINE = /^((?:Speaker\s*[\w-]+|说话人\s*[\w-]+|发言人\s*[\w-]+|参会人\s*[\w-]+|音轨\s*\d+)(?:\s*[（(][^）)]{1,16}[）)])?|(?!(?:注意|提示|备注|说明|结论|摘要|决策|问题|风险|待办|总结|时间|日期|背景|目标|议题|补充|重点|例如|比如|https?)(?:[：:]|$))(?:[\u4e00-\u9fff]{2,4}|[A-Za-z][A-Za-z0-9._-]{1,15}(?:\s+[A-Za-z][A-Za-z0-9._-]{1,15})?))([：:])\s*(.*)$/i;
@@ -1688,51 +1982,66 @@ window.__ModuleLoader__.load({
       }
       const pct = duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
       return h('div', { className: 'mw-playback' },
-        url ? h('div', { className: 'mw-player' }, h('div', { className: 'mw-row' }, h('strong', null, '原声回放'),
-          available.length > 1 ? h('label', null, '音轨 ', h('select', { value: track.id, 'aria-label': '播放音轨', onChange: (event) => {
-            if (audio.current?.readyState > 0) offset.current = audio.current.currentTime;
-            setTrack(event.currentTarget.value);
-          } }, available.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id)))) : h('span', { className: 'mw-muted' }, track.label)),
-          h('div', { className: 'mw-audio-row' },
-            button(playing ? '❚❚' : '▶', { className: 'mw-play-circle', 'aria-label': playing ? '暂停原声' : '播放原声控制', onClick: togglePlay }),
-            h('div', { className: 'mw-scrub-bar', role: 'slider', tabIndex: 0, 'aria-label': '播放进度', 'aria-valuemin': 0,
-              'aria-valuemax': Math.round(duration || 0), 'aria-valuenow': Math.round(time),
-              'aria-valuetext': clock(time) + ' / ' + (duration > 0 ? clock(duration) : '00:00'),
-              onPointerDown: startScrub, onKeyDown: onScrubKey },
-              h('div', { className: 'mw-scrub-fill', style: { width: pct + '%' } })),
-            h('span', { className: 'mw-clock mw-muted' }, clock(time) + ' / ' + (duration > 0 ? clock(duration) : '00:00'))),
-          h('audio', { key: url, preload: 'metadata', ref: audio, src: url, 'aria-label': '播放原声', className: 'mw-audio-hidden',
-            onLoadedMetadata: () => { if (audio.current) setDuration(audio.current.duration || 0); position(offset.current); },
-            onTimeUpdate: () => { if (audio.current) setTime(audio.current.currentTime || 0); },
-            onPlay: () => setPlaying(true), onPause: () => setPlaying(false), onEnded: () => setPlaying(false),
-            onError: () => setError('无法播放此音轨。') }),
-          error && h('span', { role: 'status' }, error)) : h('p', { className: 'mw-muted' }, '没有可播放的原声。'),
-        transcript ? h('div', null,
-          h('input', { type: 'search', className: 'mw-search', placeholder: '在转写原文中检索…', 'aria-label': '检索转写原文', value: search,
-            onChange: (event) => setSearch(event.currentTarget.value) }),
-          h('div', { className: 'mw-transcript', 'aria-label': '只读转写原文' }, lines.filter(({ line }) => !search || line.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
+        h('div', { className: 'mw-playback-sticky' },
+          url ? h('div', { className: 'mw-player' }, h('div', { className: 'mw-row' }, h('strong', null, '原声回放'),
+            available.length > 1 && available.length <= 3
+              ? h('div', { className: 'mw-track-switch', role: 'group', 'aria-label': '播放音轨' }, available.map((item) => button(item.label || item.id, {
+                key: item.id, 'aria-pressed': track.id === item.id, onClick: () => {
+                  if (audio.current?.readyState > 0) offset.current = audio.current.currentTime;
+                  setTrack(item.id);
+                },
+              })))
+              : available.length > 3 ? h('label', null, '音轨 ', h('select', { value: track.id, 'aria-label': '播放音轨', onChange: (event) => {
+                if (audio.current?.readyState > 0) offset.current = audio.current.currentTime;
+                setTrack(event.currentTarget.value);
+              } }, available.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id))))
+                : h('span', { className: 'mw-muted' }, track.label)),
+            h('div', { className: 'mw-audio-row' },
+              h('button', { type: 'button', className: 'mw-play-circle', 'aria-label': playing ? '暂停原声' : '播放原声控制', onClick: togglePlay },
+                h(Icon, { name: playing ? 'pause' : 'play', size: 12 })),
+              h('div', { className: 'mw-scrub-bar', role: 'slider', tabIndex: 0, 'aria-label': '播放进度', 'aria-valuemin': 0,
+                'aria-valuemax': Math.round(duration || 0), 'aria-valuenow': Math.round(time),
+                'aria-valuetext': clock(time) + ' / ' + (duration > 0 ? clock(duration) : '00:00'),
+                onPointerDown: startScrub, onKeyDown: onScrubKey },
+                h('div', { className: 'mw-scrub-track' },
+                  h('div', { className: 'mw-scrub-fill', style: { width: pct + '%' } }),
+                  h('span', { className: 'mw-scrub-thumb', style: { left: pct + '%' }, 'aria-hidden': true }))),
+              h('span', { className: 'mw-clock mw-muted' }, clock(time) + ' / ' + (duration > 0 ? clock(duration) : '00:00'))),
+            h('audio', { key: url, preload: 'metadata', ref: audio, src: url, 'aria-label': '播放原声', className: 'mw-audio-hidden',
+              onLoadedMetadata: () => { if (audio.current) setDuration(audio.current.duration || 0); position(offset.current); },
+              onTimeUpdate: () => { if (audio.current) setTime(audio.current.currentTime || 0); },
+              onPlay: () => setPlaying(true), onPause: () => setPlaying(false), onEnded: () => setPlaying(false),
+              onError: () => setError('无法播放此音轨。') }),
+            error && h('span', { className: 'mw-error-inline', role: 'status' }, error))
+            : h('p', { className: 'mw-muted mw-no-audio' }, '没有可播放的原声。'),
+          transcript && h('div', { className: 'mw-search-wrap' },
+            h(Icon, { name: 'search', size: 13 }),
+            h('input', { type: 'search', className: 'mw-search', placeholder: '在转写原文中检索…', 'aria-label': '检索转写原文', value: search,
+              onChange: (event) => setSearch(event.currentTarget.value) }))),
+        transcript ? h('div', { className: 'mw-transcript', 'aria-label': '只读转写原文' }, lines.filter(({ line }) => !search || line.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
             .map(({ line, index, stamp, seconds, speaker, sep, rest }) => {
               const displaySpeaker = speaker && userSpeakerMap?.[speaker] ? `${userSpeakerMap[speaker]} (${speaker})` : speaker;
               const popOpen = speakerPop === index;
               return h('div', { key: index, ref: matched?.index === index ? anchor : undefined,
-                className: matched?.index === index ? 'mw-highlight' : undefined },
-                stamp && button(stamp, { className: 'mw-stamp', onClick: () => onSeek({ timestamp: stamp, seconds }), title: '定位到 ' + stamp }),
-                stamp && ' ',
-                speaker ? h('span', { className: 'mw-inline-wrap' },
-                  button(displaySpeaker, { className: 'mw-speaker-link', 'data-popover-trigger': 'speaker', title: '点说话人可备注姓名',
-                    disabled: !onMapSpeaker, onClick: () => { setCustomSpeaker(''); setSpeakerPop(popOpen ? null : index); } }),
-                  popOpen && h('div', { ref: speakerPopRef, className: 'mw-pop-menu mw-pop-inline', role: 'dialog', 'aria-label': '备注说话人姓名' },
-                    h('div', { className: 'mw-pop-title' }, '为 ' + speaker + ' 备注姓名'),
-                    keyPeople.map((p) => button(p.name + (p.role ? ' · ' + p.role : ''), { key: p.name, onClick: () => applySpeaker(speaker, p.name) })),
-                    h('div', { className: 'mw-pop-input' },
-                      h('input', { value: customSpeaker, placeholder: '自定义姓名…', onChange: (e) => setCustomSpeaker(e.currentTarget.value),
-                        onKeyDown: (e) => { if (e.key === 'Enter') applySpeaker(speaker, customSpeaker); if (e.key === 'Escape') setSpeakerPop(null); } }),
-                      button('确定', { onClick: () => applySpeaker(speaker, customSpeaker) })),
-                    userSpeakerMap?.[speaker] && button('恢复匿名 (' + speaker + ')', { onClick: () => applySpeaker(speaker, '') }),
-                    button('关闭', { onClick: () => setSpeakerPop(null) })),
-                  sep, ' ', rest)
-                  : (rest || (stamp ? '' : '\u00a0')));
-            })))
+                className: 'mw-tx-line' + (matched?.index === index ? ' mw-highlight' : '') },
+                h('div', { className: 'mw-tx-ts' },
+                  stamp ? button(stamp, { className: 'mw-stamp', onClick: () => onSeek({ timestamp: stamp, seconds }), title: '定位到 ' + stamp }) : null),
+                h('div', { className: 'mw-tx-body' },
+                  speaker ? h('span', { className: 'mw-inline-wrap' },
+                    button(displaySpeaker, { className: 'mw-speaker-link', 'data-popover-trigger': 'speaker', title: '点说话人可备注姓名',
+                      disabled: !onMapSpeaker, onClick: () => { setCustomSpeaker(''); setSpeakerPop(popOpen ? null : index); } }),
+                    popOpen && h('div', { ref: speakerPopRef, className: 'mw-pop-menu mw-pop-inline', role: 'dialog', 'aria-label': '备注说话人姓名' },
+                      h('div', { className: 'mw-pop-title' }, '为 ' + speaker + ' 备注姓名'),
+                      keyPeople.map((p) => button(p.name + (p.role ? ' · ' + p.role : ''), { key: p.name, onClick: () => applySpeaker(speaker, p.name) })),
+                      h('div', { className: 'mw-pop-input' },
+                        h('input', { value: customSpeaker, placeholder: '自定义姓名…', onChange: (e) => setCustomSpeaker(e.currentTarget.value),
+                          onKeyDown: (e) => { if (e.key === 'Enter') applySpeaker(speaker, customSpeaker); if (e.key === 'Escape') setSpeakerPop(null); } }),
+                        button('确定', { onClick: () => applySpeaker(speaker, customSpeaker) })),
+                      userSpeakerMap?.[speaker] && button('恢复匿名 (' + speaker + ')', { onClick: () => applySpeaker(speaker, '') }),
+                      button('关闭', { className: 'mw-pop-cancel', onClick: () => setSpeakerPop(null) })),
+                    sep, ' ', rest)
+                    : (rest || (stamp ? '' : '\u00a0'))));
+            }))
           : h('p', { className: 'mw-muted' }, '暂无转写原文。'));
     }
 
@@ -1759,13 +2068,17 @@ window.__ModuleLoader__.load({
       return { ok: true, count, error: '' };
     }
 
-    function Settings({ config, setConfig, close, save, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty, busy, notice }) {
+    function Settings({ config, setConfig, close, save, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty, busy, notice, onDismissNotice, onLocalNotice }) {
       const [stab, setStab] = useState('asr');
       const [personName, setPersonName] = useState('');
       const [personRole, setPersonRole] = useState('');
       const [tplModal, setTplModal] = useState(null);
       const [leaveConfirm, setLeaveConfirm] = useState(false);
       const [probeState, setProbeState] = useState(null);
+      const [showApiKey, setShowApiKey] = useState(false);
+      const [confirmBeforeRecord, setConfirmBeforeRecord] = useState(() => {
+        try { return typeof localStorage === 'undefined' || localStorage.getItem('mw.skipStartConfirm') !== '1'; } catch { return true; }
+      });
       const settings = config?.settings;
       const options = rows(config?.models);
       const modelIndex = settings ? options.findIndex((entry) => entry.provider === settings.summaryProvider && entry.model === settings.summaryModel) : -1;
@@ -1829,18 +2142,24 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'mw-shell' }, h('aside', { className: 'mw-rail mw-settings-nav' },
-        button('← 返回会议助手', { 'aria-label': '返回会议助手', onClick: () => (dirty ? setLeaveConfirm(true) : close()), disabled: !!busy }),
+        h('button', { type: 'button', className: 'mw-ghost mw-back-btn', 'aria-label': '返回会议助手',
+          onClick: () => (dirty ? setLeaveConfirm(true) : close()), disabled: !!busy },
+          h(Icon, { name: 'back', size: 14 }), '返回会议助手'),
         h('h2', null, '会议助手设置'),
         navItems.map(([id, label]) => button(label, { key: id, className: 'mw-settings-tab',
           'aria-current': stab === id ? 'page' : undefined, onClick: () => setStab(id) }))),
-        h('section', { className: 'mw-stage mw-scroll mw-settings', 'aria-label': '会议助手设置' }, h('div', { className: 'mw-settings-inner' },
-          h('header', { className: 'mw-header-row' }, h('div', null, h('h1', null, navItems.find(([id]) => id === stab)?.[1] ?? '转写与模型'),
-            h('p', { className: 'mw-muted' }, '配置语音转写引擎与会后固定总结模型。原始音频与原文保留为只读。')),
-            h('div', { className: 'mw-actions' },
-              stab === 'templates' && button('+ 新建模板', { disabled: !settings || !!busy,
-                onClick: () => setTplModal({ id: null, name: '', trigger: '', prompt: '', builtin: false }) }),
-              button('保存设置', { className: 'mw-accent', onClick: () => save(), disabled: !settings || !!busy || (stab === 'glossary' && !glossaryCheck.ok) }))),
-          notice && h('p', { role: 'status' }, notice),
+        h('section', { className: 'mw-stage mw-settings', 'aria-label': '会议助手设置' },
+          h(Toast, { notice, onDismiss: onDismissNotice }),
+          h('div', { className: 'mw-scroll' }, h('div', { className: 'mw-settings-inner' },
+            h('header', { className: 'mw-header-row' }, h('div', null, h('h1', null, navItems.find(([id]) => id === stab)?.[1] ?? '转写与模型'),
+              h('p', { className: 'mw-muted' }, SETTINGS_SUBTITLES[stab] || SETTINGS_SUBTITLES.asr)),
+              h('div', { className: 'mw-actions' },
+                stab === 'templates' && h('button', { type: 'button', className: 'mw-accent', disabled: !settings || !!busy,
+                  onClick: () => setTplModal({ id: null, name: '', trigger: '', prompt: '', builtin: false }) },
+                  h(Icon, { name: 'plus', size: 13 }), '新建模板'),
+                stab !== 'templates' && h('button', { type: 'button', className: 'mw-accent', 'aria-label': '保存设置',
+                  onClick: () => save(), disabled: !settings || !!busy || (stab === 'glossary' && !glossaryCheck.ok) },
+                  '保存设置', dirty && h('span', { className: 'mw-dirty-dot', 'aria-hidden': true })))),
           !settings ? (!notice && h('p', { className: 'mw-muted', role: 'status' }, '正在读取设置…')) : h('div', { className: 'mw-settings-cards' },
             stab === 'asr' && h('div', null,
               h('section', { className: 'mw-card' }, h('h2', null, '语音转写引擎（ASR）'),
@@ -1854,13 +2173,18 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'mw-ext-asr' },
                     h('label', null, '协议模式', h('select', { name: 'externalAsrProtocol', value: settings.externalAsrProtocol || 'auto', disabled: !!busy,
                       onChange: (e) => { setProbeState(null); update({ externalAsrProtocol: e.currentTarget.value }); } },
-                    h('option', { value: 'auto' }, '自动识别（百炼 qwen-asr 走 Chat Audio，其余走 Transcriptions）'),
-                    h('option', { value: 'openai-transcriptions' }, 'OpenAI Transcriptions（/audio/transcriptions）'),
-                    h('option', { value: 'openai-chat-audio' }, 'Chat Audio（/chat/completions + input_audio）'))),
+                    h('option', { value: 'auto' }, '自动识别（推荐）'),
+                    h('option', { value: 'openai-transcriptions' }, 'OpenAI Transcriptions'),
+                    h('option', { value: 'openai-chat-audio' }, 'Chat Audio (input_audio)'))),
+                    h('small', { className: 'mw-muted mw-field-hint' }, '自动模式：百炼 qwen-asr 走 Chat Audio，其余走 /audio/transcriptions。'),
                     h('label', null, 'API Base URL', h('input', { value: settings.externalAsrBaseUrl ?? '', disabled: !!busy,
                       placeholder: 'https://api.openai.com/v1', onChange: (e) => { setProbeState(null); update({ externalAsrBaseUrl: e.currentTarget.value }); } })),
-                    h('label', null, 'API Key', h('input', { type: 'password', value: settings.externalAsrApiKey ?? '', disabled: !!busy,
-                      placeholder: 'sk-...', onChange: (e) => { setProbeState(null); update({ externalAsrApiKey: e.currentTarget.value }); } })),
+                    h('label', null, 'API Key', h('div', { className: 'mw-secret-row' },
+                      h('input', { type: showApiKey ? 'text' : 'password', value: settings.externalAsrApiKey ?? '', disabled: !!busy,
+                        placeholder: 'sk-...', onChange: (e) => { setProbeState(null); update({ externalAsrApiKey: e.currentTarget.value }); } }),
+                      h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': showApiKey ? '隐藏 API Key' : '显示 API Key',
+                        title: showApiKey ? '隐藏' : '显示', onClick: () => setShowApiKey((v) => !v) },
+                        h(Icon, { name: showApiKey ? 'eyeOff' : 'eye', size: 14 })))),
                     h('label', null, '模型名称', h('input', { value: settings.externalAsrModel ?? '', disabled: !!busy,
                       placeholder: 'whisper-1 / qwen3-asr-flash', onChange: (e) => { setProbeState(null); update({ externalAsrModel: e.currentTarget.value }); } })),
                     h('p', { className: 'mw-muted' }, '选择外部 ASR API 时，转写音频切片将发送至上述配置接口（保存时默认确认音频外发）。'),
@@ -1893,11 +2217,14 @@ window.__ModuleLoader__.load({
                 h('p', { className: 'mw-muted' }, '在原地补全「待确认」或备注说话人时提供一键候选。'),
                 h('div', { className: 'mw-chips' }, people.length ? people.map((p) => h('span', { key: p.name, className: 'mw-chip' },
                   p.name + (p.role ? ' · ' + p.role : ''),
-                  button('×', { className: 'mw-note-del', 'aria-label': '移除 ' + p.name, onClick: () => removePerson(p.name) })))
+                  h('button', { type: 'button', className: 'mw-chip-del', 'aria-label': '移除 ' + p.name, onClick: () => removePerson(p.name) },
+                    h(Icon, { name: 'close', size: 11 }))))
                   : h('span', { className: 'mw-muted' }, '暂未添加常用关键人。')),
-                h('div', { className: 'mw-actions' },
-                  h('input', { value: personName, placeholder: '姓名', onChange: (e) => setPersonName(e.currentTarget.value) }),
-                  h('input', { value: personRole, placeholder: '角色备注（如：数据团队）', onChange: (e) => setPersonRole(e.currentTarget.value) }),
+                h('div', { className: 'mw-people-add' },
+                  h('input', { value: personName, placeholder: '姓名', onChange: (e) => setPersonName(e.currentTarget.value),
+                    onKeyDown: (e) => { if (e.key === 'Enter') addPerson(); } }),
+                  h('input', { value: personRole, placeholder: '角色备注（如：数据团队）', onChange: (e) => setPersonRole(e.currentTarget.value),
+                    onKeyDown: (e) => { if (e.key === 'Enter') addPerson(); } }),
                   button('添加', { disabled: !personName.trim() || !!busy, onClick: addPerson }))),
               h('section', { className: 'mw-card' }, h('h2', null, '项目术语热词表'),
                 h('p', { className: 'mw-muted' }, '每行使用唯一分隔符 =>（如 规范词 => 别名1, 别名2）。留空则沿用默认 contracts/glossary.txt。'),
@@ -1905,21 +2232,41 @@ window.__ModuleLoader__.load({
                   placeholder: 'DSH => DeepSeek Harness, dsh\nBRD => 商业需求文档, brd',
                   onChange: (e) => update({ glossaryText: e.currentTarget.value }) }),
                 h('div', { className: 'mw-val-bar ' + (glossaryCheck.ok ? 'ok' : 'err') },
-                  h('span', null, glossaryCheck.ok ? (glossaryCheck.count ? `语法校验通过（${glossaryCheck.count} 条映射）` : '当前为空（使用默认 contracts/glossary.txt）') : glossaryCheck.error),
-                  glossaryCheck.ok && h('span', { className: 'mw-clock' }, 'SSOT OK')))),
+                  h('span', null, glossaryCheck.ok ? (glossaryCheck.count ? `语法校验通过（${glossaryCheck.count} 条映射）` : '当前为空（使用默认 contracts/glossary.txt）') : glossaryCheck.error)))),
             stab === 'templates' && h('div', null,
-              templates.map((t) => h('section', { key: t.id, className: 'mw-card mw-row' },
+              templates.map((t) => h('section', { key: t.id, className: 'mw-card mw-row mw-tpl-card' },
                 h('div', null,
-                  h('strong', null, t.name, ' ', t.isDefaultFallback ? '（默认兜底）' : t.builtin ? '（内置）' : '（自定义）'),
+                  h('div', { className: 'mw-tpl-head' },
+                    h('strong', null, t.name),
+                    h('span', { className: 'mw-chip' }, t.isDefaultFallback ? '默认兜底' : t.builtin ? '内置' : '自定义')),
                   h('div', { className: 'mw-muted' }, t.trigger)),
                 button('编辑', { disabled: !!busy, onClick: () => setTplModal({ ...t }) })))),
-            stab === 'teams' && h('section', { className: 'mw-card' }, h('h2', null, 'Microsoft Teams 开会提醒'),
-              h('p', { className: 'mw-muted' }, '后台轻量检测 Teams 进入通话状态时，通过右下角悬浮微球弹出确认气泡；仅在你点击确认后开启双轨录音，绝不自动偷录。'),
-              consent('teamsReminder', '开启 Teams 开会提醒（仅在本机只读探测麦克风采集会话，不读屏、不读会议标题；始终由你点击确认后才开始录音）'),
-              teamsStatus && h('div', { className: 'mw-val-bar ' + (teamsStatus.fault ? 'err' : teamsStatus.supported ? 'ok' : ''), role: 'status' },
-                h('span', null, teamsStatus.fault ? (teamsStatus.lastError || 'Teams 探测子进程异常暂停，请重新勾选开关重试。')
-                  : !teamsStatus.supported ? '当前非 Windows 平台，Teams 只读探测未启用。'
-                    : teamsStatus.enabled ? 'Teams 只读探测运行中。' : 'Teams 开会提醒已关闭。'))),
+            stab === 'teams' && h('div', null,
+              h('section', { className: 'mw-card' }, h('h2', null, 'Microsoft Teams 开会提醒'),
+                h('p', { className: 'mw-muted' }, '后台轻量检测 Teams 进入通话状态时，通过右下角悬浮微球弹出确认气泡；仅在你点击确认后开启双轨录音，绝不自动偷录。'),
+                consent('teamsReminder', '开启 Teams 开会提醒'),
+                h('small', { className: 'mw-muted mw-field-hint' }, '仅在本机只读探测音频会话，不读屏、不读会议标题。'),
+                teamsStatus && h('div', { className: 'mw-val-bar ' + (teamsStatus.fault ? 'err' : teamsStatus.supported ? 'ok' : ''), role: 'status' },
+                  h('span', null, teamsStatus.fault ? (teamsStatus.lastError || 'Teams 探测子进程异常暂停，请重新勾选开关重试。')
+                    : !teamsStatus.supported ? '当前非 Windows 平台，Teams 只读探测未启用。'
+                      : teamsStatus.enabled ? 'Teams 只读探测运行中。' : 'Teams 开会提醒已关闭。'))),
+              h('section', { className: 'mw-card' }, h('h2', null, '录音前确认提示'),
+                h('label', { className: 'mw-consent' },
+                  h('input', {
+                    type: 'checkbox', checked: confirmBeforeRecord, onChange: (event) => {
+                      const checked = event.currentTarget.checked;
+                      setConfirmBeforeRecord(checked);
+                      try {
+                        if (typeof localStorage !== 'undefined') {
+                          if (checked) localStorage.removeItem('mw.skipStartConfirm');
+                          else localStorage.setItem('mw.skipStartConfirm', '1');
+                        }
+                      } catch {}
+                      onLocalNotice?.(checked ? '已开启录音前确认提示。' : '已跳过常规开始录音确认提示（Teams 提醒仍需确认）。', 'info');
+                    },
+                  }),
+                  '开始录音前提示确认与会者同意与系统声音范围'),
+                h('small', { className: 'mw-muted mw-field-hint' }, '此前勾选「下次不再提示」后，可在此随时恢复。'))),
             leaveConfirm && h('div', { className: 'mw-modal-mask', role: 'dialog', 'aria-modal': 'true', 'aria-label': '未保存设置提醒' },
               h('div', { className: 'mw-modal-box' },
                 h('strong', null, '有未保存的设置更改'),
@@ -1937,7 +2284,7 @@ window.__ModuleLoader__.load({
                   tplModal.id && tplModal.builtin && button('恢复默认', { onClick: () => resetTpl(tplModal.id) }),
                   tplModal.id && !tplModal.builtin && button('删除', { className: 'mw-danger', onClick: () => deleteTpl(tplModal.id) }),
                   button('取消', { onClick: () => setTplModal(null) }),
-                  button('保存模板', { className: 'mw-accent', disabled: !tplModal.name.trim() || !tplModal.trigger.trim(), onClick: saveTplForm }))))))));
+                  button('保存模板', { className: 'mw-accent', disabled: !tplModal.name.trim() || !tplModal.trigger.trim(), onClick: saveTplForm })))))))));
     }
 
     function escHtml(value) {
@@ -1982,32 +2329,35 @@ window.__ModuleLoader__.load({
     // Root overlay is in-app only with fixed viewport positioning so route switches never clip controls.
     const OVERLAY_CSS = String.raw`
       aside.mw-float{position:fixed;right:max(26px,env(safe-area-inset-right));bottom:max(26px,env(safe-area-inset-bottom));z-index:80;
-        display:flex;flex-direction:column;align-items:flex-end;gap:10px;max-width:calc(100vw - 40px);pointer-events:none;
+        display:flex;flex-direction:column;align-items:flex-end;gap:10px;max-width:calc(100vw - 24px);pointer-events:none;
         color:#14171f;color-scheme:light;font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
-        --mw-orb-color:#5d6779;--mw-orb-border:#d7dde8;--mw-orb-tint:rgba(255,255,255,.95)}
+        --mw-orb-color:#5d6779;--mw-orb-border:#d7dde8;--mw-orb-tint:rgba(255,255,255,.96);-webkit-font-smoothing:antialiased}
       .mw-float *{box-sizing:border-box}.mw-float .mw-orb,.mw-float .mw-orb-panel,.mw-float .mw-pad-float,.mw-float .mw-orb-bubble,.mw-float .mw-modal-mask{pointer-events:auto}
+      .mw-float .mw-ico{flex:none;display:inline-block;vertical-align:middle}
       .mw-orb-dock{display:flex;align-items:flex-end;justify-content:flex-end;gap:10px;max-width:100%}
-      .mw-float button{font:inherit;color:inherit;cursor:pointer}.mw-float button:disabled{opacity:.6;cursor:not-allowed}
+      .mw-float button{font:inherit;font-weight:500;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+      .mw-float button:disabled{opacity:.52;cursor:not-allowed}
       .mw-float button:focus-visible{outline:2px solid #4d6bfe;outline-offset:2px}
-      .mw-float[data-status=recording]{--mw-orb-color:#e11d48;--mw-orb-border:rgba(225,29,72,.45)}
+      .mw-float[data-status=recording]{--mw-orb-color:#e11d48;--mw-orb-border:rgba(225,29,72,.38)}
       .mw-float[data-status=paused]{--mw-orb-color:#b45309;--mw-orb-border:#f3cf84;--mw-orb-tint:#fffbeb}
       .mw-float[data-status=error]{--mw-orb-color:#e11d48;--mw-orb-border:#fecdd3;--mw-orb-tint:#fff1f2}
       .mw-float .mw-orb{grid-row:3;border-radius:50%;width:48px;height:48px;border:1px solid var(--mw-orb-border);
-        background:var(--mw-orb-tint);backdrop-filter:blur(14px);box-shadow:0 8px 25px rgba(15,23,42,.12);color:var(--mw-orb-color);position:relative;
+        background:var(--mw-orb-tint);backdrop-filter:blur(14px);box-shadow:0 8px 24px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.05);color:var(--mw-orb-color);position:relative;
         display:grid;align-content:center;justify-items:center;gap:2px;padding:0;line-height:1}
-      .mw-orb:hover{border-color:#4d6bfe}.mw-orb.is-ping{box-shadow:0 0 0 4px rgba(77,107,254,.2),0 8px 25px rgba(15,23,42,.12);animation:mw-sonar 1.8s ease-out infinite}
-      .mw-orb.is-live{animation:mw-sonar-live 1.8s ease-out infinite}
+      .mw-orb:hover{border-color:#4d6bfe;box-shadow:0 10px 28px rgba(15,23,42,.14)}.mw-orb.is-ping{box-shadow:0 0 0 4px rgba(77,107,254,.18),0 8px 24px rgba(15,23,42,.10);animation:mw-sonar 2s ease-out infinite}
+      .mw-orb.is-live{animation:mw-sonar-live 2s ease-out infinite}
       .mw-orb-note-dot{position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#4d6bfe;border:1.5px solid #fff}
       .mw-pip-chip{pointer-events:auto;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;border:1px solid #d7dde8;background:rgba(255,255,255,.97);box-shadow:0 8px 24px rgba(15,23,42,.12);font-size:12px}
+      .mw-pip-chip button{border-radius:999px;border:1px solid #e8ecf2;background:#fff;padding:3px 9px;font-size:11.5px}
       .mw-telemetry{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
       .mw-vol-wrap{display:inline-flex;align-items:center;gap:3px}.mw-vol-label{font-size:10.5px;color:#5d6779}
       .mw-disk-badge{font-size:10.5px;padding:1px 5px;border-radius:5px;background:#f4f6fa;color:#5d6779;border:1px solid #e8ecf2}
       .mw-disk-badge.is-warn{background:#fffbeb;color:#b45309;border-color:#fde68a}
       .mw-disk-badge.is-crit{background:#fff1f2;color:#e11d48;border-color:#fecdd3}
-      @keyframes mw-sonar{0%{box-shadow:0 0 0 0 rgba(77,107,254,.35),0 8px 25px rgba(15,23,42,.12)}70%{box-shadow:0 0 0 10px rgba(77,107,254,0),0 8px 25px rgba(15,23,42,.12)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0),0 8px 25px rgba(15,23,42,.12)}}
-      @keyframes mw-sonar-live{0%{box-shadow:0 0 0 0 rgba(225,29,72,.35),0 8px 25px rgba(15,23,42,.12)}70%{box-shadow:0 0 0 10px rgba(225,29,72,0),0 8px 25px rgba(15,23,42,.12)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0),0 8px 25px rgba(15,23,42,.12)}}
-      .mw-orb .mw-clock{font-size:9px;font-weight:700}
-      .mw-orb strong{font-size:19px}.mw-orb-pause{width:10px;height:12px;border-inline:3px solid currentColor}
+      @keyframes mw-sonar{0%{box-shadow:0 0 0 0 rgba(77,107,254,.3),0 8px 24px rgba(15,23,42,.10)}70%{box-shadow:0 0 0 10px rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}}
+      @keyframes mw-sonar-live{0%{box-shadow:0 0 0 0 rgba(225,29,72,.3),0 8px 24px rgba(15,23,42,.10)}70%{box-shadow:0 0 0 10px rgba(225,29,72,0),0 8px 24px rgba(15,23,42,.10)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0),0 8px 24px rgba(15,23,42,.10)}}
+      .mw-orb .mw-clock{font-size:9px;font-weight:600}
+      .mw-orb strong{font-size:18px;font-weight:600}.mw-orb-pause{width:10px;height:12px;border-inline:3px solid currentColor}
       .mw-orb-wave{display:flex;align-items:center;gap:2px;height:13px}.mw-orb-wave i{width:3px;height:8px;border-radius:2px;
         background:currentColor;animation:mw-wave .9s ease-in-out infinite alternate}.mw-orb-wave i:nth-child(2){height:13px;animation-delay:.18s}
       .mw-orb-wave i:nth-child(3){animation-delay:.34s}
@@ -2022,175 +2372,301 @@ window.__ModuleLoader__.load({
       .mw-vol-meter.is-live i:nth-child(5){height:6px;animation-delay:.48s}
       @keyframes mw-wave{from{transform:scaleY(.5)}to{transform:scaleY(1)}}
       @media(prefers-reduced-motion:reduce){.mw-orb-wave i,.mw-vol-meter.is-live i,.mw-orb.is-ping,.mw-orb.is-live{animation:none}}
-      .mw-orb-bubble{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:12px;max-width:min(360px,calc(100vw - 32px));
-        border:1px solid #d7dde8;background:rgba(255,255,255,.97);backdrop-filter:blur(14px);box-shadow:0 10px 28px rgba(15,23,42,.12);font-size:12.5px}
-      .mw-orb-bubble button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;padding:3px 9px}
-      .mw-orb-bubble .mw-primary{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
+      .mw-orb-bubble{display:grid;gap:8px;padding:11px 13px;border-radius:14px;min-width:250px;max-width:min(340px,calc(100vw - 32px));
+        border:1px solid #e2e7f0;background:rgba(255,255,255,.98);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.11),0 2px 6px rgba(15,23,42,.04);font-size:12.5px}
+      .mw-bubble-head{display:flex;align-items:center;gap:7px}.mw-bubble-title{flex:1;min-width:0;font-weight:500;color:#14171f;line-height:1.4}
+      .mw-bubble-dot{width:7px;height:7px;border-radius:50%;background:#4d6bfe;flex:none}.mw-bubble-dot.is-ready{background:#15803d}
+      .mw-bubble-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+      .mw-orb-bubble button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;padding:4px 10px;font-size:12px}
+      .mw-orb-bubble .mw-ghost{border-color:transparent;background:transparent;color:#4b5563;padding:4px 7px}.mw-orb-bubble .mw-ghost:hover{background:#f4f6fa;color:#14171f}
+      .mw-orb-bubble .mw-bubble-close{border-color:transparent;background:transparent;color:#8b94a5;width:24px;height:24px;padding:0;border-radius:6px}.mw-orb-bubble .mw-bubble-close:hover{background:#f4f6fa;color:#14171f}
       .mw-orb-panel{width:max-content;max-width:calc(100vw - 32px);overflow-x:auto;overflow-y:hidden;
-        border:1px solid #d7dde8;border-radius:999px;background:rgba(255,255,255,.97);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.14);padding:6px 8px 6px 14px}
-      .mw-orb-panel[hidden]{display:none}.mw-orb-capsule-row,.mw-orb-cap-status,.mw-float .mw-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.mw-orb-capsule-row,.mw-orb-cap-status{flex-wrap:nowrap}
+        border:1px solid #e2e7f0;border-radius:999px;background:rgba(255,255,255,.98);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.04);padding:5px 7px 5px 13px}
+      .mw-orb-panel[hidden]{display:none}.mw-orb-capsule-row,.mw-orb-cap-status,.mw-float .mw-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.mw-orb-capsule-row,.mw-orb-cap-status{flex-wrap:nowrap}
+      .mw-cap-sep{width:1px;height:16px;background:#e8ecf2;margin:0 2px;flex:none}
       @media(max-width:560px){.mw-orb-panel{border-radius:16px;padding:8px 10px}.mw-orb-capsule-row{flex-wrap:wrap}}
-      .mw-orb-cap-label{color:var(--mw-orb-color);white-space:nowrap;font-size:12.5px}
+      .mw-orb-cap-label{color:var(--mw-orb-color);white-space:nowrap;font-size:12.5px;font-weight:500}
       .mw-orb-cap-status{color:var(--mw-orb-color);font-weight:600;white-space:nowrap}
       .mw-orb-dot{width:8px;height:8px;border-radius:50%;background:var(--mw-orb-color);flex:none}
-      .mw-orb-panel button,.mw-pad-float button,.mw-modal-box button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;color:#14171f;padding:4px 10px;white-space:nowrap}
-      .mw-orb-panel button{border-radius:999px;height:30px;padding:0 11px;font-size:12px}
-      .mw-orb-panel button.mw-orb-collapse{background:#f4f6fa;border-color:transparent;color:#4b5563}
-      .mw-orb-panel button:not(:disabled):hover,.mw-pad-float button:not(:disabled):hover,.mw-modal-box button:not(:disabled):hover{background:#f4f6fa}
-      .mw-float .mw-primary{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
-      .mw-float .mw-primary:not(:disabled):hover{background:#3b58ee}
-      .mw-float .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
-      .mw-float .mw-danger:not(:disabled):hover{background:#be123c}
-      .mw-orb-warning{max-width:340px;margin-top:6px;padding:6px 10px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px}
+      .mw-orb-panel button,.mw-pad-float button,.mw-modal-box button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;color:#14171f;padding:5px 10px;white-space:nowrap;font-size:12px}
+      .mw-orb-panel button{border-radius:999px;height:28px;padding:0 10px;font-size:12px}
+      .mw-orb-panel button.mw-cap-ghost{border-color:transparent;background:transparent;color:#4b5563;padding:0 8px}
+      .mw-orb-panel button.mw-cap-ghost:not(:disabled):hover{background:#f4f6fa;color:#14171f}
+      .mw-orb-panel button.mw-orb-collapse{width:28px;padding:0;background:#f4f6fa;border-color:transparent;color:#4b5563}
+      .mw-orb-panel button:not(:disabled):hover,.mw-pad-float button:not(:disabled):hover,.mw-modal-box button:not(:disabled):hover{background:#f4f6fa;border-color:#d7dde8}
+      .mw-float .mw-primary{background:#14171f;color:#fff;border-color:#14171f}
+      .mw-float .mw-primary:not(:disabled):hover{background:#272c38;border-color:#272c38}
+      .mw-float .mw-accent{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
+      .mw-float .mw-accent:not(:disabled):hover{background:#3b58ee;border-color:#3b58ee}
+      .mw-float .mw-danger{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
+      .mw-float .mw-danger:not(:disabled):hover{background:#ffe4e6;border-color:#fda4af}
+      .mw-float .mw-modal-actions .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
+      .mw-float .mw-modal-actions .mw-danger:not(:disabled):hover{background:#be123c;border-color:#be123c}
+      .mw-orb-warning{max-width:340px;margin-top:6px;padding:7px 11px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px;font-size:12px}
       .mw-orb-warning.is-warn{color:#b45309;background:#fffbeb;border-color:#fde68a}
-      .mw-float .mw-clock{font-variant-numeric:tabular-nums}
+      .mw-float .mw-clock{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
       .mw-pad-float{position:relative;width:368px;height:388px;min-width:300px;min-height:240px;max-width:min(580px,calc(100vw - 24px));max-height:min(78vh,calc(100dvh - 100px));
-        overflow:hidden;border:1px solid #d7dde8;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.16);padding:0;display:flex;flex-direction:column}
+        overflow:hidden;border:1px solid #e2e7f0;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.05);padding:0;display:flex;flex-direction:column}
       .mw-pad-float.is-detached{position:fixed;z-index:86;max-height:min(78vh,calc(100dvh - 24px))}
       .mw-pad-resize{position:absolute;z-index:2}
       .mw-pad-resize-n{top:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-s{bottom:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-w{top:14px;bottom:14px;left:0;width:5px;cursor:ew-resize}
       .mw-pad-resize-se{right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize}
-      .mw-pad-head{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:6px;cursor:grab;user-select:none;padding:9px 11px;background:#fafbfd;border-bottom:1px solid #e8ecf2}
-      .mw-pad-head-actions{margin-inline-start:auto;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
-      .mw-pad-head-actions button{padding:3px 7px;font-size:11.5px}
+      .mw-pad-head{flex:none;display:flex;align-items:center;flex-wrap:nowrap;gap:8px;cursor:grab;user-select:none;padding:8px 10px 8px 12px;background:#fafbfd;border-bottom:1px solid #e8ecf2}
+      .mw-pad-title{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font-size:12.5px}
+      .mw-pad-title strong{font-weight:600;white-space:nowrap}
+      .mw-pad-head-actions{margin-inline-start:auto;display:flex;align-items:center;gap:4px;flex:none}
+      .mw-float .mw-ico-btn{width:26px;height:26px;padding:0;border-radius:7px;border-color:transparent;background:transparent;color:#4b5563}
+      .mw-float .mw-ico-btn:not(:disabled):hover{background:#eef1f6;border-color:transparent;color:#14171f}
+      .mw-float .mw-ico-btn.mw-danger{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
+      .mw-float .mw-ico-btn.mw-danger:not(:disabled):hover{background:#ffe4e6}
       .mw-pad-float .mw-notes{flex:1;min-height:0;display:flex;flex-direction:column;border:0;background:transparent;margin:0;border-radius:0}
       .mw-pad-float .mw-notes ul{flex:1;min-height:0;list-style:none;margin:0;padding:6px 12px;overflow-y:auto}
-      .mw-pad-float .mw-notes li{display:flex;align-items:flex-start;gap:8px;padding:7px 0;border-bottom:1px solid #e8ecf2}
+      .mw-pad-float .mw-notes li{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid #f1f4f9}
       .mw-pad-float .mw-notes li:last-child{border-bottom:0}
       .mw-pad-float .mw-note-empty{flex:1;margin:0;padding:34px 12px;text-align:center;color:#8b94a5;font-size:12px}
       .mw-pad-float .mw-note-text{flex:1;min-width:0;cursor:text;white-space:pre-wrap;word-break:break-word;line-height:1.55}
       .mw-pad-float .mw-note-inline{flex:1;min-width:0}
       .mw-pad-float .mw-note-inline textarea{width:100%;border:1px solid #4d6bfe;border-radius:6px;padding:3px 6px;font:inherit;resize:none;outline:none}
-      .mw-pad-float .mw-note-del{border:0!important;background:transparent!important;color:#8b94a5!important;padding:0 4px!important}
-      .mw-pad-float .mw-note-form{flex:none;padding:9px 11px;background:#fafbfd;border-top:1px solid #e8ecf2}
+      .mw-pad-float .mw-note-del{border:0!important;background:transparent!important;color:#8b94a5!important;padding:2px!important;opacity:0;transition:opacity .15s ease,color .15s ease}
+      .mw-pad-float .mw-notes li:hover .mw-note-del,.mw-pad-float .mw-notes li:focus-within .mw-note-del,.mw-pad-float .mw-note-del:focus-visible{opacity:1}
+      .mw-pad-float .mw-note-del:hover{color:#e11d48!important}
+      .mw-pad-float .mw-note-form{flex:none;padding:8px 10px 7px;background:#fafbfd;border-top:1px solid #e8ecf2}
       .mw-pad-float .mw-note-input-row{display:flex;align-items:flex-end;gap:7px;background:#fff;border:1px solid #e8ecf2;border-radius:10px;padding:6px 7px 6px 10px}
       .mw-pad-float .mw-note-input-row:focus-within{border-color:#4d6bfe}
       .mw-pad-float .mw-note-input-row textarea{flex:1;border:0;outline:none;resize:none;background:transparent;font:inherit;line-height:1.5;min-height:22px;max-height:84px;padding:2px 0}
       .mw-pad-float .mw-note-send{width:26px;height:26px;padding:0;border-radius:7px;border:0;background:#4d6bfe;color:#fff;display:inline-flex;align-items:center;justify-content:center;flex:none}
       .mw-pad-float .mw-note-send:not(:disabled):hover{background:#3b58ee}
-      .mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(20,23,31,.22);backdrop-filter:blur(2px);display:grid;place-items:center;padding:16px}
-      .mw-modal-box{width:min(460px,100%);background:#fff;border:1px solid #e8ecf2;border-radius:16px;padding:20px 22px;box-shadow:0 16px 40px rgba(15,23,42,.18);display:grid;gap:10px}
-      .mw-modal-box p{margin:0;color:#4b5563}.mw-modal-actions{display:flex;justify-content:flex-end;gap:8px}
+      .mw-note-hint{margin-top:5px;text-align:right;font-size:11px;color:#8b94a5}
+      .mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(15,23,42,.24);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+      .mw-modal-box{width:min(440px,100%);background:#fff;border:1px solid #e8ecf2;border-radius:14px;padding:20px 22px;box-shadow:0 18px 44px rgba(15,23,42,.16);display:grid;gap:12px}
+      .mw-modal-box strong{font-size:15px;font-weight:600;color:#14171f}.mw-modal-box p{margin:0;color:#4b5563;line-height:1.6}
+      .mw-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
+      .mw-consent{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#4b5563}
     `;
 
     // Scope the prototype's light palette and size rules to the global main panel.
     const CSS = String.raw`
-      .mw-root{--border:#e8ecf2;--border-strong:#d7dde8;--ink:#14171f;--ink-secondary:#4b5563;--muted:#8b94a5;--accent:#4d6bfe;--accent-hover:#3b58ee;--rail:#fafbfd;--soft:#f4f6fa;--crimson:#e11d48;--amber:#b45309;--emerald:#15803d;--emerald-soft:#f0fdf4;--emerald-border:#bbf7d0;
+      .mw-root{--border:#e8ecf2;--border-strong:#d7dde8;--ink:#14171f;--ink-secondary:#4b5563;--muted:#8b94a5;--accent:#4d6bfe;--accent-hover:#3b58ee;--accent-soft:#eef2ff;--accent-border:#d4deff;--rail:#fafbfd;--soft:#f4f6fa;--hover:#eef1f6;--crimson:#e11d48;--crimson-soft:#fff1f2;--crimson-border:#fecdd3;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--emerald:#15803d;--emerald-soft:#f0fdf4;--emerald-border:#bbf7d0;
         color-scheme:light;color:var(--ink);background:#fff;font:14px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
-        width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;position:relative;container:meeting-main/inline-size;overflow-wrap:anywhere}
-      .mw-root *{box-sizing:border-box}.mw-root h1,.mw-root h2,.mw-root strong{color:var(--ink)}
-      .mw-root h1{font-size:20px;font-weight:650;letter-spacing:-0.025em;line-height:1.3;margin:0 0 6px}.mw-root h2{font-size:15px;margin:0 0 6px}
-      .mw-root button,.mw-root textarea,.mw-root input,.mw-root select{font:inherit;color:inherit}.mw-root button,.mw-root summary{cursor:pointer}
-      .mw-root button{background:#fff;border:1px solid var(--border);border-radius:8px;padding:4px 9px;font-size:12px}
-      .mw-root button:not(:disabled):hover{background:var(--soft)}.mw-root button:disabled{opacity:.53;cursor:not-allowed}
-      .mw-root :focus-visible{outline:2px solid var(--accent);outline-offset:2px}.mw-root button.mw-primary{color:#fff;background:var(--ink);border-color:var(--ink)}
-      .mw-root button.mw-primary:hover:not(:disabled){background:#303645}.mw-root button.mw-accent{background:var(--accent);border-color:var(--accent);color:white}
-      .mw-root button.mw-accent:hover:not(:disabled){background:var(--accent-hover)}.mw-root button.mw-danger{color:var(--crimson);border-color:#fecdd3}
-      .mw-root textarea,.mw-root input[type=search],.mw-root input:not([type]),.mw-root select{border:1px solid var(--border);background:white;border-radius:8px;padding:6px 9px}
+        width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;position:relative;container:meeting-main/inline-size;overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
+      .mw-root *{box-sizing:border-box}.mw-root h1,.mw-root h2,.mw-root strong{color:var(--ink)}.mw-root .mw-ico{flex:none;display:inline-block;vertical-align:middle}
+      .mw-root h1{font-size:20px;font-weight:600;letter-spacing:-0.02em;line-height:1.3;margin:0 0 4px}.mw-root h2{font-size:15px;font-weight:600;margin:0 0 6px}
+      .mw-root button,.mw-root textarea,.mw-root input,.mw-root select{font:inherit;color:inherit}.mw-root button{cursor:pointer}
+      .mw-root button{background:#fff;border:1px solid var(--border);border-radius:8px;padding:5px 10px;font-size:12.5px;font-weight:500;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+      .mw-root button:not(:disabled):hover{background:var(--soft);border-color:var(--border-strong)}.mw-root button:disabled{opacity:.48;cursor:not-allowed}
+      .mw-root :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      .mw-root button.mw-primary{color:#fff;background:var(--ink);border-color:var(--ink)}
+      .mw-root button.mw-primary:hover:not(:disabled){background:#272c38;border-color:#272c38}
+      .mw-root button.mw-accent{background:var(--accent);border-color:var(--accent);color:#fff}
+      .mw-root button.mw-accent:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+      .mw-root button.mw-danger{color:var(--crimson);background:var(--crimson-soft);border-color:var(--crimson-border)}
+      .mw-root button.mw-danger:hover:not(:disabled){background:#ffe4e6;border-color:#fda4af}
+      .mw-root .mw-modal-actions button.mw-danger{color:#fff;background:var(--crimson);border-color:var(--crimson)}
+      .mw-root .mw-modal-actions button.mw-danger:hover:not(:disabled){background:#be123c;border-color:#be123c}
+      .mw-root button.mw-ghost{background:transparent;border-color:transparent;color:var(--ink-secondary)}
+      .mw-root button.mw-ghost:hover:not(:disabled){background:var(--soft);border-color:transparent;color:var(--ink)}
+      .mw-root button.mw-ico-btn{width:30px;height:30px;padding:0;border-radius:8px;border-color:transparent;background:transparent;color:var(--ink-secondary)}
+      .mw-root button.mw-ico-btn:hover:not(:disabled){background:var(--soft);border-color:transparent;color:var(--ink)}
+      .mw-root textarea,.mw-root input[type=search],.mw-root input[type=password],.mw-root input[type=text],.mw-root input:not([type]),.mw-root select{border:1px solid var(--border);background:#fff;border-radius:8px;padding:6px 10px;font-size:13px;transition:border-color .15s ease,box-shadow .15s ease}
+      .mw-root textarea:focus,.mw-root input[type=search]:focus,.mw-root input[type=password]:focus,.mw-root input[type=text]:focus,.mw-root input:not([type]):focus,.mw-root select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.10)}
       .mw-root input[type=checkbox]{accent-color:var(--accent)}.mw-root textarea{width:100%;resize:vertical;display:block}
       .mw-shell,.mw-detail-wrap{display:flex;height:100%;min-height:0;min-width:0}.mw-detail-wrap{flex:1;position:relative}
       .mw-rail{width:264px;flex:none;min-height:0;background:var(--rail);border-right:1px solid var(--border);display:flex;flex-direction:column}
-      .mw-rail-head{display:grid;gap:10px;padding:16px 14px 8px}.mw-rail-head h2{margin:0;white-space:nowrap}
+      .mw-rail-head{display:grid;gap:10px;padding:16px 14px 10px;border-bottom:1px solid transparent}.mw-rail-head h2{margin:0;font-size:14.5px;white-space:nowrap}
       .mw-row,.mw-header-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
       .mw-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.mw-actions button{white-space:nowrap}
-      .mw-record{height:36px}.mw-recording{background:#fff1f2;border:1px solid #fecdd3;border-radius:9px;padding:6px;color:var(--crimson);display:grid;gap:5px}
-      .mw-recording[data-status=paused]{background:#fffbeb;border-color:#fde68a;color:var(--amber)}.mw-recording .mw-row button:first-child{color:inherit}
-      .mw-clock,.mw-stamp{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}.mw-search{width:100%;min-width:0}
+      .mw-import-btn{position:relative;overflow:hidden;padding:4px 9px!important;font-size:12px!important}
+      .mw-import-btn[style*="--mw-pct"]{background:linear-gradient(90deg,var(--accent-soft) var(--mw-pct),#fff var(--mw-pct));border-color:var(--accent-border);color:var(--accent)}
+      .mw-record{height:36px;width:100%}.mw-recording{background:#fff;border:1px solid var(--crimson-border);border-radius:10px;padding:9px 10px;color:var(--crimson);display:grid;gap:7px;box-shadow:0 2px 8px rgba(225,29,72,.05)}
+      .mw-recording[data-status=paused]{border-color:var(--amber-border);color:var(--amber);box-shadow:0 2px 8px rgba(180,83,9,.05)}
+      .mw-rec-status-btn{border:0!important;background:transparent!important;padding:0!important;color:inherit;font-weight:600;font-size:12.5px}
+      .mw-rec-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+      .mw-rec-note-btn{padding:2px 7px!important;font-size:11.5px!important;border-radius:6px!important}
+      .mw-recording .mw-actions button{flex:1;padding:4px 8px;font-size:12px}
+      .mw-clock,.mw-stamp{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+      .mw-search-wrap{position:relative;display:flex;align-items:center}
+      .mw-search-wrap .mw-ico{position:absolute;left:9px;color:var(--muted);pointer-events:none}
+      .mw-search-wrap .mw-search{width:100%;min-width:0;padding-left:28px;background:#fff;font-size:12.5px;height:32px}
+      .mw-search{width:100%;min-width:0}
       .mw-dates{display:flex;gap:2px;background:var(--soft);border-radius:8px;padding:2.5px}
-      .mw-dates button{flex:1;border:0;color:var(--muted);background:transparent;padding:2.5px;border-radius:6px;font-size:11.5px;white-space:nowrap}
+      .mw-dates button{flex:1;border:0;color:var(--muted);background:transparent;padding:3px 2px;border-radius:6px;font-size:11.5px;white-space:nowrap;font-weight:500}
+      .mw-dates button:hover:not(:disabled){background:rgba(255,255,255,.55);color:var(--ink-secondary)}
       .mw-dates button[aria-pressed=true]{color:var(--ink);background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.06)}
-      .mw-root .mw-history,.mw-root .mw-notes ul{list-style:none;margin:0;padding:5px 11px;overflow:auto;min-height:0}
-      .mw-history .mw-meeting{width:100%;text-align:left;background:transparent;border-color:transparent;padding:9px 10px;border-radius:9px}
-      .mw-history .mw-meeting[aria-current=true]{background:#fff;border-color:var(--border);box-shadow:0 1px 3px rgba(15,23,42,.04)}.mw-meeting strong{display:block;font-size:13px;font-weight:550}.mw-meeting small{display:block;font-size:11.5px;color:var(--muted)}
+      .mw-root .mw-history,.mw-root .mw-notes ul{list-style:none;margin:0;padding:4px 10px 14px;overflow:auto;min-height:0}
+      .mw-group-hd{padding:10px 8px 4px;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+      .mw-group-hd:first-child{padding-top:4px}
+      .mw-history .mw-meeting{position:relative;display:block;width:100%;text-align:left;background:transparent;border-color:transparent;padding:8px 10px;border-radius:9px;margin-bottom:2px;overflow:hidden}
+      .mw-history .mw-meeting:not(:disabled):hover{background:rgba(255,255,255,.72);border-color:transparent}
+      .mw-history .mw-meeting[aria-current=true]{background:#fff;border-color:var(--border);box-shadow:0 1px 3px rgba(15,23,42,.04)}
+      .mw-meeting strong{display:block;font-size:13px;font-weight:500;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .mw-meeting[aria-current=true] strong{font-weight:600}
+      .mw-meeting-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:11.5px;color:var(--muted)}
+      .mw-status-pill{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:500;color:var(--ink-secondary)}
+      .mw-status-pill.is-live{color:var(--crimson)}.mw-status-pill.is-err{color:var(--crimson)}.mw-status-pill.is-proc{color:var(--accent)}
+      .mw-status-dot{width:5px;height:5px;border-radius:50%;background:currentColor}
+      .mw-row-warn{display:inline-flex;align-items:center;gap:3px;color:var(--amber);font-size:11px;font-weight:500}
+      .mw-warn-dot{width:5px;height:5px;border-radius:50%;background:var(--amber)}
+      .mw-row-prog{position:absolute;left:10px;right:10px;bottom:2px;height:2px;border-radius:999px;background:var(--border);overflow:hidden}
+      .mw-row-prog span{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .3s ease}
+      .mw-row-prog.is-indet span{width:40%;animation:mw-indet 1.4s ease-in-out infinite}
+      .mw-history-empty{padding:28px 12px;text-align:center}
       .mw-muted{font-size:12px;color:var(--muted)}
-      .mw-stage{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;background:#fff}
-      .mw-header{border-bottom:1px solid var(--border);padding:34px 32px 0;flex:none}.mw-header-row{align-items:flex-start;flex-wrap:wrap}
-      .mw-tabrow{margin-top:12px;align-items:center}.mw-tabs{display:flex;gap:22px}
-      .mw-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:9px 2px 11px;font-size:13.5px;white-space:nowrap}
+      .mw-stage{min-width:0;min-height:0;flex:1;display:flex;flex-direction:column;background:#fff;position:relative}
+      .mw-toast{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:40;display:inline-flex;align-items:center;gap:6px;max-width:min(460px,calc(100% - 32px));
+        padding:7px 13px;border-radius:999px;font-size:12.5px;font-weight:500;background:#14171f;color:#fff;box-shadow:0 10px 28px rgba(15,23,42,.16);animation:mw-toast-in .18s ease}
+      .mw-toast.is-success{background:#fff;color:var(--emerald);border:1px solid var(--emerald-border);box-shadow:0 8px 24px rgba(15,23,42,.08)}
+      .mw-toast.is-error{background:var(--crimson-soft);color:var(--crimson);border:1px solid var(--crimson-border);box-shadow:0 8px 24px rgba(225,29,72,.10)}
+      .mw-toast-close{width:20px;height:20px;padding:0!important;border:0!important;background:transparent!important;color:inherit!important;opacity:.7;border-radius:50%!important}
+      .mw-toast-close:hover{opacity:1}
+      @keyframes mw-toast-in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
+      @keyframes mw-indet{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+      @media(prefers-reduced-motion:reduce){.mw-toast,.mw-row-prog.is-indet span,.mw-progress-track.is-indet div{animation:none}}
+      .mw-header{border-bottom:1px solid var(--border);padding:24px 32px 0;flex:none}.mw-header-row{align-items:flex-start;flex-wrap:wrap}
+      .mw-tabrow{margin-top:14px;align-items:center}.mw-tabs{display:flex;gap:22px}
+      .mw-tabs button{background:transparent;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);padding:8px 2px 10px;font-size:13.5px;font-weight:500;white-space:nowrap}
+      .mw-tabs button:hover:not(:disabled){background:transparent;color:var(--ink-secondary)}
       .mw-tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
-      .mw-more{position:relative}.mw-more summary{display:block;padding:2px 8px;border:1px solid var(--border);border-radius:8px}
-      .mw-more summary::-webkit-details-marker{display:none}.mw-more div{position:absolute;right:0;top:100%;z-index:2;padding:4px;background:#fff;
-        border:1px solid var(--border);border-radius:9px;box-shadow:0 8px 24px rgba(15,23,42,.1);min-width:175px}
-      .mw-more button{display:block;width:100%;border-color:transparent;text-align:left}
-      .mw-scroll{overflow:auto;min-height:0;flex:1}.mw-reading{max-width:740px;margin:0 auto;padding:28px 32px 72px}.mw-settings-inner{max-width:820px;margin:0 auto;padding:32px 42px 72px}
-      .mw-notice{padding:7px 32px;background:#eef2ff;color:#3b58ee;border-bottom:1px solid #dce4ff;font-size:12.5px}
-      .mw-card{border:1px solid var(--border);border-radius:14px;background:#fff;padding:16px 18px;margin-bottom:12px}
-      .mw-empty{padding:34px 16px;text-align:center;display:grid;gap:5px}.mw-error{color:var(--crimson);background:#fff1f2;border-color:#fecdd3}
-      .mw-minutes section{margin:20px 0}.mw-minutes h2{font-size:12px;font-weight:600;color:var(--muted);margin:0 0 8px}
+      .mw-tab-badge{font-size:11px;font-weight:600;padding:0 5px;min-width:17px;height:17px;line-height:17px;border-radius:999px;background:var(--soft);color:var(--ink-secondary)}
+      .mw-tabs button[aria-selected=true] .mw-tab-badge{background:var(--accent-soft);color:var(--accent)}
+      .mw-split-toggle{border-color:transparent!important;background:transparent!important;color:var(--ink-secondary);padding:5px 9px!important;font-size:12px!important;margin-bottom:4px}
+      .mw-split-toggle:hover:not(:disabled){background:var(--soft)!important;color:var(--ink)}
+      .mw-split-toggle.is-active{background:var(--accent-soft)!important;color:var(--accent)!important;border-color:var(--accent-border)!important}
+      .mw-count-pill{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:rgba(255,255,255,.22);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+      .mw-more{position:relative}.mw-pop-right{left:auto!important;right:0}.mw-pop-sep{height:1px;background:var(--border);margin:4px 2px}
+      .mw-pop-cancel{color:var(--muted)!important}
+      .mw-scroll{overflow:auto;min-height:0;flex:1}.mw-reading{max-width:740px;margin:0 auto;padding:24px 32px 72px}.mw-settings-inner{max-width:760px;margin:0 auto;padding:28px 36px 72px}
+      .mw-card{border:1px solid var(--border);border-radius:12px;background:#fff;padding:16px 18px;margin-bottom:12px}
+      .mw-empty-hero{max-width:380px;margin:72px auto 0;text-align:center;display:grid;justify-items:center;gap:10px;padding:16px}
+      .mw-empty-icon{width:46px;height:46px;border-radius:12px;background:var(--soft);border:1px solid var(--border);display:grid;place-items:center;color:var(--ink-secondary);margin-bottom:2px}
+      .mw-empty-hero strong{font-size:16px;font-weight:600}.mw-empty-hero p{margin:0 0 6px;line-height:1.6}
+      .mw-state-card{padding:28px 20px;text-align:center;display:grid;justify-items:center;gap:6px;background:var(--rail)}
+      .mw-progress-track{width:min(240px,100%);height:3px;border-radius:999px;background:var(--border);overflow:hidden;margin-top:8px}
+      .mw-progress-track div{height:100%;background:var(--accent);border-radius:999px;transition:width .3s ease}
+      .mw-progress-track.is-indet div{width:40%;animation:mw-indet 1.4s ease-in-out infinite}
+      .mw-banner{display:flex;align-items:flex-start;gap:8px;padding:10px 13px;border-radius:10px;font-size:12.5px;margin-bottom:12px;border:1px solid var(--border);line-height:1.5}
+      .mw-banner.is-err{background:var(--crimson-soft);border-color:var(--crimson-border);color:var(--crimson)}
+      .mw-banner.is-warn{background:var(--amber-soft);border-color:var(--amber-border);color:var(--amber)}
+      .mw-error-card{color:var(--crimson);background:var(--crimson-soft);border-color:var(--crimson-border);display:grid;gap:8px}
+      .mw-error-card p{margin:0;color:var(--ink-secondary);font-size:13px}.mw-error{color:var(--crimson)}
+      .mw-error-inline{display:inline-block;margin-top:6px;font-size:12px;color:var(--crimson)}
+      .mw-minutes section{margin:22px 0}.mw-minutes h2{font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.04em;margin:0 0 8px}
       .mw-minutes ul{list-style:none;padding:0;margin:0;border:1px solid var(--border);border-radius:12px;background:#fff;overflow:visible}
-      .mw-minutes li{padding:12px 16px;margin:0;border-bottom:1px solid var(--border)}.mw-minutes li:last-child{border-bottom:0}
-      .mw-review-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0 10px;border-bottom:1px solid var(--border);font-size:12px;color:var(--ink-secondary)}
-      .mw-item-meta{display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap}
-      .mw-review-label,.mw-consent{display:flex;align-items:baseline;gap:7px}.mw-review-label{width:fit-content}.mw-review-label input,.mw-consent input{flex:none}
-      .mw-root .mw-stamp{background:var(--soft);color:var(--ink-secondary);border:1px solid var(--border);font-size:11px;padding:2px 6px;border-radius:6px}
-      .mw-root .mw-stamp:hover:not(:disabled){background:#eef2ff;border-color:#d4deff;color:var(--accent)}
-      .mw-notes{padding:0;overflow:hidden}.mw-notes p{padding:12px 14px;margin:0}.mw-notes li{display:flex;align-items:flex-start;gap:9px;padding:10px 14px;border-bottom:1px solid var(--border)}
-      .mw-notes li:last-child{border-bottom:0}.mw-note-text{min-width:0;flex:1;white-space:pre-wrap;word-break:break-word;cursor:text}
-      .mw-notes-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--rail)}
+      .mw-minutes li{position:relative;padding:12px 16px;margin:0;border-bottom:1px solid var(--border);transition:background .15s ease}.mw-minutes li:last-child{border-bottom:0}
+      .mw-minutes li.is-approved{background:#f8faff}.mw-minutes li.is-approved::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:2.5px;border-radius:0 2px 2px 0;background:var(--accent)}
+      .mw-minutes .mw-sec-summary ul{border:0;border-radius:0;background:transparent}
+      .mw-minutes .mw-sec-summary li{border:0;padding:4px 0 4px 16px;line-height:1.7;color:var(--ink)}
+      .mw-minutes .mw-sec-summary li::before{content:"";position:absolute;left:3px;top:14px;width:4.5px;height:4.5px;border-radius:50%;background:var(--border-strong)}
+      .mw-minutes .mw-sec-questions ul{background:var(--rail)}
+      .mw-sec-empty{margin:0;padding:10px 2px;font-size:12.5px}
+      .mw-item-context{margin-top:4px;line-height:1.55}
+      .mw-review-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:0 0 12px;border-bottom:1px solid var(--border);font-size:12px;color:var(--ink-secondary)}
+      .mw-review-stat{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.mw-review-count{font-weight:600;color:var(--ink)}
+      .mw-review-toggle{padding:3px 8px!important;font-size:11.5px!important}
+      .mw-item-meta{display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+      .mw-stamp-end{margin-inline-start:auto}
+      .mw-review-label{display:flex;align-items:flex-start;gap:10px;width:100%;cursor:pointer;line-height:1.55}
+      .mw-review-label input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;width:16px;height:16px;margin-top:3px;border-radius:5px;border:1.5px solid var(--border-strong);background:#fff;cursor:pointer;transition:background .15s ease,border-color .15s ease;position:relative}
+      .mw-review-label input[type=checkbox]:hover:not(:disabled){border-color:var(--accent)}
+      .mw-review-label input[type=checkbox]:checked{background:var(--accent);border-color:var(--accent);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.8'/%3E%3C/svg%3E");background-size:12px;background-position:center;background-repeat:no-repeat}
+      .mw-consent{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);cursor:pointer}.mw-consent input{flex:none}
+      .mw-root .mw-stamp{background:var(--soft);color:var(--ink-secondary);border:1px solid var(--border);font-size:11px;padding:2px 6px;border-radius:6px;font-weight:500}
+      .mw-root .mw-stamp:hover:not(:disabled){background:var(--accent-soft);border-color:var(--accent-border);color:var(--accent)}
+      .mw-notes{padding:0;overflow:hidden;display:flex;flex-direction:column}.mw-notes p{padding:16px 14px;margin:0}
+      .mw-notes ul{padding:4px 0!important;max-height:56vh}
+      .mw-notes li{display:flex;align-items:flex-start;gap:10px;padding:10px 14px;border-bottom:1px solid #f1f4f9}
+      .mw-notes li:last-child{border-bottom:0}.mw-note-text{min-width:0;flex:1;white-space:pre-wrap;word-break:break-word;cursor:text;line-height:1.6}
+      .mw-notes-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--rail);transition:background .15s ease}
+      .mw-notes-bar.is-dirty{background:var(--accent-soft)}.mw-notes-bar.is-dirty .mw-muted{color:#3b58ee}
       .mw-note-inline{flex:1;min-width:0}.mw-note-inline textarea{width:100%;border:1px solid var(--accent);border-radius:6px;padding:4px 7px;resize:none;outline:none}
-      .mw-note-del{border:0!important;background:transparent!important;color:var(--muted)!important;padding:0 4px!important}
+      .mw-note-del{border:0!important;background:transparent!important;color:var(--muted)!important;padding:3px!important;opacity:0;transition:opacity .15s ease,color .15s ease}
+      .mw-notes li:hover .mw-note-del,.mw-notes li:focus-within .mw-note-del,.mw-note-del:focus-visible{opacity:1}
+      .mw-note-del:hover{color:var(--crimson)!important}
       .mw-note-form{padding:10px 14px;border-top:1px solid var(--border);background:var(--rail)}
       .mw-note-input-row{display:flex;align-items:flex-end;gap:7px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:6px 7px 6px 10px}
-      .mw-note-input-row:focus-within{border-color:var(--accent)}
+      .mw-note-input-row:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.08)}
       .mw-note-input-row textarea{flex:1;border:0;outline:none;resize:none;background:transparent;min-height:22px;max-height:84px;padding:2px 0}
+      .mw-note-input-row textarea:focus{box-shadow:none}
       .mw-note-send{width:26px;height:26px;padding:0!important;border-radius:7px!important;display:inline-flex;align-items:center;justify-content:center;flex:none}
-      .mw-settings-nav{width:236px;padding:16px 12px;gap:8px}.mw-settings-nav button{width:fit-content}.mw-settings-nav h2{margin:4px 0}
-      .mw-settings-tab{width:100%!important;text-align:left;background:transparent;border-color:transparent!important;padding:8px 10px!important;font-size:13px!important;color:var(--ink-secondary)}
+      .mw-settings-nav{width:232px;padding:16px 12px;gap:6px}.mw-settings-nav h2{margin:8px 8px 4px;font-size:12px;color:var(--muted);font-weight:600}
+      .mw-back-btn{width:fit-content;padding:5px 8px!important;font-size:12.5px!important}
+      .mw-settings-tab{width:100%!important;justify-content:flex-start!important;text-align:left;background:transparent;border-color:transparent!important;padding:8px 10px!important;font-size:13px!important;color:var(--ink-secondary)}
       .mw-settings-tab[aria-current=page]{background:#fff!important;border-color:var(--border)!important;color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.04)}
-      .mw-split{width:clamp(235px,32%,376px);min-height:0;flex:none;display:flex;flex-direction:column;background:var(--rail);border-left:1px solid var(--border)}
-      .mw-split-head{padding:13px;background:#fff;border-bottom:1px solid var(--border)}.mw-split-body{padding:12px}
-      .mw-player{background:var(--rail);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px}
+      .mw-dirty-dot{width:6px;height:6px;border-radius:50%;background:#fde047;margin-left:2px}
+      .mw-split{width:clamp(260px,34%,396px);min-height:0;flex:none;display:flex;flex-direction:column;background:var(--rail);border-left:1px solid var(--border)}
+      .mw-split-head{padding:12px 14px;background:#fff;border-bottom:1px solid var(--border);font-size:13.5px}.mw-split-body{padding:0 14px 20px}
+      .mw-playback-sticky{position:sticky;top:0;z-index:4;padding:12px 0 10px;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);display:grid;gap:8px;border-bottom:1px solid #f1f4f9;margin-bottom:6px}
+      .mw-split .mw-playback-sticky{background:rgba(250,251,253,.95)}
+      .mw-player{background:#fff;border:1px solid var(--border);border-radius:11px;padding:10px 12px}
+      .mw-no-audio{margin:0;padding:4px 2px}
+      .mw-track-switch{display:inline-flex;gap:2px;background:var(--soft);padding:2px;border-radius:7px}
+      .mw-track-switch button{border:0!important;background:transparent;padding:2px 8px!important;font-size:11.5px!important;border-radius:5px!important;color:var(--muted)}
+      .mw-track-switch button[aria-pressed=true]{background:#fff!important;color:var(--ink)!important;box-shadow:0 1px 2px rgba(15,23,42,.06)}
       .mw-audio-hidden{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden}
-      .mw-audio-row{display:flex;align-items:center;gap:10px;width:100%;margin-top:6px}
+      .mw-audio-row{display:flex;align-items:center;gap:10px;width:100%;margin-top:8px}
       .mw-play-circle{width:30px;height:30px;border-radius:50%!important;padding:0!important;display:inline-flex;align-items:center;justify-content:center;
-        background:#fff!important;color:var(--ink)!important;border-color:var(--border-strong)!important;flex:none;font-size:10px!important}
+        background:#fff!important;color:var(--ink)!important;border-color:var(--border-strong)!important;flex:none}
       .mw-play-circle:hover:not(:disabled){border-color:var(--accent)!important;color:var(--accent)!important}
-      .mw-scrub-bar{flex:1;height:5px;border-radius:999px;background:var(--border);cursor:pointer;overflow:hidden}
+      .mw-scrub-bar{flex:1;height:18px;display:flex;align-items:center;cursor:pointer;position:relative}
+      .mw-scrub-track{position:relative;width:100%;height:4px;border-radius:999px;background:var(--border)}
       .mw-scrub-fill{height:100%;background:var(--accent);border-radius:999px}
+      .mw-scrub-thumb{position:absolute;top:50%;width:10px;height:10px;border-radius:50%;background:var(--accent);border:2px solid #fff;box-shadow:0 1px 4px rgba(15,23,42,.22);transform:translate(-50%,-50%) scale(0);transition:transform .15s ease}
+      .mw-scrub-bar:hover .mw-scrub-thumb,.mw-scrub-bar:focus-visible .mw-scrub-thumb{transform:translate(-50%,-50%) scale(1)}
       .mw-speaker-link{border:0!important;background:transparent!important;padding:0!important;font-family:inherit;font-size:12.5px;font-weight:600;color:var(--ink)}
       .mw-speaker-link:hover:not(:disabled){color:var(--accent)}
-      .mw-header-meta-wrap{position:relative}.mw-meta-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
-      .mw-tpl-btn{border:0!important;background:transparent!important;padding:1px 5px!important;color:var(--ink-secondary)!important;font-size:12.5px}
-      .mw-tpl-btn:hover:not(:disabled){color:var(--accent)!important}
+      .mw-header-meta-wrap{position:relative;min-width:0;flex:1}.mw-meta-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
+      .mw-tpl-btn{background:var(--soft)!important;border:1px solid var(--border)!important;border-radius:6px!important;padding:1px 7px!important;height:22px;color:var(--ink-secondary)!important;font-size:11.5px!important;gap:3px!important}
+      .mw-tpl-btn:hover:not(:disabled){background:var(--accent-soft)!important;border-color:var(--accent-border)!important;color:var(--accent)!important}
       .mw-inline-wrap{position:relative;display:inline-flex;align-items:center}
-      .mw-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 10px}
-      .mw-chip{display:inline-flex;align-items:center;gap:4px;height:23px;font-size:11.5px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--soft);color:var(--ink-secondary)}
-      .mw-chip.warn{color:var(--amber);border-color:#fde68a;background:#fffbeb}
+      .mw-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
+      .mw-chip{display:inline-flex;align-items:center;gap:4px;height:24px;font-size:11.5px;font-weight:500;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--soft);color:var(--ink-secondary)}
+      .mw-chip.warn{color:var(--amber);border-color:var(--amber-border);background:var(--amber-soft)}
+      .mw-chip-del{border:0!important;background:transparent!important;padding:1px!important;color:var(--muted)!important}.mw-chip-del:hover{color:var(--crimson)!important}
       .mw-val-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:8px 11px;border-radius:8px;font-size:12px;border:1px solid var(--border)}
       .mw-val-bar.ok{background:var(--emerald-soft);border-color:var(--emerald-border);color:var(--emerald)}
-      .mw-val-bar.err{background:#fff1f2;border-color:#fecdd3;color:var(--crimson)}
-      .mw-pop-menu{position:absolute;left:0;top:100%;z-index:10;margin-top:4px;min-width:220px;max-width:calc(100vw - 32px);padding:6px;background:#fff;
-        border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 26px rgba(15,23,42,.12);display:grid;gap:3px}
+      .mw-val-bar.err{background:var(--crimson-soft);border-color:var(--crimson-border);color:var(--crimson)}
+      .mw-pop-menu{position:absolute;left:0;top:100%;z-index:20;margin-top:4px;min-width:200px;max-width:calc(100vw - 32px);padding:5px;background:#fff;
+        border:1px solid var(--border);border-radius:10px;box-shadow:0 12px 30px rgba(15,23,42,.11),0 2px 6px rgba(15,23,42,.04);display:grid;gap:2px}
       .mw-pop-inline{min-width:240px;max-width:calc(100vw - 32px)}
       .mw-split-backdrop{display:none}
-      .mw-pop-title{font-size:11px;font-weight:600;color:var(--muted);padding:2px 6px}
-      .mw-pop-menu button{width:100%;text-align:left;border-color:transparent!important}
-      .mw-pop-input{display:flex;gap:4px;margin-top:4px}.mw-pop-input input{flex:1;min-width:0;border:1px solid var(--border);border-radius:6px;padding:3px 6px;font-size:12px}
+      .mw-pop-title{font-size:11px;font-weight:600;color:var(--muted);padding:4px 8px 3px}
+      .mw-pop-menu button{width:100%;justify-content:flex-start;text-align:left;border-color:transparent!important;padding:6px 8px;border-radius:7px;font-size:12.5px}
+      .mw-pop-input{display:flex;gap:4px;margin-top:4px;padding:2px 2px 0}.mw-pop-input input{flex:1;min-width:0;border:1px solid var(--border);border-radius:6px;padding:4px 7px;font-size:12px}
       .mw-pop-input button{width:auto!important;flex:none}
-      .mw-richtext-preview{padding:10px 4px 2px}.mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(20,23,31,.22);backdrop-filter:blur(2px);display:grid;place-items:center;padding:16px}
-      .mw-modal-box{width:min(480px,100%);background:#fff;border:1px solid var(--border);border-radius:16px;padding:20px 22px;box-shadow:0 16px 40px rgba(15,23,42,.18);display:grid;gap:10px}
+      .mw-richtext-preview{max-height:60vh;overflow:auto;padding:14px 16px;border:1px solid var(--border);border-radius:10px;background:#fff}
+      .mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(15,23,42,.24);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+      .mw-modal-box{width:min(460px,100%);background:#fff;border:1px solid var(--border);border-radius:14px;padding:20px 22px;box-shadow:0 18px 44px rgba(15,23,42,.16);display:grid;gap:12px}
+      .mw-modal-wide{width:min(640px,100%)}
       .mw-modal-box label{display:grid;gap:4px;font-size:12px;color:var(--ink-secondary)}
-      .mw-modal-box input{border:1px solid var(--border);border-radius:8px;padding:6px 9px}
+      .mw-modal-box input{border:1px solid var(--border);border-radius:8px;padding:6px 10px}
       .mw-modal-actions{display:flex;justify-content:flex-end;gap:8px}
-      .mw-transcript,.mw-text{white-space:pre-wrap;font:12.5px/1.65 "JetBrains Mono",ui-monospace,monospace}
-      .mw-transcript>div{padding:10px 13px;margin-bottom:7px;border:1px solid var(--border);border-radius:10px;background:#fff;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
-      .mw-transcript .mw-highlight{background:#eef2ff;border-color:#d4deff}
+      .mw-text{white-space:pre-wrap;font:12.5px/1.65 "JetBrains Mono",ui-monospace,monospace}
+      .mw-transcript{display:grid;gap:0}
+      .mw-tx-line{display:grid;grid-template-columns:56px minmax(0,1fr);align-items:baseline;gap:8px;padding:9px 10px;border-bottom:1px solid #f1f4f9;border-radius:8px;transition:background .15s ease;font-size:13.5px;line-height:1.65}
+      .mw-tx-line:hover{background:var(--rail)}
+      .mw-tx-line:last-child{border-bottom:0}
+      .mw-tx-ts{display:flex;align-items:center}
+      .mw-tx-body{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
+      .mw-transcript .mw-highlight{background:var(--accent-soft);box-shadow:inset 2.5px 0 0 var(--accent)}
       .mw-pad{position:absolute;z-index:4;right:18px;bottom:82px;max-width:calc(100% - 36px);width:370px;max-height:85%;overflow:auto;padding:10px;
         border:1px solid #d7dde8;border-radius:14px;background:#fff;box-shadow:0 12px 34px #14171f2c}.mw-pad>.mw-row{margin-bottom:9px}.mw-pad .mw-notes ul{max-height:210px}
       .mw-settings-nav strong{display:block;border-radius:8px;background:#fff;border:1px solid var(--border);padding:8px}
-      .mw-settings .mw-header-row{padding-bottom:14px;border-bottom:1px solid var(--border)}.mw-settings p{margin:3px 0 8px}
+      .mw-settings .mw-header-row{padding-bottom:14px;border-bottom:1px solid var(--border)}.mw-settings p{margin:3px 0 10px}
       .mw-settings-cards{padding-top:16px}.mw-settings-cards select{display:block;max-width:100%;min-width:min(220px,100%);margin:4px 0 10px}
-      .mw-consent{padding:5px 0}.mw-asr{margin-top:7px}
-      .mw-ext-asr{display:grid;gap:8px;margin-top:10px}.mw-ext-asr label{display:grid;gap:4px;font-size:12px;color:var(--ink-secondary)}
+      .mw-settings .mw-consent{padding:4px 0}.mw-asr{margin-top:8px}
+      .mw-field-hint{display:block;margin:-4px 0 6px;font-size:11.5px}
+      .mw-secret-row{display:flex;align-items:center;gap:6px}.mw-secret-row input{flex:1;min-width:0}
+      .mw-people-add{display:grid;grid-template-columns:1fr 1.35fr auto;gap:8px;align-items:center}
+      .mw-tpl-card{gap:16px}.mw-tpl-head{display:flex;align-items:center;gap:8px;margin-bottom:3px}
+      .mw-ext-asr{display:grid;gap:9px;margin-top:10px}.mw-ext-asr label{display:grid;gap:4px;font-size:12px;color:var(--ink-secondary)}
       @container meeting-main (max-width:960px){.mw-rail{width:224px}.mw-header,.mw-reading,.mw-settings-inner{padding-left:16px;padding-right:16px}}
       @container meeting-main (max-width:790px){.mw-split{position:absolute;z-index:3;top:0;right:0;bottom:0;width:min(365px,100%);box-shadow:0 8px 32px rgba(15,23,42,.14)}
         .mw-split-backdrop{display:block;position:absolute;inset:0;z-index:2;background:rgba(15,23,42,.18)}}
       @container meeting-main (max-width:540px){.mw-shell{flex-direction:column}.mw-rail{width:100%;max-height:45%;border-right:0;border-bottom:1px solid var(--border)}
         .mw-settings-nav{max-height:none;flex-direction:row;flex-wrap:wrap;align-items:center;padding:8px 12px;gap:5px}
         .mw-settings-nav h2{display:none}.mw-settings-tab{width:auto!important;padding:6px 9px!important}
-        .mw-detail-wrap{height:auto;overflow:hidden}.mw-header{padding-top:10px}.mw-rail-head{padding:8px 12px;gap:5px}}
+        .mw-people-add{grid-template-columns:1fr}.mw-detail-wrap{height:auto;overflow:hidden}.mw-header{padding-top:12px}.mw-rail-head{padding:8px 12px;gap:6px}}
     `;
 
     const inject = ['slots', 'connection', 'layout', 'sessions', 'uiWorkspace', 'conversation', 'workspaces'];
