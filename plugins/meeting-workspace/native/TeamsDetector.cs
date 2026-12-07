@@ -22,9 +22,15 @@ namespace MeetingWorkspace {
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
         private class DeviceEnumerator { }
 
+        [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDeviceCollection {
+            [PreserveSig] int GetCount(out uint count);
+            [PreserveSig] int Item(uint index, out IDevice device);
+        }
+
         [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IDevices {
-            [PreserveSig] int EnumAudioEndpoints(int flow, uint stateMask, out IntPtr collection);
+            [PreserveSig] int EnumAudioEndpoints(int flow, uint stateMask, out IDeviceCollection collection);
             [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
             [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
             [PreserveSig] int RegisterEndpointNotificationCallback(IntPtr client);
@@ -136,9 +142,26 @@ namespace MeetingWorkspace {
             return map;
         }
 
+        private static bool IsTeamsSessionId(IAudioSessionControl2 session) {
+            IntPtr ptr = IntPtr.Zero;
+            try {
+                if (session.GetSessionIdentifier(out ptr) < 0 || ptr == IntPtr.Zero) return false;
+                string sid = Marshal.PtrToStringUni(ptr);
+                if (string.IsNullOrEmpty(sid)) return false;
+                string lower = sid.ToLowerInvariant();
+                return lower.Contains("msteams_8wekyb3d8bbwe") || lower.Contains("ms-teams.exe") ||
+                    lower.Contains("msteams.exe") || lower.Contains("\\teams.exe");
+            } catch (Exception) {
+                return false;
+            } finally {
+                if (ptr != IntPtr.Zero) Marshal.FreeCoTaskMem(ptr);
+            }
+        }
+
         private static bool BelongsToTeams(uint pid, Dictionary<uint, KeyValuePair<uint, string>> processes) {
             uint current = pid;
-            for (int depth = 0; depth < 6 && current != 0; depth++) {
+            var seen = new HashSet<uint>();
+            for (int depth = 0; depth < 10 && current != 0 && seen.Add(current); depth++) {
                 KeyValuePair<uint, string> entry;
                 if (!processes.TryGetValue(current, out entry)) return false;
                 if (IsTeamsName(entry.Value)) return true;
@@ -148,37 +171,44 @@ namespace MeetingWorkspace {
             return false;
         }
 
+        private static bool ProbeDeviceSessions(IDevice device, Dictionary<uint, KeyValuePair<uint, string>> processes, out uint owner) {
+            owner = 0;
+            if (device == null) return false;
+            Guid managerId = typeof(IAudioSessionManager2).GUID;
+            IAudioSessionManager2 manager;
+            if (device.Activate(ref managerId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out manager) < 0 || manager == null) return false;
+            try {
+                IAudioSessionEnumerator sessions;
+                if (manager.GetSessionEnumerator(out sessions) < 0 || sessions == null) return false;
+                try {
+                    int count;
+                    if (sessions.GetCount(out count) < 0) return false;
+                    for (int i = 0; i < count; i++) {
+                        IAudioSessionControl2 session;
+                        if (sessions.GetSession(i, out session) < 0 || session == null) continue;
+                        try {
+                            int state;
+                            if (session.GetState(out state) < 0 || state != ActiveState) continue;
+                            if (session.IsSystemSoundsSession() == 0) continue; // S_OK means system sounds
+                            uint pid;
+                            if (session.GetProcessId(out pid) < 0 || pid == 0) continue;
+                            if (!BelongsToTeams(pid, processes) && !IsTeamsSessionId(session)) continue;
+                            owner = pid;
+                            return true;
+                        } finally { Release(session); }
+                    }
+                } finally { Release(sessions); }
+            } finally { Release(manager); }
+            return false;
+        }
+
         private static bool ProbeEndpoint(IDevices devices, Dictionary<uint, KeyValuePair<uint, string>> processes,
             int flow, int role, out uint owner) {
             owner = 0;
             IDevice device = null;
             try {
                 if (devices.GetDefaultAudioEndpoint(flow, role, out device) < 0 || device == null) return false;
-                Guid managerId = typeof(IAudioSessionManager2).GUID;
-                IAudioSessionManager2 manager;
-                if (device.Activate(ref managerId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out manager) < 0 || manager == null) return false;
-                try {
-                    IAudioSessionEnumerator sessions;
-                    if (manager.GetSessionEnumerator(out sessions) < 0 || sessions == null) return false;
-                    try {
-                        int count;
-                        if (sessions.GetCount(out count) < 0) return false;
-                        for (int i = 0; i < count; i++) {
-                            IAudioSessionControl2 session;
-                            if (sessions.GetSession(i, out session) < 0 || session == null) continue;
-                            try {
-                                int state;
-                                if (session.GetState(out state) < 0 || state != ActiveState) continue;
-                                if (session.IsSystemSoundsSession() == 0) continue; // S_OK means system sounds
-                                uint pid;
-                                if (session.GetProcessId(out pid) < 0 || pid == 0) continue;
-                                if (!BelongsToTeams(pid, processes)) continue;
-                                owner = pid;
-                                return true;
-                            } finally { Release(session); }
-                        }
-                    } finally { Release(sessions); }
-                } finally { Release(manager); }
+                return ProbeDeviceSessions(device, processes, out owner);
             } catch (Exception) {
                 // One broken endpoint never aborts the probe.
             } finally { Release(device); }
@@ -190,14 +220,32 @@ namespace MeetingWorkspace {
         private static bool ProbeCapture(Dictionary<uint, KeyValuePair<uint, string>> processes, out uint owner) {
             owner = 0;
             IDevices devices = null;
+            IDeviceCollection collection = null;
             try {
                 devices = (IDevices)new DeviceEnumerator();
                 int[] roles = { ConsoleRole, CommunicationsRole };
                 for (int index = 0; index < roles.Length; index++)
                     if (ProbeEndpoint(devices, processes, CaptureFlow, roles[index], out owner)) return true;
+                if (devices.EnumAudioEndpoints(CaptureFlow, 1 /* DEVICE_STATE_ACTIVE */, out collection) >= 0 && collection != null) {
+                    uint count;
+                    if (collection.GetCount(out count) >= 0) {
+                        uint limit = count > 16 ? 16 : count;
+                        for (uint i = 0; i < limit; i++) {
+                            IDevice dev = null;
+                            try {
+                                if (collection.Item(i, out dev) >= 0 && ProbeDeviceSessions(dev, processes, out owner))
+                                    return true;
+                            } catch (Exception) {
+                            } finally { Release(dev); }
+                        }
+                    }
+                }
             } catch (Exception) {
                 return false;
-            } finally { Release(devices); }
+            } finally {
+                Release(collection);
+                Release(devices);
+            }
             return false;
         }
 

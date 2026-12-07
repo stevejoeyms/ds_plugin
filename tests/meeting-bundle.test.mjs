@@ -28,6 +28,13 @@ test('staged Desktop bundle carries every runtime module with a sha256 manifest'
       assert.ok(entry.bytes > 0);
     }
     assert.equal((await stat(join(bundle, 'client.js'))).size > 0, true);
+    const verify = await run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', bundle, '--staged', bundle], { cwd: root, timeout: 30000 });
+    assert.equal(JSON.parse(verify.stdout).ok, true);
+    // Raw source directory has un-concatenated client.js and lacks contracts/, so verify must reject it.
+    await assert.rejects(
+      run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', join(root, 'plugins/meeting-workspace'), '--staged', bundle], { cwd: root, timeout: 30000 }),
+      (err) => err.code === 1
+    );
   } finally {
     await rm(bundle, { recursive: true, force: true });
   }

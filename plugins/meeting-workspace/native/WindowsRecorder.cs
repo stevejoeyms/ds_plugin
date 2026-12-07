@@ -265,6 +265,22 @@ namespace MeetingWorkspace {
             public override string ToString() {
                 return Rate.ToString(CultureInfo.InvariantCulture) + "Hz/" + Channels + "ch/" + Bits + "bit/" + (IsFloat ? "float" : "pcm");
             }
+
+            internal static float ReadSample(byte[] source, int offset, Format format) {
+                if (format.IsFloat) {
+                    if (format.Bits == 64) return (float)BitConverter.ToDouble(source, offset);
+                    return BitConverter.ToSingle(source, offset);
+                }
+                int bits = format.Bits;
+                if (bits == 8) return (source[offset] - 128) / 128f;
+                if (bits == 16) return BitConverter.ToInt16(source, offset) / 32768f;
+                if (bits == 24) {
+                    int value = source[offset] | (source[offset + 1] << 8) | (source[offset + 2] << 16);
+                    if ((value & 0x800000) != 0) value |= unchecked((int)0xFF000000);
+                    return value / 8388608f;
+                }
+                return BitConverter.ToInt32(source, offset) / 2147483648f;
+            }
         }
 
         // Dependency-free linear resampler + channel mapper + sample format converter.
@@ -310,16 +326,7 @@ namespace MeetingWorkspace {
             internal long Conversions { get { return converted; } }
 
             private static float Read(byte[] source, int offset, Format format) {
-                if (format.IsFloat) return BitConverter.ToSingle(source, offset);
-                int bits = format.Bits;
-                if (bits == 8) return (source[offset] - 128) / 128f;
-                if (bits == 16) return BitConverter.ToInt16(source, offset) / 32768f;
-                if (bits == 24) {
-                    int value = source[offset] | (source[offset + 1] << 8) | (source[offset + 2] << 16);
-                    if ((value & 0x800000) != 0) value |= unchecked((int)0xFF000000);
-                    return value / 8388608f;
-                }
-                return BitConverter.ToInt32(source, offset) / 2147483648f;
+                return Format.ReadSample(source, offset, format);
             }
 
             private static void Write(byte[] target, int offset, Format format, float value) {
@@ -446,7 +453,7 @@ namespace MeetingWorkspace {
                     // Diagnostic only: a Teams call routed to a Bluetooth communications
                     // headset while media stays on the console speakers. The recorder keeps
                     // following eConsole; we just record that the two endpoints differ.
-                    if (first && loopback) commDiffers = DetectCommEndpointDiffers();
+                    if (loopback) commDiffers = DetectCommEndpointDiffers();
                     Guid audioId = typeof(IAudioClient).GUID;
                     IAudioClient client;
                     Check(device.Activate(ref audioId, 23 /* CLSCTX_ALL */, IntPtr.Zero, out client), name + ": activate audio client");
@@ -566,7 +573,7 @@ namespace MeetingWorkspace {
                             if (packet.Length < count) packet = new byte[count];
                             if ((flags & Silent) == 0) {
                                 Marshal.Copy(data, packet, 0, count);
-                                Measure(packet, count);
+                                Measure(packet, count, source);
                             } else if (resampler != null) {
                                 Array.Clear(packet, 0, count);
                             }
@@ -588,18 +595,18 @@ namespace MeetingWorkspace {
                 }
             }
 
-            private void Measure(byte[] data, int count) {
+            private void Measure(byte[] data, int count, Format format) {
                 // Cheap loudness sample for the UI meter: every 16th frame of a packet.
-                // Samples are already in the locked target format at this point.
-                bool floats = Target.IsFloat;
-                if (!floats && Target.Bits != 16) return;
-                int align = Target.Align;
-                if (align < 2) return;
-                int stride = align * 16;
-                for (int offset = 0; offset + align <= count; offset += stride) {
-                    float value = floats ? BitConverter.ToSingle(data, offset) : BitConverter.ToInt16(data, offset) / 32768f;
-                    rmsTotal += value * value;
-                    rmsFrames++;
+                // Data is still in the capture `source` format prior to resampling.
+                int bytesPerSample = format.Bits / 8;
+                if (bytesPerSample <= 0 || format.Align <= 0 || format.Channels <= 0) return;
+                int stride = format.Align * 16;
+                for (int offset = 0; offset + format.Align <= count; offset += stride) {
+                    for (int ch = 0; ch < format.Channels; ch++) {
+                        float value = Format.ReadSample(data, offset + ch * bytesPerSample, format);
+                        rmsTotal += value * value;
+                        rmsFrames++;
+                    }
                 }
             }
 
@@ -896,8 +903,10 @@ namespace MeetingWorkspace {
                         playbackWave.Extra = playback.MetadataExtra;
                         // Diagnostic only: the console and communications render endpoints differ,
                         // which is what happens when Teams routes the call to a Bluetooth headset.
-                        if (playback.CommEndpointDiffers)
+                        if (playback.CommEndpointDiffers) {
+                            Console.WriteLine("warn RECORDER_ENDPOINT_MISMATCH communications render endpoint differs from console playback");
                             Console.WriteLine("event {\"type\":\"endpoint-mismatch\",\"track\":\"system\"}");
+                        }
                         if (!commands.IsEmpty) return;
                         Capture(directory, commands, enumerator, watcher, mic, playback, micWave, playbackWave);
                     }
@@ -912,8 +921,10 @@ namespace MeetingWorkspace {
             DeviceWatcher watcher, Track mic, Track playback, Wave micWave, Wave playbackWave) {
             var segments = new List<Segment>();
             long wallOrigin = Now(), cursor = 0, lastHeartbeat = wallOrigin;
-            long lastTelemetry = 0, checkpoints = 0, lastDriftWarn = 0;
+            long lastTelemetry = 0, checkpoints = 0, lastDriftWarn = 0, lastDiskWarn = 0;
             long windowStart = Now(), windowPackets = 0, windowBad = 0;
+            long dualBytesPerSec = (long)mic.Target.Rate * mic.Target.Align + (long)playback.Target.Rate * playback.Target.Align;
+            long earlyWarnBytes = Math.Max(512L * 1024 * 1024, MinFreeBytesToContinue + dualBytesPerSec * 300);
             bool skewChecked = false;
             Segment segment = null;
             bool running = false, limitReached = false, deviceLost = false;
@@ -938,6 +949,10 @@ namespace MeetingWorkspace {
                     if (track.TryReopen()) {
                         Console.WriteLine("event {\"type\":\"device-switched\",\"track\":\"" + (pass == 0 ? "mic" : "system") +
                             "\",\"resampled\":" + (track.Resampled ? "true" : "false") + ",\"switches\":" + track.Switches + "}");
+                        if (pass == 1 && track.CommEndpointDiffers) {
+                            Console.WriteLine("warn RECORDER_ENDPOINT_MISMATCH communications render endpoint differs from console playback");
+                            Console.WriteLine("event {\"type\":\"endpoint-mismatch\",\"track\":\"system\"}");
+                        }
                         if (running) track.Start();
                     } else if (now - track.LostSince > ReconnectWindowTicks && !track.Degraded) {
                         track.MarkDegraded();
@@ -1002,12 +1017,22 @@ namespace MeetingWorkspace {
                 if (bytes >= (long)(RiffLimitBytes * RiffWarnRatio)) {
                     Console.WriteLine("warn RECORDER_RIFF_LIMIT approaching the 4 GiB WAV ceiling");
                 }
-                long freeMb = -1;
-                try { freeMb = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace; }
+                long freeBytes = -1;
+                try { freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace; }
                 catch (Exception) { return; }
-                if (freeMb >= 0 && freeMb < MinFreeBytesToContinue) {
-                    Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB");
-                    throw new RecorderFault(Faults.DiskFull, "Recorder disk space fell below the 150 MiB safety threshold");
+                if (freeBytes >= 0 && freeBytes < MinFreeBytesToContinue) {
+                    long end = Now();
+                    drain(); playback.Stop(); mic.Stop();
+                    save("paused", "disk-low", end, true);
+                    running = false;
+                    heartbeat();
+                    Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB; recording paused");
+                    Console.WriteLine("paused " + Ms(cursor));
+                    Console.Out.Flush();
+                } else if (freeBytes >= 0 && freeBytes < earlyWarnBytes && Now() - lastDiskWarn >= 60 * TicksPerSecond) {
+                    lastDiskWarn = Now();
+                    Console.WriteLine("warn RECORDER_DISK_LOW free space low (under 5 min headroom)");
+                    Console.Out.Flush();
                 }
             };
             Checkpoint(directory, "starting", wallOrigin, cursor, segments, micWave, playbackWave, "start", null);
@@ -1018,20 +1043,50 @@ namespace MeetingWorkspace {
             for (;;) {
                 string cmd;
                 if (commands.TryDequeue(out cmd)) {
-                    if ((cmd == "pause" && running) || cmd == "stop" || cmd == "eof") {
+                    if (cmd == "pause") {
+                        if (running) {
+                            Console.WriteLine("pausing " + Ms(cursor));
+                            Console.Out.Flush();
+                            long end = Now();
+                            drain(); playback.Stop(); mic.Stop();
+                            save("paused", "pause", end, true);
+                            running = false;
+                            heartbeat();
+                        } else {
+                            heartbeat();
+                        }
+                        Console.WriteLine("paused " + Ms(cursor));
+                        Console.Out.Flush();
+                    } else if (cmd == "stop" || cmd == "eof") {
+                        Console.WriteLine("stopping " + Ms(cursor));
+                        Console.Out.Flush();
                         long end = Now();
                         if (running) { drain(); playback.Stop(); mic.Stop(); }
-                        bool pause = cmd == "pause";
-                        save(pause ? "paused" : "stopped", cmd, end, true);
+                        save("stopped", cmd, end, true);
                         running = false;
                         heartbeat();
-                        Console.WriteLine((pause ? "paused " : "stopped ") + Ms(cursor));
-                        if (!pause) return;
+                        Console.WriteLine("stopped " + Ms(cursor));
+                        Console.Out.Flush();
+                        return;
                     } else if (cmd == "resume" && !running) {
-                        if (!commands.IsEmpty) continue;
+                        string next;
+                        if (commands.TryPeek(out next) && (next == "stop" || next == "eof")) continue;
+                        long freeBytes = MinFreeBytesToContinue;
+                        try { freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace; }
+                        catch (Exception) { }
+                        if (freeBytes < MinFreeBytesToContinue) {
+                            Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB; recording paused");
+                            Console.WriteLine("paused " + Ms(cursor));
+                            Console.Out.Flush();
+                            continue;
+                        }
+                        Console.WriteLine("resuming " + Ms(cursor));
+                        Console.Out.Flush();
                         begin();
                         lastHeartbeat = Now();
+                        heartbeat();
                         Console.WriteLine("recording " + Ms(cursor));
+                        Console.Out.Flush();
                     } else throw new RecorderFault(Faults.Internal, "Invalid recorder command/state.");
                 }
                 if (running) {

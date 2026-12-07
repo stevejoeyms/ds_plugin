@@ -123,7 +123,7 @@ async function run({ logPath, headless, sustainMs }) {
     const workspace = page.locator('[data-meeting-workspace]');
     if (!(await workspace.isVisible())) await entry.click();
     await workspace.waitFor({ state: 'visible' });
-    const button = (name) => workspace.getByRole('button', { name, exact: true }).first();
+    const button = (name) => workspace.locator('.mw-rail-head').getByRole('button', { name, exact: true });
     const recording = workspace.locator('.mw-recording[data-status="recording"]');
     const paused = workspace.locator('.mw-recording[data-status="paused"]');
     assert.equal(await button('结束录音').count(), 0, 'Host already has a live recording');
@@ -142,18 +142,49 @@ async function run({ logPath, headless, sustainMs }) {
       } finally {await response.dispose();}
     }
     async function read(method,payload) {
-      try{return await rpc(method,payload);} catch(err){
-        if(!/timed? ?out|timeout/i.test(err.message))throw err;
-        return rpc(method,payload);
+      // The DSH bridge can reset a pooled connection right after a page navigation;
+      // reads are side-effect free, so retry transport errors as well as timeouts.
+      let lastErr;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { return await rpc(method, payload); }
+        catch (err) {
+          lastErr = err;
+          if (!/timed? ?out|timeout|ECONNRESET|ECONNABORTED|socket hang up/i.test(err.message) || attempt === 2) throw err;
+          await delay(attempt === 0 ? 200 : 500);
+        }
       }
+      throw lastErr;
+    }
+    const ACTIVE_STATUSES = ['starting', 'recording', 'pausing', 'paused', 'resuming', 'stopping'];
+    async function waitForServerState(targetId, predicate, timeoutMs, label) {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const detail = await read('get', { id: targetId });
+        if (predicate(detail)) return detail;
+        if (detail.status === 'failed') {
+          throw new Error('Recording failed during ' + label + ': ' + (detail.error || 'unknown error'));
+        }
+        await delay(300);
+      }
+      throw new Error('Record ' + label + ' was not confirmed by server state');
     }
     const { settings } = await read('settings', {});
     assert.ok(settings?.allowAudioUpload === false && settings.allowTranscriptUpload === false &&
       settings.asrProvider === 'sensevoice-local', 'Refusing capture: use an isolated host with local ASR and uploads disabled');
     const existing = await read('list', {});
-    assert.ok(Array.isArray(existing) && !existing.some(x=>['starting','recording','paused'].includes(x.status)), 'Expected an isolated workspace with no active recording');
+    assert.ok(Array.isArray(existing) && !existing.some(x=>ACTIVE_STATUSES.includes(x.status)), 'Expected an isolated workspace with no active recording');
 
     async function clickRecord(action, label) {
+      // Register the waiter before clicking: pause/resume dispatch their RPC on the first click,
+      // and a fast ack can land before a late waitForResponse would start listening.
+      let settleError;
+      const settled = page.waitForResponse(r => {
+        if (new URL(r.url()).origin !== url.origin ||
+          !new URL(r.url()).pathname.endsWith('/api/meeting-workspace/record') ||
+          r.request().method() !== 'POST') return false;
+        try { return r.request().postDataJSON()?.payload?.action === action; }
+        catch { return false; }
+      }, { timeout: action === 'start' ? 40000 : 12000 }).catch((error) => { settleError = error; return null; });
       await button(label).click();
       let confirmBtn = null;
       if (action === 'start' || action === 'stop') {
@@ -161,17 +192,29 @@ async function run({ logPath, headless, sustainMs }) {
         await dialog.waitFor({ state: 'visible', timeout: 5000 });
         confirmBtn = dialog.getByRole('button', { name: action === 'start' ? '确定开始录音' : '结束录音', exact: true });
       }
-      const [response] = await Promise.all([
-        page.waitForResponse(r => new URL(r.url()).origin === url.origin &&
-          new URL(r.url()).pathname.endsWith('/api/meeting-workspace/record') &&
-          r.request().method() === 'POST' && r.request().postDataJSON()?.payload?.action === action,
-        { timeout: action === 'start' ? 40000 : 12000 }),
-        confirmBtn ? confirmBtn.click() : Promise.resolve(),
-      ]);
-      assert.ok(response.ok(), 'UI recorder request failed for ' + action + ' (HTTP ' + response.status() + ')');
-      const body = await response.json();
-      assert.ok(body.result?.ok, 'UI recorder rejected ' + action + ': ' + (body.result?.error?.message ?? 'unknown error'));
-      return body.result.value.id;
+      const response = await Promise.all([settled, confirmBtn ? confirmBtn.click() : Promise.resolve()]).then(([value]) => value);
+      if (response) {
+        assert.ok(response.ok(), 'UI recorder request failed for ' + action + ' (HTTP ' + response.status() + ')');
+        const body = await response.json();
+        assert.ok(body.result?.ok, 'UI recorder rejected ' + action + ': ' + (body.result?.error?.message ?? 'unknown error'));
+        return body.result.value.id;
+      }
+      // A slow stop can lose its reply on this bridge (ECONNRESET after the sidecar exits).
+      // The action itself still happened, so confirm by state instead of failing the run.
+      assert.match(String(settleError?.message ?? ''), /Timeout|ECONNRESET|ECONNABORTED|socket hang up/i,
+        'Unexpected record failure for ' + action + ': ' + (settleError?.message ?? 'no response'));
+      evidence.push('record ' + action + ' reply lost; confirmed by state');
+      const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        const list = await read('list', {});
+        const active = list.find((item) => ACTIVE_STATUSES.includes(item.status));
+        if (action === 'start' && active) return active.id;
+        if (action === 'stop' && (!active || active.status === 'stopping')) return id;
+        if (action === 'pause' && (active?.status === 'pausing' || active?.status === 'paused')) return active.id;
+        if (action === 'resume' && (active?.status === 'resuming' || active?.status === 'recording')) return active.id;
+        await delay(500);
+      }
+      throw new Error('Record ' + action + ' was not confirmed by state');
     }
 
     const stopIfVisible = async () => {
@@ -187,24 +230,28 @@ async function run({ logPath, headless, sustainMs }) {
       await recording.waitFor({ state: 'visible' });
       evidence.push('Start confirmation accepted; UI shows recording');
       const overlay=page.locator('[data-meeting-recording-overlay]');
+      // The note pad also renders record controls, so orb actions must be scoped to the orb panel.
+      const orbPanel=overlay.locator('.mw-orb-panel');
       await page.getByRole('button',{name:'Plugins',exact:true}).first().click();
       await workspace.waitFor({state:'hidden'});
       await overlay.locator('button[aria-expanded]').click();
-      await overlay.getByRole('button',{name:'结束录音',exact:true}).waitFor({state:'visible'});
+      await orbPanel.getByRole('button',{name:'结束录音',exact:true}).waitFor({state:'visible'});
       assert.equal((await read('get',{id})).status,'recording');
-      await overlay.getByRole('button',{name:'打开会议',exact:true}).click();
+      await orbPanel.getByRole('button',{name:'打开会议',exact:true}).click();
       await workspace.waitFor({state:'visible'});
       evidence.push('Recording continued on another DSH page; global orb controls remained available');
       await delay(1200); // Quiet baseline for independent microphone signal evidence.
       assert.equal(await clickRecord('pause', '暂停录音'), id);
-      await paused.waitFor({ state: 'visible' });
+      await waitForServerState(id, d => d.status === 'paused', 20000, 'pause');
+      await paused.waitFor({ state: 'visible', timeout: 15000 });
       frozen = (await read('get', { id })).recordingElapsedMs;
       await delay(1300);
       const still = (await read('get', { id })).recordingElapsedMs;
       assert.ok(frozen > 0 && Math.abs(still - frozen) < 50, 'Recording time advanced while paused');
       evidence.push('Pause UI visible; authenticated elapsed time stayed fixed');
       assert.equal(await clickRecord('resume', '继续录音'), id);
-      await recording.waitFor({ state: 'visible' });
+      await waitForServerState(id, d => d.status === 'recording', 20000, 'resume');
+      await recording.waitFor({ state: 'visible', timeout: 15000 });
       // This Web Audio oscillator is only a local playback source, never a mic source.
       try {
         await page.evaluate(async (hz) => {
@@ -237,16 +284,17 @@ async function run({ logPath, headless, sustainMs }) {
       assert.ok(resumed > frozen + 100, 'Elapsed time did not progress after resume');
       evidence.push('Resume UI visible; authenticated elapsed time increased');
       assert.equal(await clickRecord('stop', '结束录音'), id);
+      await waitForServerState(id, d => !ACTIVE_STATUSES.includes(d.status), 25000, 'stop');
       confirmedStop = true;
-      await recording.waitFor({ state: 'hidden' });
+      await recording.waitFor({ state: 'hidden', timeout: 15000 });
       evidence.push('Stop confirmation accepted; recording UI exited');
     } finally {
       if (attemptedStart && !confirmedStop) {
         try { confirmedStop = await stopIfVisible(); } catch { /* Fall back to owned recording only. */ }
         if (!confirmedStop && id) try {
           const state=await read('get',{id});
-          if(['starting','recording','paused'].includes(state.status)) await rpc('record',{id,action:'stop'},25000);
-          confirmedStop=!['starting','recording','paused'].includes((await read('get',{id})).status);
+          if(ACTIVE_STATUSES.includes(state.status)) await rpc('record',{id,action:'stop'},25000);
+          confirmedStop=!ACTIVE_STATUSES.includes((await read('get',{id})).status);
         } catch { /* Report below. */ }
       }
     }

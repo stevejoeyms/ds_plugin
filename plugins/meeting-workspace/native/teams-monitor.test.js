@@ -57,11 +57,12 @@ test('keeps the prompt through a short gap and clears it after three quiet sampl
   monitor.dispose();
 });
 
-test('the listen-only render signal needs three samples instead of two', async () => {
+test('the listen-only render signal needs six samples (24s) to avoid 12s ringtone false positives', async () => {
   const { monitor, detector } = await harness();
-  detector.sample(true, 9, 'render'); await tick();
-  detector.sample(true, 9, 'render'); await tick();
-  assert.equal(monitor.status().prompt, null, 'render activity is weaker evidence and debounces longer');
+  for (let i = 0; i < 5; i++) {
+    detector.sample(true, 9, 'render'); await tick();
+  }
+  assert.equal(monitor.status().prompt, null, 'render activity is weaker evidence and debounces for 24s');
   detector.sample(true, 9, 'render'); await tick();
   assert.ok(monitor.status().prompt);
   monitor.dispose();

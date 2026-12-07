@@ -75,7 +75,7 @@ P2-1 跨应用置顶浮窗 / 托盘、P2-2 >2 h 自动分片、P2-3 `@会议` �
 
 ### 2.2 stdout 协议向后兼容扩展
 
-原有 `^(heartbeat|recording|paused|stopped) <ms>$` 正则完全有效。新增可选行：
+原有 `^(heartbeat|recording|paused|stopped) <ms>$` 正则已扩展为 `^(heartbeat|recording|pausing|paused|resuming|stopping|stopped) <ms>$`，`pausing`/`resuming`/`stopping` 在 WASAPI `Stop()`/重开之前立即刷出以消除 4 秒控制阻塞；原有纯 `paused`/`stopped` 桩测试仍完全兼容。新增可选行：
 
 ```text
 telemetry {"ms":...,"micRms":...,"sysRms":...,"diskFreeMb":...,"riffPct":...,"micState":"ok|reconnecting|degraded","sysState":"..."}
@@ -94,7 +94,7 @@ error RECORDER_<CODE> <safe message>
 
 `RECORDER_PERMISSION_DENIED`、`RECORDER_NO_DEVICE`、`RECORDER_DEVICE_INVALIDATED`、`RECORDER_DEVICE_LOST`、`RECORDER_SERVICE_UNAVAILABLE`、`RECORDER_DISK_FULL`、`RECORDER_DISK_LOW`、`RECORDER_RIFF_LIMIT`、`RECORDER_CHECKPOINT_LOCKED`、`RECORDER_HEARTBEAT_STALE`、`RECORDER_TIMESTAMP_SKEW`、`RECORDER_TIMESTAMP_DRIFT`、`RECORDER_NO_TRACKS`、`RECORDER_FINALIZE`、`RECORDER_UNSUPPORTED_FORMAT`、`RECORDER_DEVICE_DEGRADED`、`RECORDER_NO_DEVICE_NOTIFICATIONS`、`RECORDER_PLATFORM`、`RECORDER_EXIT`、`RECORDER_TIMEOUT`、`RECORDER_ABORTED`、`RECORDER_DIRECTORY_USED`、`RECORDER_INTERNAL`。
 
-其中 `USER_WARNING_CODES`（degraded / disk_low / riff_limit / timestamp_skew / timestamp_drift）会作为会议行 `warning` 与浮球提示展示；其余只留诊断，避免噪音。
+其中 `USER_WARNING_CODES`（degraded / disk_low / endpoint_mismatch / riff_limit / timestamp_skew / timestamp_drift）会作为会议行 `warning` 与浮球提示展示；其余只留诊断，避免噪音。`RECORDER_DISK_LOW` 在低于 5 分钟剩余空间时提前预警，低于 150 MiB 时安全自动暂停并保留已录内容。
 
 ### 2.5 Teams 提醒的 RPC 与渲染
 

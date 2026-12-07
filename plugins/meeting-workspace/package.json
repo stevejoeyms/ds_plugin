@@ -1,6 +1,6 @@
 {
   "name": "dsh-meeting-workspace",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "DSH Meeting Assistant",
   "type": "module",
   "engines": {

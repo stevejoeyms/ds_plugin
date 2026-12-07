@@ -16,7 +16,7 @@ const script = fileURLToPath(new URL('./native/teams-detector.ps1', import.meta.
 
 export const TEAMS_DEFAULTS = Object.freeze({
   enterSamples: 2,      // 2 x 4 s = 8 s before a call is announced (capture session)
-  renderSamples: 3,     // 3 x 4 s = 12 s for the lower-confidence listen-only (render) signal
+  renderSamples: 6,     // 6 x 4 s = 24 s for the lower-confidence listen-only (render) signal (avoids 12 s ringtone false positives)
   exitSamples: 3,       // 3 x 4 s = 12 s of silence before the call is considered over
   cooldownMs: 180000,   // 3 min suppression right after any recording stops
   snoozeMs: 1800000,    // 30 min "do not remind me"

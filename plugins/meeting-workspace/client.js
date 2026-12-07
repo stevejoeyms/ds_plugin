@@ -8,7 +8,8 @@ window.__ModuleLoader__.load({
     const TABS = [['summary', '会议纪要'], ['notes', '会中手记'], ['transcript', '转写原文']];
     const DATES = [['all', '全部'], ['today', '今天'], ['yesterday', '昨天'], ['earlier', '更早']];
     const STATUS = { queued: '等待处理', transcribing: '正在转写', summarizing: '正在生成纪要',
-      ready: '已生成', failed: '处理失败', recording: '录音中', paused: '已暂停' };
+      ready: '已生成', failed: '处理失败', starting: '正在开始录音…', recording: '录音中',
+      pausing: '正在暂停…', paused: '已暂停', resuming: '正在恢复…', stopping: '正在停止并保存…' };
     const SCENES = { 'meeting-minutes': '通用纪要', 'meeting-requirements-review': '需求评审',
       'meeting-client-discovery': '客户访谈', 'meeting-project-sync': '项目同步', 'meeting-tech-design': '技术方案' };
     const DEFAULT_TEMPLATES = [
@@ -22,7 +23,9 @@ window.__ModuleLoader__.load({
     const resolvedPeople = (settings) => Array.isArray(settings?.keyPeople) ? settings.keyPeople : [];
     const STAMP = /^\s*(?:\[((?:\d+:)?\d+:[0-5]\d)(?:\s*[-–—]\s*(?:\d+:)?\d+:[0-5]\d)?\]|((?:\d+:)?\d+:[0-5]\d)(?=\s))/;
     const processing = (status) => ['queued', 'transcribing', 'summarizing'].includes(status);
-    const recording = (status) => status === 'recording' || status === 'paused';
+    const recording = (status) => ['starting', 'recording', 'pausing', 'paused', 'resuming', 'stopping'].includes(status);
+    const canPauseResume = (status) => status === 'recording' || status === 'paused';
+    const canStop = (status) => ['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(status);
     const rows = (value) => Array.isArray(value) ? value : [];
     const text = (value) => typeof value === 'string' ? value : '';
     const button = (label, props = {}) => h('button', { type: 'button', ...props }, label);
@@ -51,8 +54,20 @@ window.__ModuleLoader__.load({
 
     async function call(ctx, endpoint, body, signal) {
       const response = await ctx.connection.rpc.call('/api', 'meeting-workspace/' + endpoint, body, signal);
-      if (!response.ok) throw new Error([response.error?.code, response.error?.message].filter(Boolean).join('：') || '操作失败。');
+      if (!response.ok) {
+        const err = new Error([response.error?.code, response.error?.message].filter(Boolean).join('：') || '操作失败。');
+        err.isBusinessError = true;
+        err.code = response.error?.code;
+        throw err;
+      }
       return response.value;
+    }
+
+    function isTransportError(error) {
+      if (!error || error.isBusinessError) return false;
+      const msg = String(error.message || '');
+      return error.name === 'TypeError' || error.name === 'AbortError' || error.name === 'TimeoutError' ||
+        /fetch|network|ECONNRESET|ECONNABORTED|socket hang up|timeout|timed out|502|503|504/i.test(msg);
     }
 
     const recordingFault = (meeting) => ['stale', 'failed'].includes(meeting?.recordingHealth);
@@ -62,15 +77,59 @@ window.__ModuleLoader__.load({
 
     // The shell owns recording state and mutations so opening another main panel cannot stop the poll or abort an action.
     function createRecordingStore(ctx) {
-      let snapshot = { ready: false, live: null, liveDetail: null, lastId: null, busy: '', pollError: '',
-        actionError: '', resultWarning: '', open: null, confirmAction: null, padOpen: false, readyBubble: null,
-        teamsPrompt: null };
-      let life, readController, timer, teamsAt = 0;
+      let snapshot = { ready: false, live: null, liveDetail: null, lastId: null, busy: '', queuedAction: '',
+        confirming: null, pollError: '', actionError: '', resultWarning: '', open: null, confirmAction: null,
+        padOpen: false, readyBubble: null, teamsPrompt: null };
+      let life, readController, timer, teamsAt = 0, queuedIntent = null;
       const processingIds = new Set();
       const listeners = new Set();
       function publish(fields) {
         snapshot = { ...snapshot, ...fields };
         for (const listener of listeners) listener();
+      }
+      const nextOpId = () => (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2);
+      async function confirmByPolling(action, targetId, clientOpId) {
+        const deadline = Date.now() + 10000;
+        let retried = false;
+        const startedAt = Date.now();
+        while (Date.now() < deadline && life && !life.signal.aborted) {
+          if (action !== 'stop' && queuedIntent?.action === 'stop') return { status: 'preempted', id: targetId };
+          try {
+            const list = await call(ctx, 'list', {});
+            if (Array.isArray(list)) {
+              const found = targetId ? list.find(x => x.id === targetId) : list.find(x => recording(x.status));
+              if (action === 'start' && found && ['starting', 'recording', 'paused'].includes(found.status)) {
+                return { status: 'confirmed', id: found.id, nextStatus: found.status };
+              }
+              if (action === 'pause' && found && ['pausing', 'paused'].includes(found.status)) {
+                return { status: 'confirmed', id: found.id, nextStatus: found.status };
+              }
+              if (action === 'resume' && found && ['resuming', 'recording'].includes(found.status)) {
+                return { status: 'confirmed', id: found.id, nextStatus: found.status };
+              }
+              if (action === 'stop' && (!found || !recording(found.status) || found.status === 'stopping')) {
+                return { status: 'confirmed', id: targetId || found?.id || null, nextStatus: found?.status ?? 'queued' };
+              }
+              if (found?.status === 'failed') {
+                throw Object.assign(new Error(found.error || '录音操作失败。'), { isBusinessError: true });
+              }
+            }
+          } catch (err) {
+            if (err?.isBusinessError) throw err;
+          }
+          if (!retried && Date.now() - startedAt >= 1500) {
+            retried = true;
+            try {
+              const body = action === 'start' ? { action, confirmed: true, clientOpId } : { action, id: targetId };
+              const val = await call(ctx, 'record', body);
+              if (val?.id || targetId) return { status: 'confirmed', id: val?.id ?? targetId, nextStatus: val?.status };
+            } catch (err) {
+              if (err?.isBusinessError) throw err;
+            }
+          }
+          await new Promise(r => setTimeout(r, 500));
+        }
+        throw new Error('操作已提交，但暂未确认状态，请稍后刷新查看。');
       }
       async function poll() {
         const owner = life;
@@ -89,13 +148,13 @@ window.__ModuleLoader__.load({
               if (item.status === 'ready') readyBubble = { id: item.id, title: meetingTitle(item) };
             }
           }
-          let live = list.find((item) => recording(item.status) || item.status === 'starting') ?? null;
+          let live = list.find((item) => recording(item.status)) ?? null;
           let liveDetail = snapshot.liveDetail?.id === live?.id ? snapshot.liveDetail : null;
           let pollError = '';
-          if (live && recording(live.status)) {
+          if (live && live.status !== 'starting') {
             try {
               const detail = await call(ctx, 'get', { id: live.id }, read.signal);
-              if (recording(detail.status) || detail.status === 'starting') {
+              if (recording(detail.status)) {
                 live = { ...live, status: detail.status, recordingHealth: detail.recordingHealth,
                   warning: detail.warning, recordingElapsedMs: detail.recordingElapsedMs,
                   recordingTelemetry: detail.recordingTelemetry ?? null, receivedAt: Date.now() };
@@ -136,33 +195,63 @@ window.__ModuleLoader__.load({
       }
       async function executeAction(action) {
         const { live, ready, busy, pollError } = snapshot;
-        if (!life || life.signal.aborted || busy) return;
-        if (action === 'start' && (!ready || live || pollError)) return;
-        if (action !== 'start' && !recording(live?.status)) return;
-        if ((action === 'pause' || action === 'resume') && (pollError || recordingFault(live))) return;
+        if (!life || life.signal.aborted) return { status: 'ignored', reason: 'unmounted' };
+        if (busy) return { status: 'ignored', reason: 'busy' };
+        if (action === 'start' && (!ready || live || pollError)) return { status: 'ignored', reason: 'not_ready' };
+        if (action !== 'start' && !canStop(live?.status)) return { status: 'ignored', reason: 'not_recording' };
+        if ((action === 'pause' || action === 'resume') && (pollError || recordingFault(live) || !canPauseResume(live?.status))) {
+          return { status: 'ignored', reason: 'cannot_pause_resume' };
+        }
         readController?.abort();
         clearTimeout(timer);
-        publish({ busy: action, actionError: '', resultWarning: '', confirmAction: null });
+        const clientOpId = action === 'start' ? nextOpId() : undefined;
+        const targetId = live?.id;
+        publish({ busy: action, actionError: '', resultWarning: '', confirmAction: null, confirming: null });
+        let returned = { status: 'ignored', reason: 'failed' };
         try {
           // Do not tie user-initiated record mutations to mount()'s AbortController so route switches never abort stop/start.
-          const value = await call(ctx, 'record', action === 'start' ? { action, confirmed: true } : { action, id: live.id });
-          const id = value?.id ?? live?.id;
+          const body = action === 'start' ? { action, confirmed: true, clientOpId } : { action, id: targetId };
+          let value;
+          try {
+            value = await call(ctx, 'record', body);
+          } catch (error) {
+            if (!isTransportError(error)) throw error;
+            publish({ confirming: { action, id: targetId ?? null } });
+            const confirmed = await confirmByPolling(action, targetId, clientOpId);
+            if (confirmed.status === 'preempted') {
+              returned = { status: 'preempted', action };
+              return returned;
+            }
+            value = { id: confirmed.id, status: confirmed.nextStatus };
+          }
+          const id = value?.id ?? targetId;
           if (!id) throw new Error('未返回录音会议。请在历史中查看录音状态。');
+          const defaultStatus = action === 'start' ? 'recording' : action === 'pause' ? 'pausing' : action === 'resume' ? 'resuming' : 'stopping';
+          const nextStatus = value?.status || defaultStatus;
           const nextLive = action === 'stop' ? null : { ...live, id,
-            status: action === 'start' || action === 'resume' ? 'recording' : 'paused',
-            recordingElapsedMs: action === 'start' ? 0 : live.recordingElapsedMs, receivedAt: Date.now() };
+            status: nextStatus,
+            recordingElapsedMs: action === 'start' ? 0 : live?.recordingElapsedMs ?? 0, receivedAt: Date.now() };
           publish({
             lastId: id,
             live: nextLive,
             liveDetail: action === 'stop' ? null : snapshot.liveDetail,
             padOpen: action === 'start' ? true : action === 'stop' ? false : snapshot.padOpen,
+            confirming: null,
           });
-          return id;
+          returned = { status: 'dispatched', id, nextStatus };
+          return returned;
         } catch (error) {
-          publish({ actionError: message(error) });
+          publish({ actionError: message(error), confirming: null });
+          return { status: 'failed', error };
         } finally {
-          publish({ busy: '' });
-          if (life && !life.signal.aborted) void poll();
+          const next = queuedIntent;
+          queuedIntent = null;
+          publish({ busy: '', queuedAction: '' });
+          if (next && life && !life.signal.aborted) {
+            void executeAction(next.action);
+          } else if (life && !life.signal.aborted) {
+            void poll();
+          }
         }
       }
       return {
@@ -199,7 +288,8 @@ window.__ModuleLoader__.load({
         cancelConfirm() { publish({ confirmAction: null }); },
         confirmPending() {
           const action = snapshot.confirmAction;
-          if (action) return executeAction(action);
+          if (!action) return Promise.resolve({ status: 'ignored', reason: 'no_pending_confirm' });
+          return this.act(action, { confirmed: true });
         },
         async saveLiveNote(textValue, noteId) {
           const id = snapshot.live?.id;
@@ -214,13 +304,37 @@ window.__ModuleLoader__.load({
           }
         },
         act(action, options = {}) {
-          if ((action === 'start' || action === 'stop') && !options.confirmed) {
-            const { live, ready, busy, pollError } = snapshot;
-            if (busy) return Promise.resolve();
-            if (action === 'start' && (!ready || live || pollError)) return Promise.resolve();
-            if (action === 'stop' && !recording(live?.status)) return Promise.resolve();
-            publish({ confirmAction: action });
-            return Promise.resolve();
+          if (!life || life.signal.aborted) return Promise.resolve({ status: 'ignored', reason: 'unmounted' });
+          const { live, ready, busy, pollError } = snapshot;
+          if (action === 'stop') {
+            if (!canStop(live?.status) && busy !== 'start' && busy !== 'pause' && busy !== 'resume') {
+              return Promise.resolve({ status: 'ignored', reason: 'not_recording' });
+            }
+            if (!options.confirmed) {
+              publish({ confirmAction: 'stop' });
+              return Promise.resolve({ status: 'confirming', action: 'stop' });
+            }
+            if (busy) {
+              queuedIntent = { action: 'stop', confirmed: true };
+              publish({ queuedAction: 'stop', confirmAction: null });
+              return Promise.resolve({ status: 'preempting', action: 'stop' });
+            }
+            return executeAction('stop');
+          }
+          if (action === 'start' && !options.confirmed) {
+            if (busy) return Promise.resolve({ status: 'ignored', reason: 'busy' });
+            if (!ready || live || pollError) return Promise.resolve({ status: 'ignored', reason: 'not_ready' });
+            publish({ confirmAction: 'start' });
+            return Promise.resolve({ status: 'confirming', action: 'start' });
+          }
+          if (busy) {
+            if (queuedIntent?.action === 'stop') return Promise.resolve({ status: 'ignored', reason: 'stopping' });
+            if (action === 'pause' || action === 'resume') {
+              queuedIntent = { action, confirmed: true };
+              publish({ queuedAction: action });
+              return Promise.resolve({ status: 'queued', action });
+            }
+            return Promise.resolve({ status: 'ignored', reason: 'busy' });
           }
           return executeAction(action);
         },
@@ -229,28 +343,40 @@ window.__ModuleLoader__.load({
 
     // Five bars driven by the recorder's real RMS telemetry. Until the sidecar reports a
     // level the CSS animation stays in charge, so nothing regresses on older builds.
+    const SILENCE_RMS = 10 ** (-55 / 20);
     function VolMeter({ active, paused, level }) {
       const live = Boolean(active && !paused);
-      const measured = live && Number.isFinite(level)
-        ? Math.round(Math.min(1, Math.sqrt(Math.max(0, level)) * 2.4) * 5) : 0;
-      const lit = measured > 0 ? Math.max(1, measured) : 0;
+      const metered = live && Number.isFinite(level);
+      let lit = 0;
+      if (metered && level >= SILENCE_RMS) {
+        const db = Math.max(-55, Math.min(-10, 20 * Math.log10(level)));
+        lit = Math.max(1, Math.min(5, Math.ceil(((db + 55) / 45) * 5)));
+      }
       return h('span', {
-        className: 'mw-vol-meter' + (live ? ' is-live' : '') + (lit ? ' is-metered' : ''),
+        className: 'mw-vol-meter' + (live ? ' is-live' : '') + (metered ? ' is-metered' : ''),
         'aria-hidden': true,
-        'data-level': Number.isFinite(level) ? Number(level).toFixed(3) : '',
+        'data-level': Number.isFinite(level) ? Number(level).toFixed(4) : '',
       }, [0, 1, 2, 3, 4].map((index) => h('i', { key: index, className: index < lit ? 'is-on' : undefined })));
     }
 
     function RecordControls({ state, onAction, disabled }) {
-      const { live, busy, ready, pollError } = state;
+      const { live, busy, queuedAction, confirming, ready, pollError } = state;
       const blocked = Boolean(busy || disabled);
       if (live?.status === 'starting') return null;
       if (!live) return button('开始录音', { className: 'mw-primary mw-record', disabled: blocked || !ready || Boolean(pollError),
         onClick: () => onAction('start') });
+      const pausing = busy === 'pause' || live.status === 'pausing' || queuedAction === 'pause';
+      const resuming = busy === 'resume' || live.status === 'resuming' || queuedAction === 'resume';
+      const stopping = busy === 'stop' || live.status === 'stopping' || queuedAction === 'stop';
+      const pauseLabel = stopping ? '正在停止并保存…' : pausing ? '正在暂停…' : resuming ? '正在恢复…'
+        : live.status === 'paused' ? '继续录音' : '暂停录音';
+      const pauseDisabled = Boolean(disabled || busy || !canPauseResume(live.status) || pollError || recordingFault(live));
+      const stopDisabled = Boolean(disabled || stopping || !canStop(live.status));
       return h('div', { className: 'mw-actions' },
-        button(live.status === 'paused' ? '继续录音' : '暂停录音', { disabled: blocked || Boolean(pollError) || recordingFault(live),
+        button(pauseLabel, { disabled: pauseDisabled,
           onClick: () => onAction(live.status === 'paused' ? 'resume' : 'pause') }),
-        button('结束录音', { className: 'mw-danger', disabled: blocked, onClick: () => onAction('stop') }));
+        button(stopping ? '正在停止并保存…' : '结束录音', { className: 'mw-danger', disabled: stopDisabled, onClick: () => onAction('stop') }),
+        confirming && h('small', { className: 'mw-muted', role: 'status' }, '已提交，正在确认…'));
     }
 
     function RecordingOverlay({ ctx, recorder }) {
@@ -451,13 +577,21 @@ window.__ModuleLoader__.load({
         const epoch = generation.current;
         const list = await rpc('list', {}, signal);
         if (!Array.isArray(list)) throw new Error('会议历史返回了无效数据。');
-        if (signal.aborted || epoch !== generation.current) return;
+        if (signal?.aborted || epoch !== generation.current) return;
         list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         setHistory(list);
         if (id === null) setSelected((previous) => previous ?? list[0]?.id ?? null);
       }, [rpc]);
 
-      useEffect(() => () => active.current?.abort(), []);
+      const lifeController = useRef(null);
+      useEffect(() => {
+        const controller = new AbortController();
+        lifeController.current = controller;
+        return () => {
+          controller.abort();
+          active.current?.abort();
+        };
+      }, []);
       useEffect(() => {
         if (config) return;
         const controller = new AbortController();
@@ -566,7 +700,7 @@ window.__ModuleLoader__.load({
       async function refresh(id, signal) {
         // Refresh the list and detail after mutations; polling resumes even if either read fails.
         const results = await Promise.allSettled([pass(id, signal), rpc('get', { id }, signal)]);
-        signal.throwIfAborted();
+        signal?.throwIfAborted?.();
         if (results[1].status === 'fulfilled') { setDetail(results[1].value); setDetailError(''); }
         for (const result of results) if (result.status === 'rejected') throw result.reason;
       }
@@ -590,15 +724,19 @@ window.__ModuleLoader__.load({
       }
 
       function record(action) {
-        run('record', async (signal) => {
-          const id = await recorder.act(action);
-          if (signal.aborted || !id) return;
+        // Recording actions are serialized inside the recorder store, which owns busy/error
+        // state. Routing them through run() dropped the click entirely whenever another
+        // read was still in flight (for example right after switching pages).
+        setNotice('');
+        return Promise.resolve(recorder.act(action)).then(async (res) => {
+          const id = typeof res === 'string' ? res : res?.id;
+          if (!id) return res;
           if (action === 'start' || action === 'stop') {
             setQuery(''); setRange('all'); select(id, action === 'start' ? 'notes' : 'summary');
           }
-          if (action === 'start' || action === 'stop' || id === selected) await refresh(id, signal);
-          else await pass(selected, signal);
-        });
+          await refresh(id, lifeController.current?.signal);
+          return res;
+        }).catch((error) => { setNotice(message(error)); });
       }
 
       function saveNote(id, value, noteId) {
@@ -796,7 +934,7 @@ window.__ModuleLoader__.load({
                   key: id, 'aria-pressed': range === id, onClick: () => setRange(id),
                 })))),
               h('ul', { className: 'mw-history' }, matches.items.length ? matches.items.map((item) => h('li', { key: item.id },
-                button(h('span', null, h('strong', null, meetingTitle(item)), h('small', null, dateLabel(item.createdAt), ' · ', STATUS[item.status] ?? item.status)), {
+                button(h('span', null, h('strong', null, meetingTitle(item)), h('small', null, dateLabel(item.createdAt), ' · ', STATUS[item.status] ?? item.status, item.warning ? h('span', { className: 'mw-row-warn', title: item.warning }, ' · ⚠ 注意') : null)), {
                   className: 'mw-meeting', 'data-meeting-id': item.id, 'aria-current': item.id === selected ? 'true' : undefined,
                   disabled: !!busy, onClick: () => { setNotice(''); select(item.id); },
                 }))) : h('li', { className: 'mw-muted', role: 'status' }, !history ? '正在读取会议历史…' : matches.pending ? '正在搜索纪要和原文…'
@@ -856,6 +994,8 @@ window.__ModuleLoader__.load({
                     current.error && h('p', null, typeof current.error === 'string' ? current.error : message(current.error)),
                     h('div', { className: 'mw-actions' }, button('重试处理', { onClick: retry, disabled: !!busy }), button('检查设置', { onClick: showSettings, disabled: !!busy }))),
                   busy === 'import' && h('p', { role: 'status' }, '正在导入会议…'),
+                  current?.status === 'stopping' && h('div', { className: 'mw-card mw-empty', role: 'status' },
+                    h('strong', null, '正在停止录音并保存音频…'), h('span', { className: 'mw-muted' }, '请稍候，完成后将自动进入转写与纪要队列。')),
                   current && processing(current.status) && h('div', { className: 'mw-card mw-empty', role: 'status' },
                     h('strong', null, STATUS[current.status] + '…'), h('span', { className: 'mw-muted' }, '你可以先查看会中手记或其他会议。')),
                   current && tab === 'summary' && (artifact ? minutes() : !processing(current.status) && current.status !== 'failed' &&

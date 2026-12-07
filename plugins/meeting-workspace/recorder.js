@@ -179,8 +179,9 @@ function spawnRecorder(directory) {
   });
 }
 
-function sidecar(child, onHeartbeat) {
-  let stderr = '', pending, failure, closed = false, watchdog;
+function sidecar(child, onHeartbeat, options = {}) {
+  let stderr = '', failure, closed = false, watchdog;
+  const pendingQueue = [];
   // The recorder extends its stdout contract without breaking the original
   // "heartbeat|recording|paused|stopped <ms>" lines: telemetry/warn/error/event are optional.
   const state = { telemetry: null, warnings: [], events: [], fault: null };
@@ -188,12 +189,37 @@ function sidecar(child, onHeartbeat) {
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
   const lines = createInterface({ input: child.stdout });
   lines.on('line', line => {
-    const result = /^(heartbeat|recording|paused|stopped) (\d+(?:\.\d+)?)$/.exec(line);
+    const result = /^(heartbeat|recording|pausing|paused|resuming|stopping|stopped) (\d+(?:\.\d+)?)$/.exec(line);
     if (result) {
+      const verb = result[1];
       const ms = Number(result[2]);
       if (!Number.isFinite(ms)) return;
-      if (result[1] === 'heartbeat') onHeartbeat(ms);
-      else if (pending?.expected === result[1]) pending.finish(null, ms);
+      if (verb === 'heartbeat') {
+        onHeartbeat(ms);
+        return;
+      }
+      const idx = pendingQueue.findIndex(entry => (!entry.acked && entry.interim === verb) || entry.final === verb);
+      if (idx !== -1) {
+        const entry = pendingQueue[idx];
+        if (!entry.acked && entry.interim === verb) {
+          entry.acked = true;
+          clearTimeout(entry.ackTimer);
+          entry.resolveAck({ status: verb, elapsedMs: ms });
+        } else if (entry.final === verb) {
+          pendingQueue.splice(idx, 1);
+          clearTimeout(entry.ackTimer);
+          clearTimeout(entry.completeTimer);
+          if (!entry.acked) {
+            entry.acked = true;
+            entry.resolveAck({ status: verb, elapsedMs: ms });
+          }
+          entry.resolveDone({ status: verb, elapsedMs: ms });
+        }
+        return;
+      }
+      if (verb === 'paused' || verb === 'stopped') {
+        options.onUnsolicitedStatus?.(verb, ms);
+      }
       return;
     }
     if (line.startsWith('telemetry ')) {
@@ -217,6 +243,10 @@ function sidecar(child, onHeartbeat) {
         if (value && typeof value === 'object') {
           state.events.push(value);
           if (state.events.length > 20) state.events.shift();
+          if (value.type === 'endpoint-mismatch' && state.warnings.length < 20 &&
+            !state.warnings.some(item => item.code === 'RECORDER_ENDPOINT_MISMATCH')) {
+            state.warnings.push({ code: 'RECORDER_ENDPOINT_MISMATCH', message: recorderMessage('RECORDER_ENDPOINT_MISMATCH') });
+          }
         }
       } catch { /* diagnostics only */ }
     }
@@ -230,8 +260,15 @@ function sidecar(child, onHeartbeat) {
       const fault = state.fault;
       resolve({ code, signal, stderr: stderr.trim(), failure, fault,
         telemetry: state.telemetry, warnings: state.warnings.slice(), events: state.events.slice() });
-      pending?.finish(recorderError(fault?.code || 'RECORDER_EXIT', fault ? fault.message : stderr.trim() || failure?.message ||
-        'Windows recorder exited before acknowledging ' + pending.expected + ' (' + (signal || code) + ')'));
+      while (pendingQueue.length) {
+        const entry = pendingQueue.shift();
+        clearTimeout(entry.ackTimer);
+        clearTimeout(entry.completeTimer);
+        const err = recorderError(fault?.code || 'RECORDER_EXIT', fault ? fault.message : stderr.trim() || failure?.message ||
+          'Windows recorder exited before acknowledging ' + entry.final + ' (' + (signal || code) + ')');
+        if (!entry.acked) { entry.acked = true; entry.rejectAck(err); }
+        entry.rejectDone(err);
+      }
     });
   });
   function shutdown() {
@@ -240,24 +277,65 @@ function sidecar(child, onHeartbeat) {
     // EOF is the graceful shutdown path. Do not leave a stuck audio client running.
     watchdog ||= setTimeout(() => { if (!closed) child.kill(); }, 5000);
   }
-  function command(name, expected, timeoutMs) {
+  function command(name, spec) {
+    const config = typeof spec === 'string'
+      ? { interim: null, final: spec, ackTimeoutMs: 5000, completeTimeoutMs: 5000 }
+      : spec;
     if (closed || child.stdin.destroyed || child.stdin.writableEnded) {
-      return Promise.reject(recorderError('RECORDER_EXIT', stderr.trim() || 'Windows recorder control pipe closed'));
+      const err = recorderError('RECORDER_EXIT', stderr.trim() || 'Windows recorder control pipe closed');
+      return { ack: Promise.reject(err), done: Promise.reject(err) };
     }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending?.finish(recorderError('RECORDER_TIMEOUT', 'Windows recorder did not acknowledge ' + name));
-        shutdown();
-      }, timeoutMs);
-      pending = { expected, finish(err, elapsed) {
-        clearTimeout(timer);
-        pending = undefined;
-        if (err) reject(err); else resolve(elapsed);
-      } };
-      child.stdin.write(name + '\n', err => {
-        if (err && pending?.expected === expected) pending.finish(err);
-      });
+    let resolveAck, rejectAck, resolveDone, rejectDone;
+    const ack = new Promise((res, rej) => { resolveAck = res; rejectAck = rej; });
+    const done = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
+    const entry = {
+      name,
+      interim: config.interim || null,
+      final: config.final,
+      acked: false,
+      resolveAck,
+      rejectAck,
+      resolveDone,
+      rejectDone,
+      ackTimer: null,
+      completeTimer: null,
+    };
+    const removeEntry = () => {
+      const i = pendingQueue.indexOf(entry);
+      if (i !== -1) pendingQueue.splice(i, 1);
+    };
+    entry.ackTimer = setTimeout(() => {
+      if (entry.acked) return;
+      removeEntry();
+      clearTimeout(entry.completeTimer);
+      const err = recorderError('RECORDER_TIMEOUT', 'Windows recorder did not acknowledge ' + name);
+      entry.acked = true;
+      entry.rejectAck(err);
+      entry.rejectDone(err);
+      shutdown();
+    }, config.ackTimeoutMs ?? 5000);
+    entry.completeTimer = setTimeout(() => {
+      removeEntry();
+      clearTimeout(entry.ackTimer);
+      const err = recorderError('RECORDER_TIMEOUT', 'Windows recorder did not complete ' + name);
+      if (!entry.acked) {
+        entry.acked = true;
+        entry.rejectAck(err);
+      }
+      entry.rejectDone(err);
+      shutdown();
+    }, config.completeTimeoutMs ?? 15000);
+    pendingQueue.push(entry);
+    child.stdin.write(name + '\n', err => {
+      if (err) {
+        removeEntry();
+        clearTimeout(entry.ackTimer);
+        clearTimeout(entry.completeTimer);
+        if (!entry.acked) { entry.acked = true; entry.rejectAck(err); }
+        entry.rejectDone(err);
+      }
     });
+    return { ack, done };
   }
   return {
     command, exited, shutdown,
@@ -270,11 +348,12 @@ function sidecar(child, onHeartbeat) {
 
 // Checkpoints arrive about once per second. Allow for bounded rename retries and slow flushes.
 const heartbeatTimeoutMs = 6000;
-export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () => performance.now() } = {}) {
+export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () => performance.now(), onStatus } = {}) {
   let status = 'idle', directory, worker, previousMs = 0, startedAt, result, recorderFailure;
   let lastHeartbeatAt, awaitingHeartbeatSince, committedElapsedMs;
   let queue = Promise.resolve();
-  const active = () => ['starting', 'recording', 'paused', 'stopping'].includes(status);
+  let transitionEpoch = 0, inFlightTransition = null;
+  const active = () => ['starting', 'recording', 'pausing', 'paused', 'resuming', 'stopping'].includes(status);
   function health(at = now()) {
     const lastHeartbeatAgeMs = lastHeartbeatAt === undefined ? null : Math.max(0, at - lastHeartbeatAt);
     const awaitingAge = at - (awaitingHeartbeatSince ?? at);
@@ -317,12 +396,52 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
   function assertNotAborted() {
     if (signal?.aborted) throw recorderError('RECORDER_ABORTED', 'Recorder host has shut down');
   }
-  async function transition(name, expected, timeoutMs = 5000) {
+  async function transition(name, spec) {
+    const epoch = ++transitionEpoch;
+    const config = typeof spec === 'string'
+      ? { interim: null, final: spec, ackTimeoutMs: 5000, completeTimeoutMs: 5000 }
+      : spec;
     try {
-      const ms = await worker.command(name, expected, timeoutMs);
+      const cmd = worker.command(name, config);
+      cmd.done.catch(() => {});
+      const ack = await cmd.ack;
       if (name !== 'stop') assertNotAborted();
-      // Keep ownership active until the stop path has awaited exit and finalized the files.
-      setStatus(name === 'stop' ? 'stopping' : expected, ms);
+      if (ack.status === config.final) {
+        if (name === 'pause' || name === 'resume') lastHeartbeatAt = now();
+        setStatus(name === 'stop' ? 'stopping' : config.final, ack.elapsedMs);
+        await cmd.done;
+        return;
+      }
+      // Two-stage transition: interim ack (pausing/resuming/stopping) arrived fast.
+      setStatus(name === 'stop' ? 'stopping' : ack.status, ack.elapsedMs);
+      if (name !== 'stop') onStatus?.({ status: ack.status, elapsedMs: ack.elapsedMs });
+      const donePromise = cmd.done.then(done => {
+        if (epoch === transitionEpoch && name !== 'stop' && status === ack.status) {
+          lastHeartbeatAt = now();
+          setStatus(config.final, done.elapsedMs);
+          onStatus?.({ status: config.final, elapsedMs: done.elapsedMs });
+        }
+        return done;
+      }, async err => {
+        if (epoch === transitionEpoch && status !== 'stopping' && status !== 'stopped' && status !== 'failed') {
+          worker.shutdown();
+          await worker.exited;
+          recorderFailure = worker.fault ? { ...worker.fault } : { code: err.code || 'RECORDER_EXIT', message: err.message };
+          const wrapped = recorderError(recorderFailure.code, recorderFailure.message, err);
+          setStatus('failed', committedElapsedMs ?? 0);
+          onStatus?.({ status: 'failed', error: wrapped, elapsedMs: committedElapsedMs ?? 0 });
+        }
+        throw err;
+      });
+      if (name === 'stop') {
+        config.onAccepted?.({ status: 'stopping', elapsedMs: ack.elapsedMs });
+        await donePromise;
+      } else {
+        inFlightTransition = donePromise.catch(() => {}).finally(() => {
+          if (inFlightTransition === tracked) inFlightTransition = null;
+        });
+        const tracked = inFlightTransition;
+      }
     } catch (err) {
       worker.shutdown();
       await worker.exited;
@@ -356,6 +475,19 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
           if (worker !== current || (committedElapsedMs !== undefined && ms < committedElapsedMs)) return;
           committedElapsedMs = ms;
           lastHeartbeatAt = now();
+        }, {
+          onUnsolicitedStatus(verb, ms) {
+            if (worker !== current) return;
+            if (verb === 'paused' && status === 'recording') {
+              lastHeartbeatAt = now();
+              setStatus('paused', ms);
+              onStatus?.({ status: 'paused', elapsedMs: ms });
+            } else if (verb === 'stopped' && ['recording', 'paused', 'pausing', 'resuming'].includes(status)) {
+              lastHeartbeatAt = now();
+              setStatus('stopped', ms);
+              onStatus?.({ status: 'stopped', elapsedMs: ms });
+            }
+          },
         });
       } catch (err) {
         worker = undefined;
@@ -367,39 +499,49 @@ export function createRecorder({ signal, spawnSidecar = spawnRecorder, now = () 
       if (signal?.aborted) abort();
       void current.exited.then(exit => {
         signal?.removeEventListener('abort', abort);
-        if (worker === current && ['starting', 'recording', 'paused'].includes(status)) {
+        if (worker === current && ['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(status)) {
           recorderFailure = exit.fault ? { ...exit.fault } : { code: 'RECORDER_EXIT', message: exit.stderr || exit.failure?.message ||
             'Windows recorder exited unexpectedly (' + (exit.signal || exit.code) + ')' };
           setStatus('failed', committedElapsedMs ?? 0);
         }
       });
-      await transition('start', 'recording', 30000);
+      await transition('start', { interim: null, final: 'recording', ackTimeoutMs: 30000, completeTimeoutMs: 30000 });
       awaitingHeartbeatSince = now();
       return { status, elapsedMs: elapsedMs() };
     }),
     pause: () => serial(async () => {
       assertNotAborted();
+      if (inFlightTransition) await inFlightTransition;
       const currentHealth = health();
       if (currentHealth.state === 'stale') throw recorderError(currentHealth.code, currentHealth.message);
       if (status !== 'recording') throw new Error('Recorder is not recording');
-      await transition('pause', 'paused');
+      await transition('pause', { interim: 'pausing', final: 'paused', ackTimeoutMs: 5000, completeTimeoutMs: 15000 });
       return { status, elapsedMs: elapsedMs() };
     }),
     resume: () => serial(async () => {
       assertNotAborted();
+      if (inFlightTransition) await inFlightTransition;
       const currentHealth = health();
       if (currentHealth.state === 'stale') throw recorderError(currentHealth.code, currentHealth.message);
       if (status !== 'paused') throw new Error('Recorder is not paused');
-      await transition('resume', 'recording');
+      await transition('resume', { interim: 'resuming', final: 'recording', ackTimeoutMs: 5000, completeTimeoutMs: 15000 });
       return { status, elapsedMs: elapsedMs() };
     }),
-    stop: () => serial(async () => {
+    stop: (options = {}) => serial(async () => {
       if (result) return result;
       if (!worker) throw new Error('Recorder has not started');
       let failure;
-      if (status === 'recording' || status === 'paused') {
+      if (['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(status)) {
         setStatus('stopping', elapsedMs());
-        try { await transition('stop', 'stopped'); } catch (err) { failure = err; }
+        try {
+          await transition('stop', {
+            interim: 'stopping',
+            final: 'stopped',
+            ackTimeoutMs: 5000,
+            completeTimeoutMs: 15000,
+            onAccepted: options.onAccepted,
+          });
+        } catch (err) { failure = err; }
       }
       worker.shutdown();
       const exit = await worker.exited;

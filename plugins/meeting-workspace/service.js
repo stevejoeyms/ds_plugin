@@ -31,13 +31,39 @@ const safeError = err => {
 
 export function createMeetingService(ctx,root,life,deps={}) {
   const store = openStore(root);
-  const recorder = deps.recorder ?? createRecorder({signal:life});
+  let activeId, recTail = Promise.resolve(), currentJob, currentId;
+  const recorder = deps.recorder ?? createRecorder({
+    signal: life,
+    onStatus: evt => {
+      const id = activeId;
+      if (!id || !evt) return;
+      if (evt.status === 'failed') {
+        activeId = undefined;
+        teams.setRecording(false);
+        void store.change(id, r => {
+          if (['pausing', 'paused', 'resuming', 'recording'].includes(r.status)) {
+            r.status = 'failed';
+            r.error = safeError(evt.error);
+          }
+        }).catch(() => {});
+        return;
+      }
+      if (['pausing', 'paused', 'resuming', 'recording'].includes(evt.status)) {
+        const warnings = liveWarnings(recorder.health);
+        void store.change(id, r => {
+          if (['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(r.status)) {
+            r.status = evt.status;
+            if (warnings.length) r.warning = warnings.join(' ');
+          }
+        }).catch(() => {});
+      }
+    },
+  });
   const recover = deps.recover ?? recoverRecording;
   const asr = deps.transcribe ?? transcribeTracks, summarize = deps.generate ?? generateMinutes;
   const options = deps.options ?? listEngineOptions;
   const teams = deps.teams ?? createTeamsMonitor();
   life.addEventListener('abort', () => teams.dispose?.(), { once:true });
-  let activeId, recTail = Promise.resolve(), currentJob, currentId;
   const readSettings = async () => ({...defaults,...await store.readSettings()});
   const trackPath = (id,file) => { if (typeof file !== 'string' || basename(file)!==file || !mime[extname(file)]) throw userError('音轨不存在。'); return join(store.dir(id),file); };
   const recordResult = (id,res) => (res?.tracks ?? []).map(({id:key,label,path}) => {
@@ -49,7 +75,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
     .filter(item => USER_WARNING_CODES.includes(item.code)).map(item => item.message);
   const presented = row => {
     const view=brief(row);
-    if (row.id===activeId && ['recording','paused'].includes(row.status)) {
+    if (row.id===activeId && ['recording','pausing','paused','resuming','stopping'].includes(row.status)) {
       const health=recorder.health;
       if (health && ['stale','failed'].includes(health.state)) {
         view.warning='录音已失去健康确认，可能已中断。请结束并恢复已落盘片段；正式会议请立即使用备用录制。';
@@ -75,7 +101,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
     for (const row of await store.list()) {
       if (['transcribing','summarizing'].includes(row.status)) await store.change(row.id,r=>{r.status='queued';});
       if (row.status === 'importing') await store.change(row.id,r=>{r.status='failed';r.error='导入未完成，请重新导入原文件。';});
-      if (['starting','recording','paused'].includes(row.status)) {
+      if (['starting','recording','pausing','paused','resuming','stopping'].includes(row.status)) {
         let res;
         try { res = await recover(store.dir(row.id)); } catch {}
         await store.change(row.id,r=>{
@@ -240,40 +266,90 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const {action}=payload;
       if (action==='start') {
         if (payload.confirmed!==true) throw userError('录音前请确认参会者同意，并关闭无关应用声音。');
-        if (activeId) throw userError('已有一场会议正在录音。');
-        const row=await store.create(newRecord('会议录音',{status:'starting'}));
+        if (activeId) {
+          const existing = await store.get(activeId).catch(() => null);
+          if (payload.clientOpId && existing?.clientOpId === payload.clientOpId) return { id: activeId, status: existing.status };
+          throw userError('已有一场会议正在录音。');
+        }
+        const extra = { status: 'starting', ...(typeof payload.clientOpId === 'string' && payload.clientOpId ? { clientOpId: payload.clientOpId } : {}) };
+        const row=await store.create(newRecord('会议录音', extra));
         activeId=row.id;
         try { await recorder.start(store.dir(row.id)); await store.change(row.id,r=>{r.status='recording';}); }
         catch (err) { activeId=undefined; await store.change(row.id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
         teams.setRecording(true);
-        return {id:row.id};
+        return {id:row.id, status:'recording'};
       }
-      if (!activeId || activeId!==payload.id) throw userError('该会议未在录音。');
-      const id=activeId;
-      if (action==='pause' || action==='resume') {
-        await recorder[action]();
-        await store.change(id,r=>{r.status=action==='pause'?'paused':'recording';});
-      } else if (action==='stop') {
-        try {
-          const res=await recorder.stop(); const tracks=recordResult(id,res);
-          if (!tracks.length) throw userError('录音未生成可用音轨。');
-          const incident = tracks.length<2 || res.status!=='stopped' ? '录音不完整或发生设备中断，请核对原声。' : '';
-          // Device/timestamp warnings must survive the stop so the finished meeting still explains itself.
-          const warnings = liveWarnings(recorder.health);
-          await store.change(id,r=>{
-            r.tracks=tracks; r.recordingElapsedMs=res.elapsedMs; r.status='queued';
-            r.warning=[incident,...warnings].filter(Boolean).join(' ') || undefined;
-          });
-          kick();
-        } catch(err) { await store.change(id,r=>{r.status='failed';r.error=safeError(err);}); throw err; }
-        finally {
-          activeId=undefined;
-          teams.setRecording(false);
-          // A call that is still running right after a stop stays quiet for 3 minutes.
-          teams.noticeRecordingStopped();
+      if (!activeId || activeId!==payload.id) {
+        if (action==='stop' && payload.id) {
+          const existing = await store.get(payload.id).catch(() => null);
+          if (existing) {
+            if (['queued','transcribing','summarizing','ready'].includes(existing.status)) return { id: existing.id, status: existing.status };
+            if (existing.status === 'failed') throw userError(existing.error || '录音已结束但处理失败。');
+          }
         }
+        throw userError('该会议未在录音。');
+      }
+      const id=activeId;
+      const current = await store.get(id).catch(() => null);
+      if (action==='pause') {
+        if (current && ['pausing','paused'].includes(current.status)) return { id, status: current.status };
+        const res = await recorder.pause();
+        const nextStatus = res?.status === 'pausing' ? 'pausing' : 'paused';
+        await store.change(id,r=>{r.status=nextStatus;});
+        return { id, status: nextStatus };
+      } else if (action==='resume') {
+        if (current && ['resuming','recording'].includes(current.status)) return { id, status: current.status };
+        const res = await recorder.resume();
+        const nextStatus = res?.status === 'resuming' ? 'resuming' : 'recording';
+        await store.change(id,r=>{r.status=nextStatus;});
+        return { id, status: nextStatus };
+      } else if (action==='stop') {
+        if (current && current.status === 'stopping') return { id, status: 'stopping' };
+        let accepted = false;
+        let resolveAccepted;
+        const acceptedPromise = new Promise(r => { resolveAccepted = r; });
+        const finishStop = async (stopPromise) => {
+          try {
+            const res = await stopPromise;
+            const tracks = recordResult(id, res);
+            if (!tracks.length) throw userError('录音未生成可用音轨。');
+            const incident = tracks.length<2 || res.status!=='stopped' ? '录音不完整或发生设备中断，请核对原声。' : '';
+            // Device/timestamp warnings must survive the stop so the finished meeting still explains itself.
+            const warnings = liveWarnings(recorder.health);
+            await store.change(id,r=>{
+              r.tracks=tracks; r.recordingElapsedMs=res.elapsedMs; r.status='queued';
+              r.warning=[incident,...warnings].filter(Boolean).join(' ') || undefined;
+            });
+            kick();
+          } catch (err) {
+            await store.change(id,r=>{r.status='failed';r.error=safeError(err);});
+            throw err;
+          } finally {
+            activeId=undefined;
+            teams.setRecording(false);
+            // A call that is still running right after a stop stays quiet for 3 minutes.
+            teams.noticeRecordingStopped();
+          }
+        };
+        const stopPromise = recorder.stop({
+          onAccepted: () => {
+            if (accepted) return;
+            accepted = true;
+            resolveAccepted(true);
+          },
+        });
+        const donePromise = finishStop(stopPromise);
+        const winner = await Promise.race([
+          donePromise.then(() => 'done'),
+          acceptedPromise.then(() => 'accepted'),
+        ]);
+        if (winner === 'accepted') {
+          await store.change(id, r => { if (r.status !== 'queued' && r.status !== 'failed') r.status = 'stopping'; });
+          void donePromise.catch(() => {});
+          return { id, status: 'stopping' };
+        }
+        return { id, status: 'queued' };
       } else throw userError('无效的录音操作。');
-      return {id};
     });
     recTail=task;return task;
   }

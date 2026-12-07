@@ -87,3 +87,126 @@ test('malformed or generic stderr never breaks the control loop', async (t) => {
   assert.deepEqual(recorder.health.warnings, []);
   assert.equal(recorder.elapsedMs(), 1000);
 });
+
+async function writeMockCapture(dir, elapsedMs) {
+  const frames = Math.round(elapsedMs * 16000 / 1000);
+  const dataBytes = frames * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write('RIFF', 0, 'ascii'); wav.writeUInt32LE(36 + dataBytes, 4); wav.write('WAVE', 8, 'ascii');
+  wav.write('fmt ', 12, 'ascii'); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36, 'ascii');
+  wav.writeUInt32LE(dataBytes, 40);
+  await fs.writeFile(path.join(dir, 'microphone.wav'), wav);
+  await fs.writeFile(path.join(dir, 'system-playback.wav'), wav);
+  await fs.writeFile(path.join(dir, 'recorder-checkpoint.json'), JSON.stringify({
+    version: 1,
+    status: 'stopped',
+    reason: 'stop',
+    elapsedMs,
+    timeline: { clock: 'wasapi-qpc', segments: [] },
+    tracks: [
+      { id: 'mic', file: 'microphone.wav', encoding: 'pcm', channels: 1, sampleRate: 16000, bitsPerSample: 16, frames, capturedFrames: frames, paddingFrames: 0, silentFrames: 0 },
+      { id: 'system', file: 'system-playback.wav', encoding: 'pcm', channels: 1, sampleRate: 16000, bitsPerSample: 16, frames, capturedFrames: frames, paddingFrames: 0, silentFrames: 0 },
+    ],
+  }));
+}
+
+test('two-stage pausing ack resolves fast, avoids stale, and transitions on delayed paused', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recorder-twostage-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const nowRef = { value: 0 };
+  const statuses = [];
+  let emitLine;
+  const { child, output } = fakeChild((command, emit) => {
+    emitLine = emit;
+    if (command === 'start') emit('recording 0');
+    if (command === 'pause') emit('pausing 1200');
+    if (command === 'stop') {
+      emit('stopping 1200');
+      emit('stopped 1200');
+      setTimeout(() => child.emit('close', 0), 10);
+    }
+  });
+  const recorder = createRecorder({
+    spawnSidecar: () => child,
+    now: () => nowRef.value,
+    onStatus: (evt) => statuses.push(evt),
+  });
+  await recorder.start(dir);
+  await writeMockCapture(dir, 1200);
+
+  const pauseRes = await recorder.pause();
+  assert.equal(pauseRes.status, 'pausing');
+  assert.equal(recorder.status, 'pausing');
+  // Even if >6s passes during WASAPI Stop(), pausing is not flagged stale.
+  nowRef.value += 7000;
+  assert.equal(recorder.health.state, 'pausing');
+
+  emitLine('paused 1200');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(recorder.status, 'paused');
+  assert.ok(statuses.some((s) => s.status === 'pausing'));
+  assert.ok(statuses.some((s) => s.status === 'paused'));
+
+  const stopRes = await recorder.stop();
+  assert.equal(stopRes.status, 'stopped');
+});
+
+test('stop preempts in-flight pausing without state regression', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recorder-preempt-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  let emitLine;
+  let acceptedStop = false;
+  const { child } = fakeChild((command, emit) => {
+    emitLine = emit;
+    if (command === 'start') emit('recording 0');
+    if (command === 'pause') emit('pausing 500');
+    if (command === 'stop') {
+      emit('stopping 500');
+      setTimeout(() => {
+        emit('paused 500');
+        emit('stopped 500');
+        setTimeout(() => child.emit('close', 0), 10);
+      }, 20);
+    }
+  });
+  const recorder = createRecorder({ spawnSidecar: () => child, now: () => 0 });
+  await recorder.start(dir);
+  await writeMockCapture(dir, 500);
+
+  const p = await recorder.pause();
+  assert.equal(p.status, 'pausing');
+  const stopRes = await recorder.stop({ onAccepted: () => { acceptedStop = true; } });
+  assert.equal(acceptedStop, true);
+  assert.equal(stopRes.status, 'stopped');
+  assert.equal(recorder.status, 'stopped');
+});
+
+test('endpoint-mismatch event and unsolicited disk-low pause update health and status', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recorder-disklow-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const statuses = [];
+  const { recorder, output } = await start(t, (command, emit) => {
+    if (command === 'start') {
+      emit('event {"type":"endpoint-mismatch","track":"system"}');
+      emit('recording 0');
+    }
+  });
+  const recorder2Events = [];
+  assert.ok(recorder.health.warnings.some((w) => w.code === 'RECORDER_ENDPOINT_MISMATCH'));
+
+  const dir2 = await fs.mkdtemp(path.join(os.tmpdir(), 'recorder-disklow2-'));
+  t.after(() => fs.rm(dir2, { recursive: true, force: true }));
+  const { child: c2, output: out2 } = fakeChild((cmd, emit) => {
+    if (cmd === 'start') emit('recording 0');
+  });
+  const rec2 = createRecorder({ spawnSidecar: () => c2, now: () => 0, onStatus: (e) => recorder2Events.push(e) });
+  await rec2.start(dir2);
+  out2('warn RECORDER_DISK_LOW free space below 150 MiB; recording paused');
+  out2('paused 3400');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(rec2.status, 'paused');
+  assert.ok(rec2.health.warnings.some((w) => w.code === 'RECORDER_DISK_LOW'));
+  assert.ok(recorder2Events.some((e) => e.status === 'paused' && e.elapsedMs === 3400));
+});

@@ -7,7 +7,8 @@ export const RECORDER_MESSAGES = Object.freeze({
   RECORDER_DEVICE_INVALIDATED: '音频设备在录制中断开，已停止并保留截至断连前的已核实录音。',
   RECORDER_DEVICE_LOST: '音频设备持续不可用，已安全停止并保存当前已录制内容。',
   RECORDER_DEVICE_DEGRADED: '音频设备暂时不可用，正在用静音填充时间轴；其余音轨仍在正常录制。',
-  RECORDER_DISK_LOW: '磁盘剩余空间偏低，请尽快释放空间，避免录音被安全停止。',
+  RECORDER_DISK_LOW: '磁盘剩余空间偏低（不足 150 MiB 时将自动暂停录音以保护已录内容），请尽快释放空间。',
+  RECORDER_ENDPOINT_MISMATCH: '系统默认通信设备与默认播放设备不同（如蓝牙耳机通话模式），系统声音仍按默认播放设备录制；若未录到对方声音，请检查 Windows 声音输出设置。',
   RECORDER_NO_DEVICE_NOTIFICATIONS: '未能订阅音频设备变更通知，热插拔后可能需要手动重开录音。',
   RECORDER_TIMESTAMP_SKEW: '录音设备时钟与主机时钟偏差较大，音频已按本地时间轴对齐，请核对录音是否完整。',
   RECORDER_TIMESTAMP_DRIFT: '音频时间戳回退比例偏高，个别片段可能有轻微卡顿，录音已继续。',
@@ -34,6 +35,7 @@ const CODE = /^RECORDER_[A-Z_]+$/;
 export const USER_WARNING_CODES = Object.freeze([
   'RECORDER_DEVICE_DEGRADED',
   'RECORDER_DISK_LOW',
+  'RECORDER_ENDPOINT_MISMATCH',
   'RECORDER_RIFF_LIMIT',
   'RECORDER_TIMESTAMP_SKEW',
   'RECORDER_TIMESTAMP_DRIFT',

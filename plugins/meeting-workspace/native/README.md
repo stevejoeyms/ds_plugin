@@ -16,7 +16,7 @@ The recorder subscribes to `IMMNotificationClient` and also treats `AUDCLNT_E_DE
 
 ### Structured stdout contract
 
-The original `heartbeat|recording|paused|stopped <ms>` lines are unchanged. The sidecar may additionally emit, and the host parses:
+The original `heartbeat|recording|paused|stopped <ms>` lines are extended with immediate two-stage interim acks `pausing|resuming|stopping <ms>` (legacy mocks emitting `paused|recording|stopped` directly remain supported). The sidecar may additionally emit, and the host parses:
 
 ```text
 telemetry {"ms":125000,"micRms":0.021,"sysRms":0.004,"diskFreeMb":42100,"riffPct":3.2,"micState":"ok","sysState":"ok"}
@@ -25,7 +25,7 @@ event {"type":"device-switched","track":"mic","resampled":true,"switches":1}
 error RECORDER_DEVICE_LOST both endpoints lost for more than 15 seconds
 ```
 
-Telemetry carries numeric levels and disk headroom only. Warnings and errors use the `RECORDER_[A-Z_]+` vocabulary that `recorder-errors.js` maps to user-facing Chinese guidance. Disk space is checked before start (below 256 MiB refuses) and every ~10 s while recording (below 150 MiB stops safely); a track above 90% of the RIFF ceiling stops the segment and publishes it.
+Telemetry carries numeric levels and disk headroom only (`Track.Measure` decodes 8/16/24/32-bit PCM and 32/64-bit float in capture source format; UI gates levels below `-55 dBFS` as silence). Warnings and errors use the `RECORDER_[A-Z_]+` vocabulary that `recorder-errors.js` maps to user-facing Chinese guidance. Disk space is checked before start (below 256 MiB refuses) and every ~10 s while recording (warns under ~5 min headroom, auto-pauses below 150 MiB to preserve captured audio); a track above 90% of the RIFF ceiling stops the segment and publishes it.
 
 ## Shutdown and recovery
 
