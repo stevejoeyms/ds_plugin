@@ -521,6 +521,7 @@ test('figma-minimalist-uiux: reviewQueue isolation, handoff ordering, resize gua
     window: {
       innerWidth: 1280,
       innerHeight: 800,
+      location: { href: 'http://127.0.0.1:7788/', origin: 'http://127.0.0.1:7788' },
       addEventListener: () => {},
       removeEventListener: () => {},
       __ModuleLoader__: { load(mod) { loaded = mod; } },
@@ -883,6 +884,332 @@ test('figma-minimalist-uiux: reviewQueue isolation, handoff ordering, resize gua
   byText(tree, '返回会议助手')[0].props.onClick();
   tree = renderMain();
   assert.equal(findAll(tree, (n) => n.props?.['aria-label'] === '未保存设置提醒').length, 0, 'leaving Settings does not trigger leaveConfirm');
+  } finally {
+    try { overlayHooks.cleanup(); } catch {}
+    try { rootHooks.cleanup(); } catch {}
+    for (const h of childHooks.values()) { try { h.cleanup(); } catch {} }
+    for (const c of ctxCleanups) { try { c(); } catch {} }
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  }
+});
+
+
+test('figma-minimalist-uiux: rapid 2nd toggle flush, retry status protection, DualTelemetry disk rendering, API key eye toggle, and track-switch', async () => {
+  const vm = await import('node:vm');
+  const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
+  let loaded = null;
+  const timers = new Set();
+  const intervals = new Set();
+  const ctxCleanups = [];
+  const sandbox = {
+    window: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: { href: 'http://127.0.0.1:7788/', origin: 'http://127.0.0.1:7788' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      __ModuleLoader__: { load(mod) { loaded = mod; } },
+    },
+    document: { baseURI: 'http://127.0.0.1:7788/', addEventListener: () => {}, removeEventListener: () => {} },
+    crypto: { randomUUID: () => 'op-uuid-3' },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    console,
+    setTimeout: (fn, ms, ...a) => { const id = setTimeout(() => { timers.delete(id); fn(...a); }, ms); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms, ...a) => { const id = setInterval(fn, ms, ...a); intervals.add(id); return id; },
+    clearInterval: (id) => { intervals.delete(id); clearInterval(id); },
+    URL, AbortController, Event, CustomEvent,
+    require: (id) => {
+      if (id === 'meeting-handoff') return { continueMeeting: async () => {} };
+      throw new Error('Unexpected require: ' + id);
+    },
+    define: (_name, deps, factory) => { loaded = { deps, factory }; },
+  };
+  vm.runInNewContext(source, sandbox);
+
+  function createHooks() {
+    let cursor = 0;
+    const states = [], refs = [], effects = [], cbs = [], memos = [];
+    return {
+      reset() { cursor = 0; },
+      cleanup() { for (const e of effects) if (e?.cleanup) { try { e.cleanup(); } catch {} } },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+      },
+      useRef(init) { const i = cursor++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; },
+      useEffect(fn, deps) {
+        const i = cursor++;
+        const prev = effects[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) {
+          if (prev?.cleanup) prev.cleanup();
+          const cleanup = fn();
+          effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+        }
+      },
+      useCallback(fn, deps) {
+        const i = cursor++;
+        const prev = cbs[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) cbs[i] = { fn, deps };
+        return cbs[i].fn;
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        const prev = memos[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) memos[i] = { val: fn(), deps };
+        return memos[i].val;
+      },
+      useId: () => 'id-uiux-2',
+      useSyncExternalStore: (_sub, snap) => snap(),
+    };
+  }
+  const rootHooks = createHooks();
+  const overlayHooks = createHooks();
+  const childHooks = new Map();
+  let activeHooks = rootHooks;
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: (v) => activeHooks.useState(v),
+    useRef: (v) => activeHooks.useRef(v),
+    useEffect: (fn, deps) => activeHooks.useEffect(fn, deps),
+    useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
+    useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
+    useId: () => activeHooks.useId(),
+    useSyncExternalStore: (sub, snap) => activeHooks.useSyncExternalStore(sub, snap),
+  };
+  function expand(node, keyPath = 'root') {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map((c, idx) => expand(c, `${keyPath}.${idx}`));
+    if (typeof node.type === 'function') {
+      const slotKey = `${keyPath}:${node.type.name || 'fn'}`;
+      if (!childHooks.has(slotKey)) childHooks.set(slotKey, createHooks());
+      const prev = activeHooks;
+      activeHooks = childHooks.get(slotKey);
+      activeHooks.reset();
+      const out = node.type({ ...(node.props || {}), children: node.children });
+      activeHooks = prev;
+      return expand(out, slotKey);
+    }
+    return { ...node, children: node.children.map((c, idx) => expand(c, `${keyPath}.${idx}`)) };
+  }
+  function findAll(node, pred, out = []) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findAll(c, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    if (Array.isArray(node.children)) findAll(node.children, pred, out);
+    return out;
+  }
+  const byText = (tree, label) => findAll(tree, (n) => n.type === 'button' && (n.props?.['aria-label'] === label || JSON.stringify(n.children).includes(label)));
+
+  let detailA = {
+    id: 'mA', title: 'Meeting A', status: 'ready', version: 1, createdAt: '2026-12-07T09:00:00Z',
+    approved: [],
+    transcript: '[00:01] 说话人1: 测试转写',
+    tracks: [{ id: 'mic', label: '麦克风', url: '/media/mic.wav' }, { id: 'sys', label: '系统声音', url: '/media/sys.wav' }],
+    artifact: {
+      summary: ['S'],
+      decisions: [{ statement: 'Decision 1', confidence: 'high' }, { statement: 'Decision 2', confidence: 'high' }],
+      action_items: [],
+      open_questions: [],
+    },
+    notes: [],
+  };
+  const detailB = {
+    id: 'mB', title: 'Meeting B', status: 'ready', version: 1, createdAt: '2026-12-07T08:00:00Z',
+    approved: [], artifact: { summary: ['B'], decisions: [{ statement: 'B1', confidence: 'high' }], action_items: [], open_questions: [] }, notes: [],
+  };
+  let liveMeeting = null;
+  let reviewHandler = null;
+  const slots = {};
+  const ctx = {
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
+    slots: { inject: (_s, fn) => fn(), register: (meta, comp) => { slots[meta.id || meta.name] = comp; } },
+    connection: {
+      rpc: {
+        call: async (url, fullMethod, body = {}) => {
+          const endpoint = String(fullMethod || url).replace(/^meeting-workspace\//, '');
+          if (endpoint === 'list') {
+            const list = [
+              { id: 'mA', title: 'Meeting A', status: detailA.status, version: detailA.version, createdAt: detailA.createdAt },
+              { id: 'mB', title: 'Meeting B', status: detailB.status, version: detailB.version, createdAt: detailB.createdAt },
+            ];
+            if (liveMeeting) list.unshift(liveMeeting);
+            return { ok: true, value: list };
+          }
+          if (endpoint === 'get') {
+            if (liveMeeting && body.id === liveMeeting.id) return { ok: true, value: { ...liveMeeting } };
+            return { ok: true, value: body.id === 'mB' ? { ...detailB } : { ...detailA } };
+          }
+          if (endpoint === 'settings') {
+            return {
+              ok: true,
+              value: {
+                settings: { summaryModel: 'gpt-4', asrProvider: 'external-api', externalAsrBaseUrl: 'https://api.example.com/v1', externalAsrApiKey: 'sk-secret', externalAsrModel: 'qwen3-asr-flash', externalAsrProtocol: 'auto', allowAudioUpload: true, keyPeople: [], glossaryText: '', templates: [], teamsReminder: true },
+                asrProviders: [{ id: 'external-api', label: 'External API', location: 'cloud' }],
+                models: [{ provider: 'openai', model: 'gpt-4' }],
+              },
+            };
+          }
+          if (endpoint === 'status') return { ok: true, value: { available: true } };
+          if (endpoint === 'teams_status') return { ok: true, value: { enabled: false, supported: false, prompt: null } };
+          if (endpoint === 'review') return reviewHandler(body);
+          if (endpoint === 'retry') {
+            detailA = { ...detailA, status: 'queued', version: 2 };
+            return { ok: true, value: { ...detailA } };
+          }
+          return { ok: true, value: {} };
+        },
+      },
+    },
+  };
+
+  const plugin = loaded.factory((name) => {
+    if (name === 'react') return reactStub;
+    throw new Error('Unexpected require: ' + name);
+  });
+  plugin.apply(ctx);
+
+  const renderMain = () => { activeHooks = rootHooks; rootHooks.reset(); return expand(slots.main()); };
+  const renderOverlay = () => { activeHooks = overlayHooks; overlayHooks.reset(); return expand(slots['dsh-meeting-workspace-recording']()); };
+
+  try {
+    let tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+
+    // 1) Rapid 2nd toggle on A while A is in-flight + immediate switch to B flushes A's 2nd toggle
+    const flushedReviews = [];
+    let resolveFirstReview;
+    let firstCall = true;
+    reviewHandler = (body) => {
+      flushedReviews.push(body);
+      if (firstCall) {
+        firstCall = false;
+        return new Promise((res) => { resolveFirstReview = () => { detailA = { ...detailA, approved: body.approved }; res({ ok: true, value: { ...detailA } }); }; });
+      }
+      detailA = { ...detailA, approved: body.approved };
+      return Promise.resolve({ ok: true, value: { ...detailA } });
+    };
+    const cbsA = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox');
+    assert.equal(cbsA.length, 2, 'Meeting A has 2 reviewable checkboxes');
+    cbsA[0].props.onChange();
+    tree = renderMain();
+    // 2nd click while 1st RPC is still in-flight
+    findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[1].props.onChange();
+    tree = renderMain();
+    // Immediately switch to B
+    findAll(tree, (n) => n.type === 'button' && n.props?.['data-meeting-id'] === 'mB')[0].props.onClick();
+    tree = renderMain();
+    resolveFirstReview();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(flushedReviews.length, 2, '2nd rapid toggle on A was queued and flushed despite immediate switch to B');
+    assert.deepEqual([...flushedReviews[1].approved], ['d:0', 'd:1']);
+
+    // 2) Switch back to A -> trigger retry (queued, v2) while late review (v1) resolves -> status stays queued
+    findAll(tree, (n) => n.type === 'button' && n.props?.['data-meeting-id'] === 'mA')[0].props.onClick();
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    let resolveLateReview;
+    reviewHandler = (body) => new Promise((res) => { resolveLateReview = () => res({ ok: true, value: { id: 'mA', status: 'ready', version: 1, approved: body.approved, artifact: detailA.artifact } }); });
+    findAll(tree, (n) => n.type === 'input' && n.props?.type === 'checkbox')[0].props.onChange();
+    tree = renderMain();
+    // Trigger retry via more menu -> 应用术语表重新转写
+    byText(tree, '更多操作')[0].props.onClick();
+    tree = renderMain();
+    byText(tree, '应用术语表重新转写')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('等待处理'), 'Meeting A entered queued state after retry');
+    resolveLateReview();
+    await new Promise((r) => setTimeout(r, 20));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('等待处理'), 'late v1 review response did NOT revert queued v2 state back to ready');
+
+    // 3) Track switch (<= 3 tracks) on transcript tab (reload mA as ready)
+    detailA = { ...detailA, status: 'ready', version: 1 };
+    findAll(tree, (n) => n.type === 'button' && n.props?.['data-meeting-id'] === 'mB')[0].props.onClick();
+    tree = renderMain();
+    findAll(tree, (n) => n.type === 'button' && n.props?.['data-meeting-id'] === 'mA')[0].props.onClick();
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    byText(tree, '转写原文')[0].props.onClick();
+    tree = renderMain();
+    const trackBtns = findAll(tree, (n) => n.type === 'button' && n.props?.['aria-pressed'] !== undefined && (JSON.stringify(n.children).includes('麦克风') || JSON.stringify(n.children).includes('系统声音')));
+    assert.equal(trackBtns.length, 2, '.mw-track-switch renders segmented buttons for <= 3 tracks');
+
+    // 4) Settings API Key eye/eyeOff toggle
+    byText(tree, '设置')[0].props.onClick();
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 20));
+    tree = renderMain();
+    const pwInputsBefore = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'password');
+    assert.equal(pwInputsBefore.length, 1, 'API key input starts masked as password');
+    byText(tree, '显示 API Key')[0].props.onClick();
+    tree = renderMain();
+    const pwInputsAfter = findAll(tree, (n) => n.type === 'input' && n.props?.type === 'password');
+    assert.equal(pwInputsAfter.length, 0, 'clicking eye toggle reveals API key as text');
+
+    // 5) DualTelemetry diskFreeMb behavioral rendering (-1, null, 600 hidden; 100 shows .is-crit)
+    for (const [diskVal, expectBadge] of [[600, false], [-1, false], [null, false], [100, true]]) {
+      const ovHooks = createHooks();
+      const ovSlots = {};
+      const ovCleanups = [];
+      const ovPlugin = loaded.factory((name) => {
+        if (name === 'react') {
+          return {
+            ...reactStub,
+            useState: (v) => ovHooks.useState(v),
+            useRef: (v) => ovHooks.useRef(v),
+            useEffect: (fn, deps) => ovHooks.useEffect(fn, deps),
+            useCallback: (fn, deps) => ovHooks.useCallback(fn, deps),
+            useMemo: (fn, deps) => ovHooks.useMemo(fn, deps),
+          };
+        }
+        throw new Error('Unexpected require: ' + name);
+      });
+      ovPlugin.apply({
+        effect: (fn) => { const c = fn(); if (typeof c === 'function') ovCleanups.push(c); },
+        slots: { inject: (_s, fn) => fn(), register: (meta, comp) => { ovSlots[meta.id || meta.name] = comp; } },
+        connection: {
+          rpc: {
+            call: async (_u, m) => {
+              const ep = String(m || '').replace(/^meeting-workspace\//, '');
+              if (ep === 'list') {
+                return { ok: true, value: [{ id: 'rec-1', title: 'Live', status: 'recording', createdAt: '2026-12-07T10:00:00Z', recordingTelemetry: { micRms: 0.02, sysRms: 0.02, diskFreeMb: diskVal } }] };
+              }
+              if (ep === 'get') {
+                return { ok: true, value: { id: 'rec-1', title: 'Live', status: 'recording', createdAt: '2026-12-07T10:00:00Z', recordingTelemetry: { micRms: 0.02, sysRms: 0.02, diskFreeMb: diskVal } } };
+              }
+              return { ok: true, value: { enabled: false, supported: false, prompt: null } };
+            },
+          },
+        },
+      });
+      const renderOv = () => { activeHooks = ovHooks; ovHooks.reset(); return expand(ovSlots['dsh-meeting-workspace-recording']()); };
+      let ovTree = renderOv();
+      await new Promise((r) => setTimeout(r, 20));
+      ovTree = renderOv();
+      const orbBtn = findAll(ovTree, (n) => n.type === 'button' && String(n.props?.className || '').includes('mw-orb'))[0];
+      if (orbBtn && !orbBtn.props['aria-expanded']) {
+        orbBtn.props.onClick();
+        ovTree = renderOv();
+      }
+      const badges = findAll(ovTree, (n) => String(n.props?.className || '').includes('mw-disk-badge'));
+      if (expectBadge) {
+        assert.equal(badges.length > 0, true, `diskFreeMb=${diskVal} renders .mw-disk-badge`);
+        assert.ok(String(badges[0].props.className).includes('is-crit'), '100 MB shows .is-crit');
+      } else {
+        assert.equal(badges.length, 0, `diskFreeMb=${diskVal} hides .mw-disk-badge`);
+      }
+      try { ovHooks.cleanup(); } catch {}
+      for (const c of ovCleanups) { try { c(); } catch {} }
+    }
   } finally {
     try { overlayHooks.cleanup(); } catch {}
     try { rootHooks.cleanup(); } catch {}
