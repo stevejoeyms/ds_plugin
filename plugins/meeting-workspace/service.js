@@ -204,6 +204,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         config.externalAsrModel = config.externalAsrModel.trim();
         config.allowAudioUpload = true;
       } else {
+        if (prevConfig.asrProvider === 'external-api' && !Object.hasOwn(input, 'allowAudioUpload')) config.allowAudioUpload = false;
         if (!provider && config.asrProvider !== defaults.asrProvider) throw userError('请选择已配置的转写服务。');
         if (provider && provider.location !== 'host-local' && !config.allowAudioUpload) {
           if (input.allowAudioUpload === false && config.asrProvider === prevConfig.asrProvider) config.asrProvider = defaults.asrProvider;

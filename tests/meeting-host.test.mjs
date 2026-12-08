@@ -218,3 +218,32 @@ test('test_external_asr validates draft without disk mutation, redacts keys, and
     await new Promise(r => setTimeout(r, 15));
   }
 });
+
+test('direct settings RPC resets allowAudioUpload when leaving external-api without explicit consent', async (t) => {
+  const { service } = await fixture(t);
+
+  const ext = await service.dispatch('settings', {
+    settings: {
+      asrProvider: 'external-api',
+      externalAsrBaseUrl: 'https://api.example.com/v1',
+      externalAsrApiKey: 'sk-direct-test',
+      externalAsrModel: 'whisper-1',
+    },
+  });
+  assert.equal(ext.settings.allowAudioUpload, true);
+
+  // Switching from external-api -> cloud without allowAudioUpload must reset and reject
+  await assert.rejects(
+    () => service.dispatch('settings', { settings: { asrProvider: 'cloud' } }),
+    /音频外发/,
+  );
+
+  // Switching from external-api -> sensevoice-local without allowAudioUpload resets allowAudioUpload to false
+  const local = await service.dispatch('settings', { settings: { asrProvider: 'sensevoice-local' } });
+  assert.equal(local.settings.asrProvider, 'sensevoice-local');
+  assert.equal(local.settings.allowAudioUpload, false);
+
+  // Explicit allowAudioUpload: true while staying on sensevoice-local is preserved
+  const preserved = await service.dispatch('settings', { settings: { asrProvider: 'sensevoice-local', allowAudioUpload: true } });
+  assert.equal(preserved.settings.allowAudioUpload, true);
+});

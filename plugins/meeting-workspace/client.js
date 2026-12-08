@@ -38,6 +38,8 @@ window.__ModuleLoader__.load({
       teams: '管理开会检测提醒与录音前确认偏好，始终由你主动确认后才开始录音。',
     };
     const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
+    const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
+    const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', storage: '本地存储写入失败', unknown: '未知错误' };
 
     function Icon({ name, size = 14 }) {
       const paths = {
@@ -1449,10 +1451,30 @@ window.__ModuleLoader__.load({
         externalAsrModel: text(draft?.externalAsrModel),
         externalAsrProtocol: text(draft?.externalAsrProtocol) || 'auto',
       }, lifeController.current?.signal);
+      const prepareSeqRef = useRef(0);
       const prepare = () => run('prepare', async (signal) => {
-        const value = await rpc('prepare', {}, signal);
-        signal.throwIfAborted(); setSpeech(value); setSpeechError('');
-        showNotice(['ready', 'standby'].includes(value.phase) ? '本机转写已就绪。' : '正在准备本机转写模型，请稍后查看状态。', 'info');
+        const seq = ++prepareSeqRef.current;
+        let value;
+        try {
+          value = await rpc('prepare', {}, signal);
+        } catch (error) {
+          if (!signal.aborted) setSpeechError('本机转写模型准备失败：' + message(error));
+          throw error;
+        }
+        signal.throwIfAborted(); setSpeech(value);
+        if (['ready', 'standby'].includes(value.phase)) {
+          setSpeechError('');
+          showNotice('本机转写已就绪。', 'success');
+        } else if (value.phase === 'preparing' || (value.started && !['failed', 'cancelled', 'unavailable', 'unprepared'].includes(value.phase))) {
+          setSpeechError('');
+          showNotice('正在准备本机转写模型，请稍后查看状态。', 'info');
+        } else {
+          const detail = SPEECH_REASON_LABELS[value.reason] || SPEECH_PHASE_LABELS[value.phase] || value.reason || value.phase || '准备未完成';
+          if (prepareSeqRef.current === seq) {
+            setSpeechError('本机转写模型准备未就绪：' + detail);
+            showNotice('本机转写模型准备未就绪：' + detail, 'error');
+          }
+        }
       });
 
       useEffect(() => {
@@ -1460,9 +1482,13 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         let timeout;
         async function poll() {
+          const seqAtStart = prepareSeqRef.current;
           try {
             const value = await rpc('status', {}, controller.signal);
-            if (!controller.signal.aborted) { setSpeech(value); setSpeechError(''); }
+            if (!controller.signal.aborted && prepareSeqRef.current === seqAtStart) {
+              setSpeech(value);
+              if (['ready', 'standby', 'preparing'].includes(value?.phase)) setSpeechError('');
+            }
           } catch (error) {
             if (!controller.signal.aborted) setSpeechError('本机转写状态轮询失败：' + message(error));
           }
@@ -2218,12 +2244,22 @@ window.__ModuleLoader__.load({
           !settings ? (!notice && h('p', { className: 'mw-muted', role: 'status' }, '正在读取设置…')) : h('div', { className: 'mw-settings-cards' },
             stab === 'asr' && h('div', null,
               h('section', { className: 'mw-card' }, h('h2', null, '语音转写引擎（ASR）'),
-                h('label', null, '转写引擎', h('select', { name: 'asrProvider', value: settings.asrProvider ?? '', disabled: !!busy,
-                  onChange: (event) => update({ asrProvider: event.currentTarget.value }) },
-                  !rows(config.asrProviders).some(({ id }) => id === settings.asrProvider) && settings.asrProvider !== 'external-api'
-                    && h('option', { value: settings.asrProvider ?? '' }, settings.asrProvider || '未配置'),
-                  rows(config.asrProviders).map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label || entry.id)),
-                  h('option', { value: 'external-api' }, '外部 ASR API（OpenAI 兼容接口）'))),
+                (() => {
+                  const hostProviders = rows(config.asrProviders);
+                  const senseVoiceEntry = hostProviders.find((entry) => entry.id === 'sensevoice-local');
+                  const extraProviders = hostProviders.filter((entry) => entry.id !== 'sensevoice-local' && entry.id !== 'external-api');
+                  const unknownSelected = settings.asrProvider && settings.asrProvider !== 'sensevoice-local'
+                    && settings.asrProvider !== 'external-api' && !hostProviders.some(({ id }) => id === settings.asrProvider);
+                  return h('label', null, '转写引擎', h('select', { name: 'asrProvider', value: settings.asrProvider ?? '', disabled: !!busy,
+                    onChange: (event) => {
+                      const next = event.currentTarget.value;
+                      update(next === 'external-api' ? { asrProvider: next } : { asrProvider: next, allowAudioUpload: false });
+                    } },
+                    unknownSelected && h('option', { value: settings.asrProvider }, settings.asrProvider),
+                    h('option', { key: 'sensevoice-local', value: 'sensevoice-local' }, senseVoiceEntry?.label || '本机 SenseVoice（DSH 内置）'),
+                    extraProviders.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label || entry.id)),
+                    h('option', { key: 'external-api', value: 'external-api' }, '外部 ASR API（OpenAI 兼容接口）')));
+                })(),
                 settings.asrProvider === 'external-api'
                   ? h('div', { className: 'mw-ext-asr' },
                     h('label', null, '协议模式', h('select', { name: 'externalAsrProtocol', value: settings.externalAsrProtocol || 'auto', disabled: !!busy,
@@ -2250,11 +2286,17 @@ window.__ModuleLoader__.load({
                     rows(config.asrProviders).find((entry) => entry.id === settings.asrProvider)?.location !== 'host-local'
                       && settings.asrProvider !== 'sensevoice-local'
                       && consent('allowAudioUpload', '允许向外部转写服务上传原始音频'),
-                    h('div', { className: 'mw-actions mw-asr' }, button(isPreparingSpeech ? '正在准备本机模型…' : '准备本机转写模型', { onClick: prepare, disabled: !!busy || isPreparingSpeech }),
-                      speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：' + ({ ready: '就绪', standby: '就绪', preparing: '正在准备', unavailable: '不可用', failed: '准备失败', cancelled: '已取消' }[speech.phase] ?? speech.phase)
+                    h('div', { className: 'mw-actions mw-asr' },
+                      button(isPreparingSpeech ? '正在准备本机模型…' : ['failed', 'cancelled'].includes(speech?.phase) ? '重试准备本机模型' : '准备本机转写模型',
+                        { onClick: prepare, disabled: !!busy || isPreparingSpeech }),
+                      speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：'
+                        + (SPEECH_PHASE_LABELS[speech.phase] ?? speech.phase)
                         + (Number.isFinite(speech.percent) ? ` (${speech.percent}%)` : '')
-                        + (speech.step ? ` · ${speech.step}` : '')
-                        + (speech.reason ? ` · ${speech.reason}` : ''))),
+                        + (speech.reason ? ' · ' + (SPEECH_REASON_LABELS[speech.reason] ?? speech.reason) : ''))),
+                    speech?.phase === 'unavailable' && h('p', { className: 'mw-muted', role: 'status' },
+                      '本机 SenseVoice 模型由 DSH 宿主统一托管下载与运行；当前宿主未启用本机语音服务，可先切换至「外部 ASR API」使用。'),
+                    ['failed', 'cancelled'].includes(speech?.phase) && !speechError && h('p', { className: 'mw-error', role: 'alert' },
+                      '本机 SenseVoice 模型准备未完成，请检查网络或磁盘空间后点击「重试准备本机模型」，或切换至「外部 ASR API」。'),
                     speechError && h('p', { className: 'mw-error', role: 'alert' }, speechError))),
               h('section', { className: 'mw-card' }, h('h2', null, '会后自动总结模型'),
                 h('p', { className: 'mw-muted' }, '从 DSH 已配置的模型中指定。继续对话不会自动发送；在普通对话中点击发送时，内容由该会话所选模型处理。'),

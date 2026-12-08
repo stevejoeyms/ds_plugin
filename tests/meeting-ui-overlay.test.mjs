@@ -624,7 +624,7 @@ test('figma-minimalist-uiux: reviewQueue isolation, handoff ordering, resize gua
     useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
     useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
     useId: () => activeHooks.useId(),
-    useSyncExternalStore: (sub, snap) => activeHooks.useSyncExternalStore(sub, snap),
+    useSyncExternalStore: (_sub, snap) => snap(),
   };
 
   function expand(node, keyPath = 'root') {
@@ -894,7 +894,6 @@ test('figma-minimalist-uiux: reviewQueue isolation, handoff ordering, resize gua
   }
 });
 
-
 test('figma-minimalist-uiux: rapid 2nd toggle flush, retry status protection, DualTelemetry disk rendering, API key eye toggle, and track-switch', async () => {
   const vm = await import('node:vm');
   const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
@@ -977,7 +976,7 @@ test('figma-minimalist-uiux: rapid 2nd toggle flush, retry status protection, Du
     useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
     useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
     useId: () => activeHooks.useId(),
-    useSyncExternalStore: (sub, snap) => activeHooks.useSyncExternalStore(sub, snap),
+    useSyncExternalStore: (_sub, snap) => snap(),
   };
   function expand(node, keyPath = 'root') {
     if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
@@ -1214,6 +1213,273 @@ test('figma-minimalist-uiux: rapid 2nd toggle flush, retry status protection, Du
     try { overlayHooks.cleanup(); } catch {}
     try { rootHooks.cleanup(); } catch {}
     for (const h of childHooks.values()) { try { h.cleanup(); } catch {} }
+    for (const c of ctxCleanups) { try { c(); } catch {} }
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  }
+});
+
+test('asr-switch-and-mac-e2e: round-trip external-api <-> sensevoice-local with empty asrProviders, consent reset, and prepare diagnostics', async () => {
+  const vm = await import('node:vm');
+  const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
+  let loaded = null;
+  const timers = new Set();
+  const intervals = new Set();
+  const ctxCleanups = [];
+  const sandbox = {
+    window: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: { href: 'http://127.0.0.1:7788/', origin: 'http://127.0.0.1:7788' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      __ModuleLoader__: { load(mod) { loaded = mod; } },
+    },
+    document: { baseURI: 'http://127.0.0.1:7788/', addEventListener: () => {}, removeEventListener: () => {}, querySelector: () => null },
+    crypto: { randomUUID: () => 'op-uuid-asr' },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    console,
+    setTimeout: (fn, ms, ...a) => { const id = setTimeout(() => { timers.delete(id); fn(...a); }, ms >= 3000 ? ms : Math.min(ms || 0, 10)); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms, ...a) => { const id = setInterval(fn, Math.min(ms || 0, 20), ...a); intervals.add(id); return id; },
+    clearInterval: (id) => { intervals.delete(id); clearInterval(id); },
+    URL, AbortController, Event, CustomEvent,
+    require: (id) => {
+      if (id === 'meeting-handoff') return { continueMeeting: async () => {} };
+      throw new Error('Unexpected require: ' + id);
+    },
+    define: (_name, deps, factory) => { loaded = { deps, factory }; },
+  };
+  vm.runInNewContext(source, sandbox);
+
+  function createHooks() {
+    let cursor = 0;
+    const states = [], refs = [], effects = [], cbs = [], memos = [];
+    return {
+      reset() { cursor = 0; },
+      cleanup() { for (const e of effects) if (e?.cleanup) { try { e.cleanup(); } catch {} } },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+      },
+      useRef(init) { const i = cursor++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; },
+      useEffect(fn, deps) {
+        const i = cursor++;
+        const prev = effects[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) {
+          if (prev?.cleanup) prev.cleanup();
+          const cleanup = fn();
+          effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+        }
+      },
+      useCallback(fn, deps) {
+        const i = cursor++;
+        const prev = cbs[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) cbs[i] = { fn, deps };
+        return cbs[i].fn;
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        const prev = memos[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) memos[i] = { val: fn(), deps };
+        return memos[i].val;
+      },
+    };
+  }
+  let activeHooks;
+  const rootHooks = createHooks();
+  const overlayHooks = createHooks();
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter((c) => c != null && c !== false && c !== true) }),
+    Fragment: Symbol('Fragment'),
+    useState: (v) => activeHooks.useState(v),
+    useRef: (v) => activeHooks.useRef(v),
+    useEffect: (fn, deps) => activeHooks.useEffect(fn, deps),
+    useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
+    useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
+    useId: () => 'mw-asr-test',
+    useSyncExternalStore: (_sub, snap) => snap(),
+  };
+  const slots = {};
+  const savedPayloads = [];
+  let prepareResult = { phase: 'failed', reason: 'network', started: true };
+  let prepareThrow = null;
+  let statusResult = { phase: 'unavailable' };
+  let hostAsrProviders = [];
+  let serverSettings = {
+    asrProvider: 'legacy-unknown',
+    allowAudioUpload: false,
+    allowTranscriptUpload: false,
+    summaryProvider: '',
+    summaryModel: '',
+    externalAsrBaseUrl: '',
+    externalAsrApiKey: '',
+    externalAsrModel: '',
+    externalAsrProtocol: 'auto',
+    keyPeople: [],
+    glossaryText: '',
+    templates: [],
+    teamsReminder: false,
+  };
+
+  const plugin = loaded.factory((name) => {
+    if (name === 'react') return reactStub;
+    throw new Error('Unexpected require: ' + name);
+  });
+  plugin.apply({
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
+    slots: { inject: (_s, fn) => fn(), register: (meta, comp) => { slots[meta.id || meta.name] = comp; } },
+    connection: {
+      rpc: {
+        call: async (_u, method, body) => {
+          const ep = String(method || '').replace(/^meeting-workspace\//, '');
+          if (ep === 'list') return { ok: true, value: [] };
+          if (ep === 'settings') {
+            if (body?.settings) {
+              savedPayloads.push(body.settings);
+              serverSettings = {
+                ...serverSettings,
+                ...body.settings,
+                allowAudioUpload: body.settings.asrProvider === 'external-api' ? true : Boolean(body.settings.allowAudioUpload),
+              };
+            }
+            return { ok: true, value: { settings: { ...serverSettings }, asrProviders: hostAsrProviders, models: [] } };
+          }
+          if (ep === 'status') return { ok: true, value: statusResult };
+          if (ep === 'prepare') { if (prepareThrow) throw prepareThrow; return { ok: true, value: prepareResult }; }
+          if (ep === 'teams_status') return { ok: true, value: { enabled: false, supported: false, prompt: null } };
+          return { ok: true, value: {} };
+        },
+      },
+    },
+  });
+
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    if (node.children) findAll(node.children, pred, out);
+    return out;
+  };
+  const expand = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }));
+    return { ...node, children: node.children ? node.children.map(expand) : [] };
+  };
+  const byText = (tree, txt) => findAll(tree, (n) => n.type === 'button' && (n.props?.['aria-label'] === txt || JSON.stringify(n.children).includes(txt)));
+  const renderMain = () => { activeHooks = rootHooks; rootHooks.reset(); return expand(slots.main()); };
+
+  try {
+    let tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    byText(tree, '设置')[0].props.onClick();
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+
+    // 0) Unknown legacy provider shows only while selected and disappears after switching away
+    let asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    assert.ok(asrSelect.children.some((o) => o.props?.value === 'legacy-unknown'), 'legacy unknown provider renders while selected');
+    asrSelect.props.onChange({ currentTarget: { value: 'sensevoice-local' } });
+    tree = renderMain();
+    asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    assert.equal(asrSelect.children.some((o) => o.props?.value === 'legacy-unknown'), false, 'legacy unknown provider disappears after switching away');
+
+    // 1) Status poll unavailable shows Chinese guidance
+    assert.ok(JSON.stringify(tree).includes('宿主未启用'), 'unavailable phase shows localized label');
+    assert.ok(JSON.stringify(tree).includes('本机 SenseVoice 模型由 DSH 宿主统一托管下载与运行'), 'unavailable phase shows DSH host guidance');
+
+    // 2) Prepare failed(network, started: true) must NOT show false-positive "正在准备" toast, sets exact speechError, and survives unavailable poll
+    statusResult = { phase: 'failed', reason: 'network' };
+    byText(tree, '准备本机转写模型')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.equal(JSON.stringify(tree).includes('正在准备本机转写模型，请稍后查看状态'), false, 'failed with started:true never emits false-positive preparing toast');
+    assert.ok(JSON.stringify(tree).includes('本机转写模型准备未就绪：网络连接失败'), 'exact speechError rendered');
+    assert.equal(byText(tree, '重试准备本机模型').length > 0, true, 'failed phase updates button label to 重试准备本机模型');
+
+    // Prepare cancelled & RPC throw also localize cleanly without raw English phase leaks
+    prepareResult = { phase: 'cancelled' };
+    statusResult = { phase: 'cancelled' };
+    byText(tree, '重试准备本机模型')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('本机转写模型准备未就绪：已取消'), 'cancelled phase localized in speechError');
+
+    prepareThrow = new Error('宿主未启用官方语音输入');
+    byText(tree, '重试准备本机模型')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('本机转写模型准备失败：宿主未启用官方语音输入'), 'prepare RPC throw sets inline speechError');
+    prepareThrow = null;
+
+    // Prepare ready clears speechError
+    prepareResult = { phase: 'ready' };
+    statusResult = { phase: 'ready' };
+    byText(tree, '重试准备本机模型')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('本机转写已就绪'), 'ready phase shows success toast');
+    assert.equal(JSON.stringify(tree).includes('本机转写模型准备失败'), false, 'ready clears previous speechError');
+
+    // 3) Switch sensevoice-local -> external-api -> save -> sensevoice-local STILL in select, even with duplicate host asrProviders!
+    hostAsrProviders = [
+      { id: 'sensevoice-local', label: 'Host SenseVoice', location: 'host-local' },
+      { id: 'external-api', label: 'Host External', location: 'cloud' },
+      { id: 'cloud-asr', label: 'Cloud ASR', location: 'cloud' },
+    ];
+    let optionValues = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0].children.map((o) => o.props?.value);
+    assert.ok(optionValues.includes('sensevoice-local') && optionValues.includes('external-api'));
+    asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    asrSelect.props.onChange({ currentTarget: { value: 'external-api' } });
+    tree = renderMain();
+
+    // Fill external fields and save
+    const inputs = findAll(tree, (n) => n.type === 'input');
+    const urlInput = inputs.find((i) => String(i.props?.placeholder || '').includes('api.openai.com'));
+    const keyInput = inputs.find((i) => i.props?.type === 'password');
+    const modelInput = inputs.find((i) => String(i.props?.placeholder || '').includes('whisper-1'));
+    urlInput.props.onChange({ currentTarget: { value: 'https://api.example.com/v1' } });
+    keyInput.props.onChange({ currentTarget: { value: 'sk-test-123' } });
+    modelInput.props.onChange({ currentTarget: { value: 'qwen3-asr-flash' } });
+    tree = renderMain();
+    byText(tree, '保存设置')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.equal(savedPayloads.at(-1).allowAudioUpload, true);
+
+    // Crucial regression: sensevoice-local & external-api are never duplicated and sensevoice-local remains selectable
+    asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    optionValues = asrSelect.children.map((o) => o.props?.value);
+    assert.equal(optionValues.filter((v) => v === 'sensevoice-local').length, 1, 'sensevoice-local appears exactly once');
+    assert.equal(optionValues.filter((v) => v === 'external-api').length, 1, 'external-api appears exactly once');
+
+    // Switching from external-api to cloud-asr unchecks allowAudioUpload in UI
+    asrSelect.props.onChange({ currentTarget: { value: 'cloud-asr' } });
+    tree = renderMain();
+    const uploadCb = findAll(tree, (n) => n.type === 'input' && n.props?.name === 'allowAudioUpload')[0];
+    assert.equal(uploadCb?.props?.checked, false, 'switching from external-api to cloud-asr resets allowAudioUpload checkbox');
+
+    // Dirty invalid URL draft abandoned on switch back should still save cleanly with allowAudioUpload=false
+    asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    asrSelect.props.onChange({ currentTarget: { value: 'external-api' } });
+    tree = renderMain();
+    findAll(tree, (n) => n.type === 'input').find((i) => String(i.props?.placeholder || '').includes('api.openai.com'))
+      .props.onChange({ currentTarget: { value: 'invalid-draft-url' } });
+    tree = renderMain();
+    asrSelect = findAll(tree, (n) => n.type === 'select' && n.props?.name === 'asrProvider')[0];
+    asrSelect.props.onChange({ currentTarget: { value: 'sensevoice-local' } });
+    tree = renderMain();
+    byText(tree, '保存设置')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(savedPayloads.at(-1).asrProvider, 'sensevoice-local');
+    assert.equal(savedPayloads.at(-1).allowAudioUpload, false, 'switching back from external-api resets allowAudioUpload to false');
+  } finally {
+    try { overlayHooks.cleanup(); } catch {}
+    try { rootHooks.cleanup(); } catch {}
     for (const c of ctxCleanups) { try { c(); } catch {} }
     for (const id of timers) clearTimeout(id);
     for (const id of intervals) clearInterval(id);
