@@ -47,17 +47,35 @@ function speechStatus(state) {
   };
 }
 
-export function getLocalSpeechStatus(ctx) {
-  return speechStatus(localState(ctx.get('speechToText')?.snapshot()));
+export function getLocalSpeechStatus(ctx, localAsr = ctx?.localAsr) {
+  const host = localState(ctx?.get?.('speechToText')?.snapshot?.());
+  if (host) return speechStatus(host);
+  if (localAsr) return localAsr.status();
+  return { phase: 'unavailable' };
 }
 
-export function prepareLocalSpeech(ctx) {
-  const speech = ctx.get('speechToText');
-  const state = localState(speech?.snapshot());
-  if (!state) throw Error('宿主未启用官方语音输入 / 本机 SenseVoice。');
-  const start = ['unprepared','failed','cancelled'].includes(state.phase);
-  if (start) speech.prepare(PROVIDER);
-  return { ...speechStatus(localState(speech.snapshot())), started:start };
+export function prepareLocalSpeech(ctx, payload = {}, localAsr = ctx?.localAsr) {
+  const speech = ctx?.get?.('speechToText');
+  const state = localState(speech?.snapshot?.());
+  if (state) {
+    const start = ['unprepared','failed','cancelled'].includes(state.phase);
+    if (start) speech.prepare(PROVIDER);
+    return { ...speechStatus(localState(speech.snapshot())), started:start };
+  }
+  if (localAsr?.supported) {
+    return localAsr.startDownload({
+      mirrorUrl: payload?.mirrorUrl,
+      localPath: payload?.localPath,
+    });
+  }
+  throw Error('宿主未启用官方语音输入 / 本机 SenseVoice。');
+}
+
+export function cancelLocalSpeech(ctx, localAsr = ctx?.localAsr) {
+  const host = localState(ctx?.get?.('speechToText')?.snapshot?.());
+  if (host) return speechStatus(host);
+  if (localAsr?.supported) return localAsr.cancelDownload();
+  return getLocalSpeechStatus(ctx, localAsr);
 }
 
 function notReady(state) {
@@ -317,7 +335,7 @@ function* mixedWindows(tracks) {
 
 // The checkpoint is worker-owned durable state. Only settled chunks, including
 // silent results, advance it. A crash before save completes can replay one chunk.
-export async function transcribeTracks(ctx, { tracks, settings, checkpoint, saveCheckpoint }, signal = new AbortController().signal) {
+export async function transcribeTracks(ctx, { tracks, settings, checkpoint, saveCheckpoint, localAsr }, signal = new AbortController().signal) {
   signal.throwIfAborted();
   if (!Array.isArray(tracks) || !tracks.length || typeof saveCheckpoint !== 'function') throw Error('转写需要音轨及检查点保存回调。');
   const ids = new Set();
@@ -334,10 +352,15 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
   const extCfg = isExternalApi ? externalAsrConfig(settings) : null;
   const allowAudioUpload = settings.allowAudioUpload === true, mix = settings.mixTracks === true && inputs.length > 1;
   if (isExternalApi && !allowAudioUpload) throw Error('使用外部 ASR 前必须单独允许音频外发。');
-  const speech = isExternalApi ? null : ctx.get('speechToText');
+  const speech = isExternalApi ? null : ctx?.get?.('speechToText');
+  const effectiveLocalAsr = localAsr ?? ctx?.localAsr;
+  const hostSelected = isExternalApi ? null : selected(speech?.snapshot?.(), id);
+  const usePluginLocal = !isExternalApi && !hostSelected && id === PROVIDER && Boolean(effectiveLocalAsr?.supported);
   const initial = isExternalApi
     ? { id: 'external-api', location: 'external-api', languages: ['auto'] }
-    : requireSpeechProvider(selected(speech?.snapshot?.(), id), id, allowAudioUpload);
+    : usePluginLocal
+      ? { id: PROVIDER, location: 'plugin-local', languages: ['auto'] }
+      : requireSpeechProvider(hostSelected, id, allowAudioUpload);
   const location = initial.location;
   const language = initial.languages?.includes('auto') ? 'auto' : initial.languages?.[0] ?? 'auto';
   const opened = [];
@@ -366,7 +389,8 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       const current = cursor++;
       if (current < cp.next) continue;
       if (!ready) {
-        await awaitSpeechReady(speech, initial, id, location, allowAudioUpload, signal);
+        if (usePluginLocal) await effectiveLocalAsr.waitReady(signal);
+        else await awaitSpeechReady(speech, initial, id, location, allowAudioUpload, signal);
         ready = true;
       }
       const { first, count, track, index } = window;
@@ -379,6 +403,8 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       let text = '';
       if (isExternalApi) {
         text = await transcribeExternalChunk(extCfg, encodeWave(pcm), signal);
+      } else if (usePluginLocal) {
+        text = await effectiveLocalAsr.transcribeWaveBuffer(encodeWave(pcm), signal);
       } else {
         const spec = speech.resolve({ providerId: id, audio: encodeWave(pcm), language });
         if (requireSpeechProvider(spec?.provider?.info, id, allowAudioUpload).location !== location) {

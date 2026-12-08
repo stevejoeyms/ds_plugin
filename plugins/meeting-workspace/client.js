@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
       teams: '管理开会检测提醒与录音前确认偏好，始终由你主动确认后才开始录音。',
     };
     const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
-    const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
+    const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', downloading: '正在下载', extracting: '正在解压校验', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
     const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', storage: '本地存储写入失败', unknown: '未知错误' };
 
     function Icon({ name, size = 14 }) {
@@ -1452,11 +1452,16 @@ window.__ModuleLoader__.load({
         externalAsrProtocol: text(draft?.externalAsrProtocol) || 'auto',
       }, lifeController.current?.signal);
       const prepareSeqRef = useRef(0);
-      const prepare = () => run('prepare', async (signal) => {
+      const speechRef = useRef(null);
+      speechRef.current = speech;
+      const prepare = (opts = {}) => run('prepare', async (signal) => {
         const seq = ++prepareSeqRef.current;
+        const payload = {};
+        if (typeof opts?.mirrorUrl === 'string' && opts.mirrorUrl.trim()) payload.mirrorUrl = opts.mirrorUrl.trim();
+        if (typeof opts?.localPath === 'string' && opts.localPath.trim()) payload.localPath = opts.localPath.trim();
         let value;
         try {
-          value = await rpc('prepare', {}, signal);
+          value = await rpc('prepare', payload, signal);
         } catch (error) {
           if (!signal.aborted) setSpeechError('本机转写模型准备失败：' + message(error));
           throw error;
@@ -1465,9 +1470,10 @@ window.__ModuleLoader__.load({
         if (['ready', 'standby'].includes(value.phase)) {
           setSpeechError('');
           showNotice('本机转写已就绪。', 'success');
-        } else if (value.phase === 'preparing' || (value.started && !['failed', 'cancelled', 'unavailable', 'unprepared'].includes(value.phase))) {
+        } else if (['preparing', 'downloading', 'extracting'].includes(value.phase)
+          || (value.started && !['failed', 'cancelled', 'unavailable', 'unprepared'].includes(value.phase))) {
           setSpeechError('');
-          showNotice('正在准备本机转写模型，请稍后查看状态。', 'info');
+          showNotice(value.source === 'plugin' ? '已开始下载本机转写模型，可在下方查看进度。' : '正在准备本机转写模型，请稍后查看状态。', 'info');
         } else {
           const detail = SPEECH_REASON_LABELS[value.reason] || SPEECH_PHASE_LABELS[value.phase] || value.reason || value.phase || '准备未完成';
           if (prepareSeqRef.current === seq) {
@@ -1476,6 +1482,17 @@ window.__ModuleLoader__.load({
           }
         }
       });
+      const cancelPrepare = async () => {
+        prepareSeqRef.current++;
+        try {
+          const value = await rpc('cancel_prepare', {});
+          setSpeech(value);
+          setSpeechError('');
+          showNotice('已取消本机模型下载。', 'info');
+        } catch (error) {
+          showNotice(message(error), 'error');
+        }
+      };
 
       useEffect(() => {
         if (!settingsOpen) return;
@@ -1484,17 +1501,28 @@ window.__ModuleLoader__.load({
         async function poll() {
           const seqAtStart = prepareSeqRef.current;
           try {
+            const prevPhase = speechRef.current?.phase;
             const value = await rpc('status', {}, controller.signal);
             if (!controller.signal.aborted && prepareSeqRef.current === seqAtStart) {
               setSpeech(value);
-              if (['ready', 'standby', 'preparing'].includes(value?.phase)) setSpeechError('');
+              if (['ready', 'standby', 'preparing', 'downloading', 'extracting'].includes(value?.phase)) setSpeechError('');
+              if (['downloading', 'extracting'].includes(prevPhase) && value?.phase === 'ready') {
+                showNotice('本机转写模型下载并校验完成。', 'success');
+              } else if (['downloading', 'extracting'].includes(prevPhase) && value?.phase === 'failed') {
+                const detail = SPEECH_REASON_LABELS[value.reason] || value.reason || '准备失败';
+                setSpeechError('本机转写模型下载失败：' + detail);
+              }
             }
           } catch (error) {
             if (!controller.signal.aborted) setSpeechError('本机转写状态轮询失败：' + message(error));
           }
-          if (!controller.signal.aborted) timeout = setTimeout(poll, 2500);
+          if (!controller.signal.aborted) {
+            const active = ['preparing', 'downloading', 'extracting'].includes(speechRef.current?.phase);
+            timeout = setTimeout(poll, active ? 450 : 2500);
+          }
         }
-        timeout = setTimeout(poll, 2500);
+        const initialActive = ['preparing', 'downloading', 'extracting'].includes(speechRef.current?.phase);
+        timeout = setTimeout(poll, initialActive ? 450 : 2500);
         return () => { controller.abort(); clearTimeout(timeout); };
       }, [settingsOpen, rpc]);
 
@@ -1529,12 +1557,12 @@ window.__ModuleLoader__.load({
         evidence: (event, stamp, source) => source === 'user_note' ? changeTab('notes') : target(event, stamp) });
 
       const dirtySettings = Boolean(settingsOpen && config?.settings && savedSettingsRef.current && JSON.stringify(config.settings) !== savedSettingsRef.current);
-      const isPreparingSpeech = speech?.phase === 'preparing';
+      const isPreparingSpeech = ['preparing', 'downloading', 'extracting'].includes(speech?.phase);
       const closeMore = () => setMoreOpen(false);
       const noteCount = rows(current?.notes).length;
       const hasUnsyncedNotes = notesDifferFromArtifact(current?.notes, artifact);
       return h('div', { className: 'mw-root', 'data-meeting-workspace': '' }, h('style', null, CSS),
-        settingsOpen ? h(Settings, { config, setConfig, close: closeSettings, save: saveSettings, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty: dirtySettings, busy, notice, onDismissNotice: clearNotice, onLocalNotice: showNotice }) :
+        settingsOpen ? h(Settings, { config, setConfig, close: closeSettings, save: saveSettings, prepare, cancelPrepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty: dirtySettings, busy, notice, onDismissNotice: clearNotice, onLocalNotice: showNotice }) :
           h('div', { className: 'mw-shell' },
             h('aside', { className: 'mw-rail', 'aria-label': '会议历史' },
               h('div', { className: 'mw-rail-head' },
@@ -2149,8 +2177,10 @@ window.__ModuleLoader__.load({
       return { ok: true, count, error: '' };
     }
 
-    function Settings({ config, setConfig, close, save, prepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty, busy, notice, onDismissNotice, onLocalNotice }) {
+    function Settings({ config, setConfig, close, save, prepare, cancelPrepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, dirty, busy, notice, onDismissNotice, onLocalNotice }) {
       const [stab, setStab] = useState('asr');
+      const [mirrorUrl, setMirrorUrl] = useState('');
+      const [localModelPath, setLocalModelPath] = useState('');
       const [personName, setPersonName] = useState('');
       const [personRole, setPersonRole] = useState('');
       const [tplModal, setTplModal] = useState(null);
@@ -2286,17 +2316,44 @@ window.__ModuleLoader__.load({
                     rows(config.asrProviders).find((entry) => entry.id === settings.asrProvider)?.location !== 'host-local'
                       && settings.asrProvider !== 'sensevoice-local'
                       && consent('allowAudioUpload', '允许向外部转写服务上传原始音频'),
-                    h('div', { className: 'mw-actions mw-asr' },
-                      button(isPreparingSpeech ? '正在准备本机模型…' : ['failed', 'cancelled'].includes(speech?.phase) ? '重试准备本机模型' : '准备本机转写模型',
-                        { onClick: prepare, disabled: !!busy || isPreparingSpeech }),
-                      speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：'
-                        + (SPEECH_PHASE_LABELS[speech.phase] ?? speech.phase)
-                        + (Number.isFinite(speech.percent) ? ` (${speech.percent}%)` : '')
-                        + (speech.reason ? ' · ' + (SPEECH_REASON_LABELS[speech.reason] ?? speech.reason) : ''))),
+                    (() => {
+                      const isPluginManaged = speech?.source === 'plugin' || speech?.supported === true;
+                      const isDownloading = ['downloading', 'extracting'].includes(speech?.phase);
+                      const btnLabel = isPreparingSpeech
+                        ? (isDownloading ? '正在下载本机模型…' : '正在准备本机模型…')
+                        : ['failed', 'cancelled'].includes(speech?.phase)
+                          ? (isPluginManaged ? '重试下载本机模型' : '重试准备本机模型')
+                          : isPluginManaged
+                            ? (speech?.phase === 'ready' ? '重新下载本机模型' : '下载本机转写模型（~230 MB）')
+                            : '准备本机转写模型';
+                      const mbText = speech?.downloadedBytes > 0 && speech?.totalBytes > 0
+                        ? ` · ${(speech.downloadedBytes / 1048576).toFixed(1)} / ${(speech.totalBytes / 1048576).toFixed(0)} MB`
+                        : '';
+                      return [
+                        h('div', { key: 'asr-row', className: 'mw-actions mw-asr' },
+                          button(btnLabel, { onClick: () => prepare({ mirrorUrl }), disabled: !!busy || isPreparingSpeech }),
+                          isDownloading && typeof cancelPrepare === 'function' && button('取消下载', { className: 'mw-ghost', onClick: cancelPrepare, disabled: !!busy }),
+                          speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：'
+                            + (SPEECH_PHASE_LABELS[speech.phase] ?? speech.phase)
+                            + (Number.isFinite(speech.percent) ? ` (${speech.percent}%)` : '')
+                            + mbText
+                            + (speech.reason ? ' · ' + (SPEECH_REASON_LABELS[speech.reason] ?? speech.reason) : ''))),
+                        isPluginManaged && h('details', { key: 'asr-adv', className: 'mw-advanced-asr', style: { marginTop: '8px' } },
+                          h('summary', { className: 'mw-muted', style: { cursor: 'pointer', fontSize: '12px' } }, '离线导入或自定义镜像源（内网/离线 Windows 适用）'),
+                          h('div', { style: { display: 'grid', gap: '8px', marginTop: '8px' } },
+                            h('label', null, '自定义模型镜像 URL（可选）', h('input', { value: mirrorUrl, disabled: !!busy || isPreparingSpeech,
+                              placeholder: 'https://modelscope.cn/...', onChange: (e) => setMirrorUrl(e.currentTarget.value) })),
+                            h('label', null, '本地模型压缩包或目录路径', h('div', { className: 'mw-actions' },
+                              h('input', { value: localModelPath, disabled: !!busy || isPreparingSpeech, style: { flex: 1 },
+                                placeholder: 'C:\\path\\to\\sensevoice-local', onChange: (e) => setLocalModelPath(e.currentTarget.value) }),
+                              button('从本地路径导入', { disabled: !!busy || isPreparingSpeech || !localModelPath.trim(),
+                                onClick: () => prepare({ localPath: localModelPath }) }))))),
+                      ];
+                    })(),
                     speech?.phase === 'unavailable' && h('p', { className: 'mw-muted', role: 'status' },
                       '本机 SenseVoice 模型由 DSH 宿主统一托管下载与运行；当前宿主未启用本机语音服务，可先切换至「外部 ASR API」使用。'),
                     ['failed', 'cancelled'].includes(speech?.phase) && !speechError && h('p', { className: 'mw-error', role: 'alert' },
-                      '本机 SenseVoice 模型准备未完成，请检查网络或磁盘空间后点击「重试准备本机模型」，或切换至「外部 ASR API」。'),
+                      '本机 SenseVoice 模型准备未完成，请检查网络或磁盘空间后点击重试，或切换至「外部 ASR API」。'),
                     speechError && h('p', { className: 'mw-error', role: 'alert' }, speechError))),
               h('section', { className: 'mw-card' }, h('h2', null, '会后自动总结模型'),
                 h('p', { className: 'mw-muted' }, '从 DSH 已配置的模型中指定。继续对话不会自动发送；在普通对话中点击发送时，内容由该会话所选模型处理。'),

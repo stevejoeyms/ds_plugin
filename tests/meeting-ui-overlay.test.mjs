@@ -1485,3 +1485,185 @@ test('asr-switch-and-mac-e2e: round-trip external-api <-> sensevoice-local with 
     for (const id of intervals) clearInterval(id);
   }
 });
+
+test('windows-local-asr-download: plugin-managed download button, MB progress, cancel_prepare, and localPath import UI', async () => {
+  const vm = await import('node:vm');
+  const source = await readFile(new URL('../plugins/meeting-workspace/client.js', import.meta.url), 'utf8');
+  let loaded = null;
+  const timers = new Set();
+  const intervals = new Set();
+  const ctxCleanups = [];
+  const sandbox = {
+    window: {
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: { href: 'http://127.0.0.1:7788/', origin: 'http://127.0.0.1:7788' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      __ModuleLoader__: { load(mod) { loaded = mod; } },
+    },
+    document: { baseURI: 'http://127.0.0.1:7788/', addEventListener: () => {}, removeEventListener: () => {}, querySelector: () => null },
+    crypto: { randomUUID: () => 'op-uuid-win-dl' },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    console,
+    setTimeout: (fn, ms, ...a) => { const id = setTimeout(() => { timers.delete(id); fn(...a); }, ms >= 3000 ? ms : Math.min(ms || 0, 10)); timers.add(id); return id; },
+    clearTimeout: (id) => { timers.delete(id); clearTimeout(id); },
+    setInterval: (fn, ms, ...a) => { const id = setInterval(fn, Math.min(ms || 0, 20), ...a); intervals.add(id); return id; },
+    clearInterval: (id) => { intervals.delete(id); clearInterval(id); },
+    URL, AbortController, Event, CustomEvent,
+    require: (id) => {
+      if (id === 'meeting-handoff') return { continueMeeting: async () => {} };
+      throw new Error('Unexpected require: ' + id);
+    },
+    define: (_name, deps, factory) => { loaded = { deps, factory }; },
+  };
+  vm.runInNewContext(source, sandbox);
+
+  function createHooks() {
+    let cursor = 0;
+    const states = [], refs = [], effects = [], cbs = [], memos = [];
+    return {
+      reset() { cursor = 0; },
+      cleanup() { for (const e of effects) if (e?.cleanup) { try { e.cleanup(); } catch {} } },
+      useState(init) {
+        const i = cursor++;
+        if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+        return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+      },
+      useRef(init) { const i = cursor++; if (!(i in refs)) refs[i] = { current: init }; return refs[i]; },
+      useEffect(fn, deps) {
+        const i = cursor++;
+        const prev = effects[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) {
+          if (prev?.cleanup) prev.cleanup();
+          const cleanup = fn();
+          effects[i] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : null };
+        }
+      },
+      useCallback(fn, deps) {
+        const i = cursor++;
+        const prev = cbs[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) cbs[i] = { fn, deps };
+        return cbs[i].fn;
+      },
+      useMemo(fn, deps) {
+        const i = cursor++;
+        const prev = memos[i];
+        if (!prev || !deps || deps.some((d, k) => d !== prev.deps[k])) memos[i] = { val: fn(), deps };
+        return memos[i].val;
+      },
+    };
+  }
+  let activeHooks;
+  const rootHooks = createHooks();
+  const overlayHooks = createHooks();
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter((c) => c != null && c !== false && c !== true) }),
+    Fragment: Symbol('Fragment'),
+    useState: (v) => activeHooks.useState(v),
+    useRef: (v) => activeHooks.useRef(v),
+    useEffect: (fn, deps) => activeHooks.useEffect(fn, deps),
+    useCallback: (fn, deps) => activeHooks.useCallback(fn, deps),
+    useMemo: (fn, deps) => activeHooks.useMemo(fn, deps),
+    useId: () => 'mw-win-dl',
+    useSyncExternalStore: (_sub, snap) => snap(),
+  };
+  const slots = {};
+  const prepareCalls = [];
+  let cancelCalls = 0;
+  let speechState = { phase: 'unprepared', supported: true, source: 'plugin' };
+  const plugin = loaded.factory((name) => {
+    if (name === 'react') return reactStub;
+    throw new Error('Unexpected require: ' + name);
+  });
+  plugin.apply({
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') ctxCleanups.push(c); },
+    slots: { inject: (_s, fn) => fn(), register: (meta, comp) => { slots[meta.id || meta.name] = comp; } },
+    connection: {
+      rpc: {
+        call: async (_u, method, body) => {
+          const ep = String(method || '').replace(/^meeting-workspace\//, '');
+          if (ep === 'list') return { ok: true, value: [] };
+          if (ep === 'settings') {
+            return {
+              ok: true,
+              value: {
+                settings: { asrProvider: 'sensevoice-local', allowAudioUpload: false, allowTranscriptUpload: false, keyPeople: [], glossaryText: '', templates: [], teamsReminder: false },
+                asrProviders: [],
+                models: [],
+              },
+            };
+          }
+          if (ep === 'status') return { ok: true, value: speechState };
+          if (ep === 'prepare') {
+            prepareCalls.push(body);
+            speechState = body?.localPath
+              ? { phase: 'ready', supported: true, source: 'plugin', percent: 100 }
+              : { phase: 'downloading', supported: true, source: 'plugin', percent: 40, downloadedBytes: 96 * 1048576, totalBytes: 240 * 1048576, started: true };
+            return { ok: true, value: speechState };
+          }
+          if (ep === 'cancel_prepare') {
+            cancelCalls++;
+            speechState = { phase: 'cancelled', supported: true, source: 'plugin' };
+            return { ok: true, value: speechState };
+          }
+          if (ep === 'teams_status') return { ok: true, value: { enabled: false, supported: false, prompt: null } };
+          return { ok: true, value: {} };
+        },
+      },
+    },
+  });
+
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    if (node.children) findAll(node.children, pred, out);
+    return out;
+  };
+  const expand = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...node.props, children: node.children }));
+    return { ...node, children: node.children ? node.children.map(expand) : [] };
+  };
+  const byText = (tree, txt) => findAll(tree, (n) => n.type === 'button' && (n.props?.['aria-label'] === txt || JSON.stringify(n.children).includes(txt)));
+  const renderMain = () => { activeHooks = rootHooks; rootHooks.reset(); return expand(slots.main()); };
+
+  try {
+    let tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    byText(tree, '设置')[0].props.onClick();
+    tree = renderMain();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+
+    assert.equal(byText(tree, '下载本机转写模型（~230 MB）').length > 0, true, 'Windows plugin-managed ASR shows download button');
+    byText(tree, '下载本机转写模型（~230 MB）')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.ok(JSON.stringify(tree).includes('96.0 / 240 MB'), 'downloading state displays MB progress');
+    assert.equal(byText(tree, '取消下载').length > 0, true, 'downloading state shows cancel button');
+
+    await byText(tree, '取消下载')[0].props.onClick();
+    tree = renderMain();
+    assert.equal(cancelCalls, 1, 'cancel button invokes cancel_prepare RPC');
+    assert.equal(byText(tree, '重试下载本机模型').length > 0, true, 'cancelled state shows 重试下载本机模型');
+
+    const localInput = findAll(tree, (n) => n.type === 'input' && String(n.props?.placeholder || '').includes('sensevoice-local'))[0];
+    localInput.props.onChange({ currentTarget: { value: 'C:\\models\\sensevoice-local' } });
+    tree = renderMain();
+    byText(tree, '从本地路径导入')[0].props.onClick();
+    await new Promise((r) => setTimeout(r, 30));
+    tree = renderMain();
+    assert.equal(prepareCalls.at(-1).localPath, 'C:\\models\\sensevoice-local');
+    assert.ok(JSON.stringify(tree).includes('本机转写已就绪'), 'localPath import reaches ready');
+  } finally {
+    try { overlayHooks.cleanup(); } catch {}
+    try { rootHooks.cleanup(); } catch {}
+    for (const c of ctxCleanups) { try { c(); } catch {} }
+    for (const id of timers) clearTimeout(id);
+    for (const id of intervals) clearInterval(id);
+  }
+});

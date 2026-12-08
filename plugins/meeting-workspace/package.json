@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "host-engine.js",
+    "local-asr.js",
     "media-engine.js",
     "workflow.js",
     "client.js",
