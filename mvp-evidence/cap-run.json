@@ -1,0 +1,17 @@
+{
+  "scope": "CAP-P3/C2/C3 (isolated host, official binary)",
+  "status": "fail",
+  "steps": {
+    "workspace": {
+      "visible": true
+    },
+    "recordingStarted": {
+      "ok": true
+    },
+    "capsuleSpawned": {
+      "pid": null,
+      "count": 0
+    }
+  },
+  "notCovered": []
+}
