@@ -38,3 +38,19 @@ Evidence-generator defect fixed during the handoff: the ASR scripts wrote their 
   - `python3 scripts/run_gate.py run --run-id macos-review-hardening`: PASS (`complete: true`, 14 Python tests OK, `treeDigest: 2e9fc7ababec624fa1cbd62e44de59e8dc4ad02ff9e580d855f25b43570e9c3f`).
   - `openspec validate --changes --strict`: 2 passed, 0 failed (`windows-native-floating-capsule`, `windows-text-mvp`).
   - **Pending on Windows**: `MeetingFloatingCapsule*.cs` compilation (`csc.exe`), `node scripts/windows-capsule-smoke.mjs`, `node scripts/windows-asr-real-run.mjs`, `node scripts/windows-asr-ab-lock.mjs`, and real DSH Desktop E2E per `docs/WINDOWS-E2E-TEST-CASES.md`.
+
+## Windows E2E Run A/B/C (on `574714d`, ref `origin/e2e/574714d-glm-run-c-report` / `a943513`) & Defect Fixes
+- **Verified on Windows 11 + Chrome 158 + isolated DSH host (`574714d`, plugin v0.2.8)**:
+  - Layer 1 offline `node --test` (with FFmpeg 9.1): 87/87 passed, 0 failed, 0 skipped.
+  - **Run A (real AMI audio -> local SenseVoice ASR -> privacy boundary -> 00:10 evidence seek & private WAV playback)**: PASS (via `.gate/e2e-wav-run.mjs` wrapper).
+  - **Run B (real LLM calls)**: `codex` hit `QUOTA`; `deepseek-account` hit `max-tokens` (5/6) and 1x `ERR_MISSING_EVIDENCE` fail-closed rejection (verifying R-FACT-03).
+  - **Run C (`glm-5.3-flash` via isolated `cordis.patch.yml` `llm-pi-ai` / `zai-glm`)**:
+    - **C-1**: real AMI 60s kickoff audio -> local SenseVoice ASR -> `glm-5.3-flash` `ready` on attempt 1 (honest empty: 0 decisions/actions) -> `meeting_guard.py validate-artifact` PASS -> Mode A 00:10 evidence seek & private WAV playback PASS.
+    - **C-2 (v1/v2)**: `tests/golden/requirements_review_transcript.txt` -> `glm-5.3-flash` `ready` -> `meeting_guard.py validate-artifact` PASS x2 -> review (0->1) -> handoff composer PASS (via `.gate/e2e-run-c2.mjs` wrapper).
+- **Defects fixed after Run A/B/C**:
+  - **D1** (`plugins/meeting-workspace/client.js`): Added `controls: true, inert: '', 'aria-hidden': true` to `<audio className="mw-audio-hidden">` so Chrome UA `audio:not([controls]){display:none!important}` no longer hides the 1x1 automation audio element from Playwright `visible` checks while keeping UA Shadow DOM controls out of keyboard Tab order and AT tree; updated `tests/meeting-ui-overlay.test.mjs`.
+  - **D3 & D3b** (`scripts/ui-workspace-e2e.mjs`): Replaced invalid chained `minutes.locator('.mw-minutes > section')` with `workspace.locator('.mw-minutes > section')`; replaced unsupported `waitFor({state:'checked'/'unchecked'})` with `waitChecked()` re-locating by `reviewLabel` / `excludedStatement`; waited for Settings ASR status line before checking readiness and matched Windows plugin-managed ASR download/retry labels without re-triggering `重新下载本机模型`.
+  - **D2** (deferred, route-specific): `deepseek-account` reasoning models can exhaust the `8192` output cap in `host-engine.js`; `glm-5.3-flash` passed 3/3 without truncation. Left `8192` unchanged to avoid shrinking usable input context on 32K models; if DeepSeek reasoning support is needed later, address via reasoning-budget / continuation design.
+- **Still pending before release/archive**:
+  - Re-run `scripts/ui-workspace-e2e.mjs` directly on Windows to confirm D1/D3/D3b fixes without wrapper workarounds.
+  - Re-run Windows native capsule verification (`MeetingFloatingCapsule*.cs` compile, `windows-capsule-smoke.mjs`, `windows-asr-real-run.mjs`, `windows-asr-ab-lock.mjs`, and `CAP-P3/N3/C2/C3/U1/U2` on `574714d`+).

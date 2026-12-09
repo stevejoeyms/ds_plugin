@@ -2178,7 +2178,7 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'mw-scrub-fill', style: { width: pct + '%' } }),
                   h('span', { className: 'mw-scrub-thumb', style: { left: pct + '%' }, 'aria-hidden': true }))),
               h('span', { className: 'mw-clock mw-muted' }, clock(time) + ' / ' + (duration > 0 ? clock(duration) : '00:00'))),
-            h('audio', { key: url, preload: 'metadata', ref: audio, src: url, 'aria-label': '播放原声', className: 'mw-audio-hidden',
+            h('audio', { key: url, preload: 'metadata', ref: audio, src: url, controls: true, inert: '', 'aria-hidden': true, 'aria-label': '播放原声', className: 'mw-audio-hidden',
               onLoadedMetadata: () => { if (audio.current) setDuration(audio.current.duration || 0); position(offset.current); },
               onTimeUpdate: () => { if (audio.current) setTime(audio.current.currentTime || 0); },
               onPlay: () => setPlaying(true), onPause: () => setPlaying(false), onEnded: () => setPlaying(false),

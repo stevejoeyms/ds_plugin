@@ -108,7 +108,7 @@ test('client.js aligns cross-page fixed overlay, in-app confirm modal, 3-state U
   assert.match(source, /关键人与术语表/, 'Settings must include 4 minimalist tabs');
   assert.ok(!source.includes('mw-review-card'), 'Heavy review card box should be replaced by minimal bar');
   assert.match(source, /className: 'mw-scrub-bar'/, 'Playback must render custom scrub bar');
-  assert.match(source, /'aria-label': '播放原声',\s*className: 'mw-audio-hidden'/, 'Hidden audio must preserve aria-label for E2E');
+  assert.match(source, /h\('audio', \{[^}]*controls: true,[^}]*'aria-label': '播放原声',\s*className: 'mw-audio-hidden'/, 'Hidden audio must set controls: true and preserve aria-label for Chrome/Playwright visibility');
   assert.match(source, /\.mw-audio-hidden\{position:absolute;width:1px;height:1px;opacity:0;/, 'Hidden audio must keep non-zero box for Playwright visibility');
   assert.match(source, /new ClipboardItem\(/, 'Rich-text HTML+Plain copy must use ClipboardItem');
   assert.match(source, /event\.altKey && \(event\.key === 'n' \|\| event\.key === 'N'\)/, 'Overlay must support Alt+N hotkey');

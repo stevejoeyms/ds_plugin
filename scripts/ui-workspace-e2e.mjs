@@ -60,9 +60,14 @@ try {
 
   if (wav) {
     await page.getByRole('button',{name:'设置',exact:true}).click();
-    const prepare=page.getByRole('button',{name:'准备本机转写模型',exact:true});
-    await prepare.click();
-    await page.getByText(/本机转写已就绪|本机转写状态：就绪/).first().waitFor({timeout:120000});
+    await page.getByText(/本机转写状态：/).first().waitFor({state:'visible',timeout:15000});
+    if (!await page.getByText(/本机转写已就绪|本机转写状态：就绪/).first().isVisible().catch(() => false)) {
+      if (!await page.getByRole('button',{name:/^(正在下载本机模型…|正在准备本机模型…)$/}).isVisible().catch(() => false)) {
+        const prepare=page.getByRole('button',{name:/^(准备本机转写模型|下载本机转写模型（~230 MB）|重试下载本机模型|重试准备本机模型)$/});
+        await prepare.click();
+      }
+      await page.getByText(/本机转写已就绪|本机转写状态：就绪/).first().waitFor({timeout:120000});
+    }
     await page.getByRole('button',{name:'返回会议助手',exact:true}).click();
   }
   if (optIn) {
@@ -186,9 +191,8 @@ try {
   } else {
   // Use the actual first eligible decision and a distinct actionable item from the rendered minutes.
   await workspace.getByRole('tab', { name: '会议纪要', exact: true }).click();
-  const minutes=workspace.locator('.mw-minutes');
-  const decisionSection=minutes.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'决策',exact:true})});
-  const actionSection=minutes.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'行动项',exact:true})});
+  const decisionSection=workspace.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'决策',exact:true})});
+  const actionSection=workspace.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'行动项',exact:true})});
   const review=decisionSection.locator('ul > li > label > input[type="checkbox"][aria-label^="审核："]:enabled:not(:checked)').first();
   const reviewLabel=await review.getAttribute('aria-label');
   const approvedStatement=reviewLabel?.replace(/^审核：/,'').trim();
@@ -197,10 +201,19 @@ try {
   let excludedStatement='';
   for(let i=0;i<await actions.count();i++){const candidate=actions.nth(i);const label=(await candidate.getAttribute('aria-label'))?.replace(/^审核：/,'').trim()??'';if(label&&label!==approvedStatement&&!approvedStatement.includes(label)&&!label.includes(approvedStatement)){excludedStatement=label;break;}}
   if(!excludedStatement)throw new Error('No distinct unchecked action item is available.');
+  const waitChecked = async (locator, expected) => {
+    await locator.waitFor({ state: 'attached', timeout: 15000 });
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      if ((await locator.isChecked()) === expected) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error(`Expected checkbox checked=${expected}`);
+  };
   await review.check();
-  await review.waitFor({state:'checked'});
+  await waitChecked(decisionSection.getByRole('checkbox',{name:reviewLabel,exact:true}).first(), true);
   await actions.evaluateAll((items)=>{for(const item of items){const phrase=item.getAttribute('aria-label')?.replace(/^审核：/,'').trim();if(phrase&&phrase!==item.closest('li')?.querySelector('input:checked')?.getAttribute('aria-label')?.replace(/^审核：/,'').trim())break;}});
-  await actionSection.getByRole('checkbox',{name:'审核：'+excludedStatement,exact:true}).waitFor({state:'unchecked'});
+  await waitChecked(actionSection.getByRole('checkbox',{name:'审核：'+excludedStatement,exact:true}).first(), false);
   await page.getByText('已保存审核结果。', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
   await page.getByText(/已审核\s*1\s*\//).waitFor({ state: 'visible', timeout: 15000 });
   const details = workspace.getByRole('region', { name: '会议详情' });
