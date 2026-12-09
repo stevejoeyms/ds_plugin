@@ -54,3 +54,20 @@ Evidence-generator defect fixed during the handoff: the ASR scripts wrote their 
 - **Still pending before release/archive**:
   - Re-run `scripts/ui-workspace-e2e.mjs` directly on Windows to confirm D1/D3/D3b fixes without wrapper workarounds.
   - Re-run Windows native capsule verification (`MeetingFloatingCapsule*.cs` compile, `windows-capsule-smoke.mjs`, `windows-asr-real-run.mjs`, `windows-asr-ab-lock.mjs`, and `CAP-P3/N3/C2/C3/U1/U2` on `574714d`+).
+
+## Windows Closure Run on `3d405a1` & Blind-Review Triage (2026-12-09)
+- **Source**: `origin/e2e/3d405a1-closure-results` (`8c58cf2`) + `mvp-evidence/windows-e2e-closure-report-2026-12-09.md`.
+- **Verified on Windows 11 Pro (build 26300, 120 DPI, FFmpeg 9.1, Chrome 158, isolated `DeepSeek Harness.exe` `--profile e2e`)**:
+  - `MeetingFloatingCapsule*.cs` compiled with `csc.exe /target:winexe /optimize+ /warnaserror+` (0 warnings/errors); `node scripts/windows-capsule-smoke.mjs --run` PASS.
+  - `node scripts/windows-asr-real-run.mjs` PASS (`mvp-evidence/windows-asr-real-run.json`, asset `512bc1ad…`, 4211 ms, 4/4 keywords).
+  - `node scripts/windows-asr-ab-lock.mjs` PASS (`mvp-evidence/windows-asr-ab-lock.json`, A→B version lock, interrupted resume on A, legacy checkpoint rejected).
+  - Original `scripts/ui-workspace-e2e.mjs` (no wrapper scripts): mode1 (`--wav --text-only-no-provider`) PASS on first run (D1 verified, `mvp-evidence/workspace-local-audio.png`); mode2 (`--setup-opt-in`) PASS on run 2 (D3/D3b verified) after normalizing CRLF evidence lookup in `plugins/meeting-workspace/workflow.js` and adding bounded `--summary-timeout-ms` wait in `scripts/ui-workspace-e2e.mjs`.
+  - Full Windows `node --test` (with FFmpeg 9.1): 88 passed, 0 failed, 0 skipped.
+- **Independent Read-Only Blind Review & Hardening on `main`**:
+  - **Rejected `56c152c` (P0)**: The closure branch's `case 0x001C:` handler in `MeetingFloatingCapsule.Window.cs` handled `WM_ACTIVATEAPP` (whose `lParam` is `dwThreadId`, not `HWND`) rather than `WM_ACTIVATE` (`0x0006`, whose `lParam` is also `NULL` across processes), and `--uia-disposable-vm` never tested cross-process activation recovery. `56c152c` was **not merged** into `main`.
+  - **Hardened `workflow.js` & `tests/meeting-workflow.test.mjs`**: Normalized `quote` and `note.text` line endings alongside `comparable`/`segmentComparable` in `evidenceFor()` while keeping stored/returned `transcript` and `evidence_quote` byte-identical; added single-pass, progressive-chunk, and `user_note` CRLF/LF regression tests.
+  - **Hardened `scripts/ui-workspace-e2e.mjs`**: Validated `--summary-timeout-ms` (> 0 finite number) and inspected `.mw-error-card` instead of matching header `处理失败` status text.
+- **Remaining pending before OpenSpec archive / release**:
+  - Implement and Windows-verify real cross-process foreground guard (`WM_ACTIVATE` `0x0006` / foreground tracking) + cross-process activation test in `windows-capsule-smoke.mjs` (Task `1.2`).
+  - Run `CAP-P3/N3/C2/C3/U1/U2` inside an isolated real installed Desktop shell (`profileName === 'desktop'`, no competing GUI instance), plus Teams/PPT focus, Chinese IME, and mixed-DPI checks (Tasks `1.4`, `3.3`, `3.4`).
+  - Residual D2 (`deepseek-account` reasoning `max-tokens` / multi-line quote) remains route-specific and deferred.

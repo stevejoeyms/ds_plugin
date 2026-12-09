@@ -90,6 +90,8 @@ function indexTranscript(transcript) {
   return markers;
 }
 
+const normalizeLineEndings = (value) => value.replace(/\r\n?/g, '\n');
+
 function evidenceFor(item, transcript, markers, notes = []) {
   const { evidence_timestamp: stamp, evidence_quote: rawQuote, evidence_source: rawSource } = item;
   const source = rawSource === undefined ? 'transcript' : rawSource;
@@ -101,7 +103,8 @@ function evidenceFor(item, transcript, markers, notes = []) {
       fail('ERR_MISSING_EVIDENCE', '手记证据必须存在有效会中手记、合法时间戳及逐字引用。');
     }
     const quote = rawQuote.trim();
-    const found = notes.some((note) => typeof note?.text === 'string' && note.text.includes(quote));
+    const normalizedQuote = normalizeLineEndings(quote);
+    const found = notes.some((note) => typeof note?.text === 'string' && normalizeLineEndings(note.text).includes(normalizedQuote));
     if (!found) fail('ERR_MISSING_EVIDENCE', '手记引用无法在会中手记中定位：' + stamp);
     return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'user_note' };
   }
@@ -109,10 +112,11 @@ function evidenceFor(item, transcript, markers, notes = []) {
     fail('ERR_MISSING_EVIDENCE', '必须提供实际行首时间戳及可定位的逐字原文。');
   }
   const quote = rawQuote.trim();
+  const normalizedQuote = normalizeLineEndings(quote);
   const [start, end = start] = stamp.split('-').map(stampSeconds);
   const found = start <= end && markers.some((first, i) => first.seconds === start &&
     markers.some((last, j) => j >= i && last.seconds === end &&
-      transcript.slice(first.offset, markers[j + 1]?.offset ?? transcript.length).includes(quote)));
+      transcript.slice(first.offset, markers[j + 1]?.offset ?? transcript.length).includes(normalizedQuote)));
   if (!found) fail('ERR_MISSING_EVIDENCE', '原文时间戳、范围顺序或引用无法定位：' + stamp);
   return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'transcript' };
 }
@@ -287,7 +291,10 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   }
   if (!isText(meetingId)) fail('ERR_SCHEMA_VIOLATION', 'meetingId 必须为非空字符串。');
   if (typeof generate !== 'function') throw new TypeError('generate 必须是函数。');
-  const markers = indexTranscript(transcript);
+  // Windows imports keep CRLF while models answer with LF; locate evidence against LF-normalized copies
+  // while keeping stored/returned transcript and quotes byte-identical.
+  const comparable = normalizeLineEndings(transcript);
+  const markers = indexTranscript(comparable);
   const cleanNotes = Array.isArray(notes) ? notes.filter((n) => isObject(n) && isText(n.id) && isText(n.text)) : [];
   const formattedNotes = cleanNotes.map((n) => ({
     id: n.id,
@@ -308,7 +315,8 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
     const segments = splitTranscript(transcript).filter((seg) => /[\p{L}\p{N}]/u.test(seg));
     const parts = [];
     for (const segment of segments) {
-      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segment, indexTranscript(segment), { notes: formattedNotes }));
+      const segmentComparable = normalizeLineEndings(segment);
+      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segmentComparable, indexTranscript(segmentComparable), { notes: formattedNotes }));
       if (parts.length > checkpoint.length) await saveCheckpoint(parts);
       if (typeof onProgress === 'function') await onProgress({ completed: parts.length, total: segments.length });
     }
@@ -324,7 +332,7 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   } else {
     model = await extract(transcript);
   }
-  const artifact = buildArtifact(model, meetingId, transcript, markers, {
+  const artifact = buildArtifact(model, meetingId, comparable, markers, {
     notes: formattedNotes,
     userSpeakerMap,
     templateId,

@@ -1,0 +1,19 @@
+{
+  "scope": "real A->B asset lock (plugin manager + host-engine)",
+  "status": "pass",
+  "assetA": "512bc1ad3eaf2043fa4668aa0ff3399847db82b8e5d283ac1e80a25e77d61b8a",
+  "lockedCheckpoint": {
+    "version": 2,
+    "assetId": "512bc1ad3eaf2043fa4668aa0ff3399847db82b8e5d283ac1e80a25e77d61b8a",
+    "next": 1,
+    "total": 4
+  },
+  "assetB": "f826cb25422f3b2c5b73957e0f6c17439d182f7ae0573547570687789c038cd9",
+  "currentAfterB": "f826cb25422f3b2c5b73957e0f6c17439d182f7ae0573547570687789c038cd9",
+  "resumedLines": 4,
+  "newJobAsset": "f826cb25422f3b2c5b73957e0f6c17439d182f7ae0573547570687789c038cd9",
+  "freshLines": 4,
+  "oldVersionStillUsable": true,
+  "legacyRejected": true,
+  "legacyMessage": "本机转写检查点缺少可信模型版本，请重新开始转写。"
+}

@@ -191,6 +191,23 @@ try {
   } else {
   // Use the actual first eligible decision and a distinct actionable item from the rendered minutes.
   await workspace.getByRole('tab', { name: '会议纪要', exact: true }).click();
+  // Bounded wait for the summary pipeline to reach a terminal state: providers differ
+  // widely in latency, and a hard failure renders .mw-error-card in the detail pane.
+  const rawSummaryTimeout = option('--summary-timeout-ms');
+  const summaryTimeout = rawSummaryTimeout === undefined ? 300000 : Number(rawSummaryTimeout);
+  if (!Number.isFinite(summaryTimeout) || summaryTimeout <= 0) {
+    throw new Error('Invalid --summary-timeout-ms value: ' + rawSummaryTimeout);
+  }
+  await page.waitForFunction(() => {
+    const detail = document.querySelector('[data-meeting-workspace] [aria-label="会议详情"]');
+    if (!detail) return false;
+    return !!detail.querySelector('.mw-minutes > section') || !!detail.querySelector('.mw-error-card');
+  }, null, { timeout: summaryTimeout });
+  const errorCard = workspace.getByRole('region', { name: '会议详情' }).locator('.mw-error-card').first();
+  if (await errorCard.isVisible().catch(() => false)) {
+    const failText = ((await errorCard.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim();
+    throw new Error('Summary pipeline failed before minutes rendered: ' + failText.slice(0, 200));
+  }
   const decisionSection=workspace.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'决策',exact:true})});
   const actionSection=workspace.locator('.mw-minutes > section').filter({has:page.getByRole('heading',{level:2,name:'行动项',exact:true})});
   const review=decisionSection.locator('ul > li > label > input[type="checkbox"][aria-label^="审核："]:enabled:not(:checked)').first();

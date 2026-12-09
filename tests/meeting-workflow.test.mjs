@@ -189,3 +189,60 @@ test('aligns user_notes ts schema, evidence_source user_note, and R-FACT-05 guar
     }),
   }), { code: 'ERR_SCHEMA_VIOLATION' });
 });
+
+test('locates multi-line verbatim quotes across CRLF/LF in single-pass, progressive, and user_note paths', async () => {
+  const lfQuote = '确认沿用 cpp 引擎。\n00:10 Speaker B: 由陈宁负责更新 brd，截止日期为2026-12-12。';
+  const crlfQuote = lfQuote.replace(/\n/g, '\r\n');
+  const noteText = '补充说明：\r\n由陈宁负责更新 brd';
+  const baseNotes = [{ id: 'note-crlf', tsMs: 65000, text: noteText }];
+
+  for (const quote of [lfQuote, crlfQuote]) {
+    const result = await buildWorkflow({
+      transcript,
+      meetingId,
+      notes: baseNotes,
+      generate: async () => JSON.stringify({
+        ...model(),
+        decisions: [{ statement: '沿用 cpp 引擎', status: '已确认', evidence_timestamp: '00:05-00:10', evidence_quote: quote }],
+        action_items: [{ task: '更新 brd', owner: '陈宁', deadline: '2026-12-12', status: '待办', evidence_timestamp: '01:05', evidence_quote: '补充说明：\n由陈宁负责更新 brd', evidence_source: 'user_note' }],
+      }),
+    });
+    assert.equal(result.artifact.decisions[0].evidence_timestamp, '00:05-00:10');
+    assert.equal(result.artifact.decisions[0].evidence_quote, quote);
+    assert.equal(result.transcript, transcript);
+  }
+
+  // Progressive chunked path (> 4000 chars)
+  const padBody = '补充讨论背景记录。'.repeat(25);
+  const longTranscript = [
+    transcript,
+    ...Array.from({ length: 16 }, (_, i) => `00:${String(20 + i).padStart(2, '0')} Speaker A: ${padBody}`),
+    '00:40 Speaker A: 确认沿用 cpp 引擎。',
+    '00:45 Speaker B: 由陈宁负责更新 brd，截止日期为2026-12-12。',
+  ].join('\r\n');
+  const progResult = await buildWorkflow({
+    transcript: longTranscript,
+    meetingId,
+    generate: async ({ prompt }) => {
+      if (prompt.includes('00:40 Speaker A')) {
+        return JSON.stringify({
+          ...model(),
+          decisions: [{
+            statement: '沿用 cpp 引擎',
+            status: '已确认',
+            evidence_timestamp: '00:40-00:45',
+            evidence_quote: '确认沿用 cpp 引擎。\n00:45 Speaker B: 由陈宁负责更新 brd，截止日期为2026-12-12。',
+          }],
+          action_items: [],
+        });
+      }
+      return JSON.stringify({
+        ...model(),
+        decisions: [],
+        action_items: prompt.includes('00:10 Speaker B') ? model().action_items : [],
+      });
+    },
+  });
+  assert.equal(progResult.artifact.decisions[0].evidence_timestamp, '00:40-00:45');
+  assert.equal(progResult.transcript, longTranscript);
+});
