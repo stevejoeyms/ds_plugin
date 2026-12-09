@@ -218,7 +218,7 @@ namespace MeetingWorkspace.Native
                 MaxHeight = Math.Max(1, Math.Floor(area.Height / scale));
                 double contentWidth = Math.Max(1, MaxWidth - 24);
                 capPanel.MaxWidth = contentWidth;
-                capPanel.CornerRadius = new CornerRadius(contentWidth < 545 ? 16 : 999);
+                capPanel.CornerRadius = new CornerRadius(14);
                 padPanel.Width = Math.Min(360, contentWidth);
                 promptPanel.Width = Math.Min(316, contentWidth);
                 root.HorizontalAlignment = leftAligned ? HorizontalAlignment.Left : HorizontalAlignment.Right;

@@ -191,16 +191,16 @@ namespace MeetingWorkspace.Native
             signal.Cursor = Cursors.Hand;
             DragFrom(signal, null);
             row.Children.Add(signal);
-            capStart = Control("开始录音", "开始录音", "mic", delegate { OpenPrompt(Prompt.Start); }, Ink, Ink, White, 14);
-            capPause = Control("暂停录音", "暂停", "pause", TogglePause, White, Faint, Ink, 14);
-            capStop = Control("结束录音", "结束录音", "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 14);
-            capNote = Control("记手记", "记手记", "note", delegate { SetMode(Mode.Pad); }, White, Faint, Ink, 14);
-            capOpen = Control("打开会议", "打开会议", "open", delegate { Action("open_meeting"); }, Brushes.Transparent, Brushes.Transparent, Secondary, 14);
+            capStart = Control("开始录音", "开始录音", "mic", delegate { OpenPrompt(Prompt.Start); }, Ink, Ink, White, 8);
+            capPause = Control("暂停录音", "暂停", "pause", TogglePause, White, Faint, Ink, 8);
+            capStop = Control("结束录音", "结束录音", "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 8);
+            capNote = Control("记手记", "记手记", "note", delegate { SetMode(Mode.Pad); }, White, Faint, Ink, 8);
+            capOpen = Control("打开会议", "打开会议", "open", delegate { Action("open_meeting"); }, Brushes.Transparent, Brushes.Transparent, Secondary, 8);
             Visible(capOpen, false); // stock Desktop exposes no safe window-activation bridge yet
-            var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 14, true);
-            var back = Control("收回应用内", "收回", null, RequestClose, White, Faint, Secondary, 14);
+            var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 8, true);
+            var back = Control("收回应用内", "收回", null, RequestClose, White, Faint, Secondary, 8);
             foreach (var b in new[] { capStart, capPause, capStop, capNote, capOpen, collapse, back }) Add(row, b);
-            capPanel = Box(999, WhiteTint, Line, new Thickness(13, 5, 7, 5)); capPanel.Child = row; capPanel.Effect = Shadow(14, 4, .18);
+            capPanel = Box(16, WhiteTint, Line, new Thickness(12, 8, 8, 8)); capPanel.Child = row; capPanel.Effect = Shadow(14, 4, .18);
             SetAccessibleName(capPanel, "录音操作"); root.Children.Add(capPanel);
         }
 
