@@ -324,14 +324,34 @@ namespace MeetingWorkspace.Native
         private static string Shorten(string value, int max)
         { return value == null ? "" : (value.Length <= max ? value : value.Substring(0, max) + "…"); }
         private bool Dirty { get { return editor.Text.Length != 0 || imeNative || imeRouted; } }
-        private bool CanNote { get { return meetingId != null && (status == "recording" || status == "paused") && (draftMeeting == null || draftMeeting == meetingId); } }
+        private bool CanNote { get { return meetingId != null && (status == "recording" || status == "paused" || status == "pausing" || status == "resuming"); } }
         private bool CanPause { get { return meetingId != null && (status == "recording" || status == "paused") && !(status == "recording" && frozen); } }
-        private bool CanStop { get { return meetingId != null && (CanPause || status == "recording" || IsFault); } }
+        private bool CanStop { get { return meetingId != null && (CanPause || status == "recording" || status == "pausing" || status == "resuming" || IsFault); } }
         private bool IsFault { get { return status == "error" || status == "failed" || status == "stale"; } }
+
+        private static string SanitizeNoteText(string raw)
+        {
+            if (String.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (Char.IsHighSurrogate(ch))
+                {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) { sb.Append(ch); sb.Append(raw[++i]); }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(ch)) continue;
+                if ((ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') || ch == 0x7f) continue;
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
 
         private void Action(string action)
         {
-            if (!ready || sessionId == null || pending != null) return;
+            bool preempt = action == "stop" && pending != null && (pending.Action == "pause" || pending.Action == "resume");
+            if (!ready || sessionId == null || (pending != null && !preempt)) return;
             bool legal = (action == "start" && status == "idle" && meetingId == null) ||
                 (action == "pause" && status == "recording" && CanPause) || (action == "resume" && status == "paused" && CanPause) ||
                 (action == "stop" && CanStop) || (action == "note" && CanNote && !imeNative && !imeRouted) ||
@@ -343,7 +363,7 @@ namespace MeetingWorkspace.Native
             if (action == "note")
             {
                 op.Draft = editor.Text;
-                op.Text = op.Draft.Trim();
+                op.Text = SanitizeNoteText(op.Draft).Trim();
                 if (op.Text.Length == 0 || op.Text.Length > NoteLimit) return;
                 payload["text"] = op.Text;
             }
@@ -379,7 +399,7 @@ namespace MeetingWorkspace.Native
 
         private void OpenPrompt(Prompt next)
         {
-            LeaveEditor(true);
+            LeaveEditor(false);
             prompt = next;
             promptMeeting = meetingId;
             promptStatus = status;
@@ -423,6 +443,13 @@ namespace MeetingWorkspace.Native
             {
                 pending.Retried = true;
                 Wire.Send(pending.Frame); // same meeting, bytes and opId after missing ACK
+            }
+            if (pending != null && clock.ElapsedMilliseconds - pending.Sent >= 12000)
+            {
+                var timedOut = pending;
+                pending = null;
+                lastError = timedOut.Action == "note" ? "手记保存超时，草稿已保留。" : "操作超时，请重试。";
+                UpdateSurface();
             }
         }
 

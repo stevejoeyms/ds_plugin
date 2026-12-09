@@ -144,7 +144,7 @@ async function run(uia) {
     const meetingId = 'synthetic-meeting';
     const state = (seq, padOpen) => ({ v: 1, type: 'state', sessionId: runId, seq, meetingId,
       status: 'recording', clockFrozen: false, elapsedMs: 12_000, padOpen,
-      telemetry: { micDb: -21, sysDb: -34, diskFreeMb: 2148 }, notes: [{ text: '合成记录', atMs: 1000 }] });
+      telemetry: { micDb: -21, sysDb: -34, diskFreeMb: 2148 }, notes: [{ id: 'smoke-note-1', text: '合成记录', tsMs: 1000 }] });
 
     const helper = start(exe, placement);
     await helper.frame('ready');

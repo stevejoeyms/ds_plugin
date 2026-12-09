@@ -187,7 +187,11 @@ export function createFloatingOverlay({
       } catch { retire(session, 'failed', failure.state); }
       return;
     }
-    if (phase !== 'ready' || msg.type !== 'action' || !validAction(msg)) return;
+    if (phase !== 'ready' || msg.type !== 'action') return;
+    if (!validAction(msg)) {
+      if (msg.sessionId === session.id && id(msg.opId)) sendAck(session, msg.opId, false, failure.action);
+      return;
+    }
     const { action, meetingId, opId, text } = msg;
     if (msg.sessionId !== session.id) { sendAck(session, opId, false, failure.session); return; }
     const signature = JSON.stringify([meetingId, action, text]);
@@ -221,7 +225,11 @@ export function createFloatingOverlay({
   async function launch(session) {
     try {
       if (!isCurrent(session)) { finish(session); return; }
+      session.launchTimer = setTimeout(() => retire(session, 'failed', failure.timeout), launchTimeoutMs);
+      session.launchTimer.unref?.();
       const child = await startChild({ dataDir, signal: session.controller.signal, profileName });
+      clearTimeout(session.launchTimer);
+      session.launchTimer = undefined;
       if (!child?.on) throw Error('Missing desktop overlay child');
       session.child = child;
       const onExit = () => { retire(session, 'failed', failure.connection); finish(session); };

@@ -248,8 +248,9 @@ export function createMeetingService(ctx,root,life,deps={}) {
         const resolvedExtProto = config.asrProvider === 'external-api'
           ? resolveExternalAsrProtocol(config.externalAsrBaseUrl, config.externalAsrModel, config.externalAsrProtocol)
           : '';
+        const hasPinnedPluginCheckpoint = row.asrCheckpoint?.version === 2 && typeof row.asrCheckpoint?.assetId === 'string';
         const localLocation = config.asrProvider === 'sensevoice-local'
-          && !ctx?.get?.('speechToText')?.snapshot?.()?.providers?.some(p => p.id === 'sensevoice-local')
+          && (hasPinnedPluginCheckpoint || !ctx?.get?.('speechToText')?.snapshot?.()?.providers?.some(p => p.id === 'sensevoice-local'))
           && deps.localAsr?.supported ? 'plugin-local' : 'host-local';
         const route=JSON.stringify([config.asrProvider,localLocation,config.mixTracks,normalizeExternalAsrUrl(config.externalAsrBaseUrl),config.externalAsrModel.trim(),resolvedExtProto]);
         const transcript = await asr(ctx,{tracks,settings:config,localAsr:deps.localAsr,checkpoint:row.asrRoute===route?row.asrCheckpoint:undefined,saveCheckpoint: checkpoint=>store.change(id,r=>{r.asrCheckpoint=checkpoint;r.asrRoute=route;})},signal);

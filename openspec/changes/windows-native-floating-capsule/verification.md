@@ -20,3 +20,21 @@
 Cross-cutting fix recorded in `mvp-evidence/windows-capsule-asr-2026-12-09.md`: concurrent reads of `meeting.json` made the Windows atomic rename fail with `EPERM` (152/300 writes under an aggressive reader; 0 after serializing reads and extending the retry). This affected real recordings because the capsule polls every 500 ms.
 
 Evidence-generator defect fixed during the handoff: the ASR scripts wrote their JSON before assigning `status`, so the two files recorded `"status": "fail"` despite successful runs. The scripts now compute the status first; both were re-run and pass, with the same transcript SHA-256 (`881b4a48…7f58`).
+
+## Post-review hardening & UI/UX + REQ-MS-14 alignment (macOS gate, pending Windows re-run)
+- **WPF UI/UX & Windows interaction fixes** (`native/MeetingFloatingCapsule*.cs`):
+  - Fixed P0 self-cancelling Stop/Return confirmation prompt when `editor` has focus (`OpenPrompt` calls `LeaveEditor(false)` and `padStop`/`padReturn` pass `keepFocus: true` so `SetForegroundWindow` doesn't fire `Deactivated` / foreground mismatch).
+  - Fixed P1 `pausing`/`resuming` transitions showing `"待命"` and hiding clock/meters/stop preemption; fixed `Prompt.Start` button color (`Ink` `#14171f` vs `Red` `#e11d48`); fixed 12s `pending` timeout + client-side control-char/surrogate sanitization so `pending` cannot permanently wedge the capsule.
+  - Aligned P2 minimalist UI/UX: hid `diskBadge` when healthy (`>= 500 MB`) with `<150 MB`/`<500 MB` thresholds; kept non-fatal `warning` out of orb `"!"` alert; aligned `capPanel` `CornerRadius(16)` + idle `HorizontalAlignment`; added horizontal `ScrollViewer` on `capPanel` for narrow high-DPI screens; added notepad placeholder, `ContextMenu` focus guard, and stale-draft editability.
+- **Protocol, Client & Service fixes** (`floating-overlay.js`, `client.js`, `service.js`):
+  - Returned negative `ack` for identifiable invalid actions instead of silently dropping; armed `launchTimeoutMs` before `startChild()`.
+  - Fixed `client.js` unclosable `native_overlay` error banner (transition-only `setPipNotice`), stopped 1s poll when `supported === false`, mapped `execution` in `SPEECH_REASON_LABELS`, preserved `Notes` draft across `nativeReady` mount/unmount, and rendered `renderConfirmModal()` in `nativeReady` mode.
+  - Preserved `plugin-local` routing in `service.js` when resuming a meeting with a `v2` `assetId` checkpoint.
+- **Local ASR & Download fixes** (`local-asr.js`):
+  - Restored `DEFAULT_MODELSCOPE_BASE` + `ghfast.top` mirror fallback in `obtain()` while keeping model and GitHub CLI sources independent.
+  - Fixed cancel -> immediate retry returning `phase: 'preparing'` instead of `'cancelled'`; quarantined damaged version directories during `publish()` so UI re-download repairs them; classified `tar` timeouts (`timeout`), corrupted archives (`integrity`), and missing adjacent `model.int8.onnx`/`tokens.txt` (`integrity`); added startup `.staging-*`/`chunk-*.wav` cleanup and stat-cached `verifyVersion()` during chunked `transcribe()`.
+- **Checks run on macOS after final edit**:
+  - `node --test`: 87 tests, 85 passed, 0 failed, 2 skipped (`ffmpeg not installed`, `Requires Windows desktop TTS`).
+  - `python3 scripts/run_gate.py run --run-id macos-review-hardening`: PASS (`complete: true`, 14 Python tests OK, `treeDigest: 2e9fc7ababec624fa1cbd62e44de59e8dc4ad02ff9e580d855f25b43570e9c3f`).
+  - `openspec validate --changes --strict`: 2 passed, 0 failed (`windows-native-floating-capsule`, `windows-text-mvp`).
+  - **Pending on Windows**: `MeetingFloatingCapsule*.cs` compilation (`csc.exe`), `node scripts/windows-capsule-smoke.mjs`, `node scripts/windows-asr-real-run.mjs`, `node scripts/windows-asr-ab-lock.mjs`, and real DSH Desktop E2E per `docs/WINDOWS-E2E-TEST-CASES.md`.

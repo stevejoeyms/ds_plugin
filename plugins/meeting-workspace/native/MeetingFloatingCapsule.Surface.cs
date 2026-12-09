@@ -26,7 +26,7 @@ namespace MeetingWorkspace.Native
         { var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); b.Freeze(); return b; }
         private static readonly FontFamily Mono = new FontFamily("Consolas");
         private Border orb, capPanel, padPanel, warningPanel, promptPanel, orbNote, diskBadge, editorBorder;
-        private TextBlock orbClock, capClock, padClock, capStatus, warningText, diskText, promptText, editorHint;
+        private TextBlock orbClock, capClock, padClock, capStatus, warningText, diskText, promptText, editorHint, editorPlaceholder;
         private FrameworkElement orbFigure;
         private Ellipse capDot, padDot;
         private StackPanel root, capMeters, padMeters, notesList, orbFace;
@@ -94,7 +94,7 @@ namespace MeetingWorkspace.Native
             }
             button.Content = r;
         }
-        private Button Control(string accessibility, string label, string icon, Action hit, Brush bg, Brush stroke, Brush text, int radius, bool compact = false)
+        private Button Control(string accessibility, string label, string icon, Action hit, Brush bg, Brush stroke, Brush text, int radius, bool compact = false, bool keepFocus = false)
         {
             var b = new Button { Focusable = false, IsTabStop = false, Cursor = Cursors.Hand, Height = compact ? 26 : 28, MinWidth = compact ? 26 : 0,
                 Padding = new Thickness(compact ? 0 : 9, 0, compact ? 0 : 9, 0), Background = bg, BorderBrush = stroke, BorderThickness = new Thickness(1),
@@ -112,14 +112,34 @@ namespace MeetingWorkspace.Native
             presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
             factory.AppendChild(presenter);
             var template = new ControlTemplate(typeof(Button)) { VisualTree = factory };
-            var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
-            hover.Setters.Add(new Setter(Border.BackgroundProperty, bg == Red ? ColorBrush("#be123c") : bg == RedTint ? ColorBrush("#ffe4e6") : bg == Accent ? ColorBrush("#3b58ee") : Wash, "chrome"));
-            template.Triggers.Add(hover);
+            var hoverRed = new MultiTrigger();
+            hoverRed.Conditions.Add(new Condition(IsMouseOverProperty, true));
+            hoverRed.Conditions.Add(new Condition(BackgroundProperty, Red));
+            hoverRed.Setters.Add(new Setter(Border.BackgroundProperty, ColorBrush("#be123c"), "chrome"));
+            var hoverInk = new MultiTrigger();
+            hoverInk.Conditions.Add(new Condition(IsMouseOverProperty, true));
+            hoverInk.Conditions.Add(new Condition(BackgroundProperty, Ink));
+            hoverInk.Setters.Add(new Setter(Border.BackgroundProperty, ColorBrush("#272c38"), "chrome"));
+            var hoverRedTint = new MultiTrigger();
+            hoverRedTint.Conditions.Add(new Condition(IsMouseOverProperty, true));
+            hoverRedTint.Conditions.Add(new Condition(BackgroundProperty, RedTint));
+            hoverRedTint.Setters.Add(new Setter(Border.BackgroundProperty, ColorBrush("#ffe4e6"), "chrome"));
+            var hoverAccent = new MultiTrigger();
+            hoverAccent.Conditions.Add(new Condition(IsMouseOverProperty, true));
+            hoverAccent.Conditions.Add(new Condition(BackgroundProperty, Accent));
+            hoverAccent.Setters.Add(new Setter(Border.BackgroundProperty, ColorBrush("#3b58ee"), "chrome"));
+            var hoverDefault = new Trigger { Property = IsMouseOverProperty, Value = true };
+            hoverDefault.Setters.Add(new Setter(Border.BackgroundProperty, Wash, "chrome"));
+            template.Triggers.Add(hoverDefault);
+            template.Triggers.Add(hoverRedTint);
+            template.Triggers.Add(hoverAccent);
+            template.Triggers.Add(hoverInk);
+            template.Triggers.Add(hoverRed);
             var disabled = new Trigger { Property = IsEnabledProperty, Value = false };
             disabled.Setters.Add(new Setter(OpacityProperty, .52)); template.Triggers.Add(disabled);
             b.Template = template;
             ButtonContent(b, accessibility, label, icon);
-            b.Click += delegate { LeaveEditor(true); hit(); };
+            b.Click += delegate { if (!keepFocus) LeaveEditor(true); hit(); };
             return b;
         }
         private static System.Windows.Data.Binding TemplateBinding(DependencyProperty property)
@@ -152,7 +172,7 @@ namespace MeetingWorkspace.Native
             promptText = Label("", 12, Ink); promptText.TextWrapping = TextWrapping.Wrap; p.Children.Add(promptText);
             var controls = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
             cancel = Control("取消", "取消", null, CancelPrompt, White, Faint, Ink, 8);
-            returnSave = Control("保存草稿后收回", "保存草稿", "send", delegate { CancelPrompt(); Action("note"); }, Accent, Accent, White, 8);
+            returnSave = Control("保存草稿", "保存草稿", "send", delegate { CancelPrompt(); Action("note"); }, Accent, Accent, White, 8);
             primary = Control("结束录音", "结束录音", null, ConfirmPrompt, Red, Red, White, 8);
             controls.Children.Add(cancel); Add(controls, returnSave, 6); Add(controls, primary, 6); p.Children.Add(controls);
             promptPanel = Box(14, WhiteTint, Line, new Thickness(12, 9, 12, 9));
@@ -200,7 +220,8 @@ namespace MeetingWorkspace.Native
             var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 8, true);
             var back = Control("收回应用内", "收回", null, RequestClose, White, Faint, Secondary, 8);
             foreach (var b in new[] { capStart, capPause, capStop, capNote, capOpen, collapse, back }) Add(row, b);
-            capPanel = Box(16, WhiteTint, Line, new Thickness(12, 8, 8, 8)); capPanel.Child = row; capPanel.Effect = Shadow(14, 4, .18);
+            var rowScroll = new ScrollViewer { Content = row, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            capPanel = Box(16, WhiteTint, Line, new Thickness(12, 8, 8, 8)); capPanel.Child = rowScroll; capPanel.Effect = Shadow(14, 4, .18);
             SetAccessibleName(capPanel, "录音操作"); root.Children.Add(capPanel);
         }
 
@@ -224,9 +245,9 @@ namespace MeetingWorkspace.Native
             var header = new DockPanel { LastChildFill = true };
             var controls = Row();
             padPause = Control("暂停录音", null, "pause", TogglePause, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true);
-            padStop = Control("结束录音", null, "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 7, true);
+            padStop = Control("结束录音", null, "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 7, true, true);
             var padCollapse = Control("收回到悬浮控制条", null, "collapse", delegate { SetMode(Mode.Capsule); }, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true);
-            var padReturn = Control("收回应用内", null, "close", RequestClose, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true);
+            var padReturn = Control("收回应用内", null, "close", RequestClose, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true, true);
             foreach (var b in new[] { padPause, padStop, padCollapse, padReturn }) Add(controls, b, 4);
             DockPanel.SetDock(controls, Dock.Right); header.Children.Add(controls);
             var title = Row(); title.Cursor = Cursors.Hand;
@@ -242,12 +263,19 @@ namespace MeetingWorkspace.Native
             send = Control("保存手记", null, "send", delegate { Action("note"); }, Accent, Accent, White, 7, true);
             send.Margin = new Thickness(6, 0, 0, 0); send.VerticalAlignment = VerticalAlignment.Bottom;
             DockPanel.SetDock(send, Dock.Right); inputRow.Children.Add(send);
-            editor = new TextBox { AcceptsReturn = true, AcceptsTab = false, MinHeight = 36, MaxHeight = 84, MaxLength = NoteLimit, BorderThickness = new Thickness(0),
-                Padding = new Thickness(1, 3, 1, 3), Background = White, Foreground = Ink, TextWrapping = TextWrapping.Wrap,
+            editor = new TextBox { AcceptsReturn = true, AcceptsTab = false, MinHeight = 24, MaxHeight = 84, MaxLength = NoteLimit, BorderThickness = new Thickness(0),
+                Padding = new Thickness(1, 3, 1, 3), Background = Brushes.Transparent, Foreground = Ink, TextWrapping = TextWrapping.Wrap,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, IsUndoEnabled = false };
             InputMethod.SetIsInputMethodEnabled(editor, true); SetAccessibleName(editor, "速记草稿");
             editor.PreviewMouseLeftButtonDown += delegate { EnterEditor(); };
-            editor.LostKeyboardFocus += delegate { if (editorActive) LeaveEditor(true); };
+            editor.LostKeyboardFocus += delegate
+            {
+                if (!editorActive) return;
+                if (Keyboard.FocusedElement is ContextMenu) return;
+                var cm = ContextMenuService.GetContextMenu(editor);
+                if (cm != null && cm.IsOpen) return;
+                LeaveEditor(true);
+            };
             editor.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.Key != Key.Enter || imeNative || imeRouted || clock.ElapsedMilliseconds < imeSettlesAt || Keyboard.Modifiers != ModifierKeys.None) return;
@@ -262,12 +290,20 @@ namespace MeetingWorkspace.Native
             { imeRouted = false; }), true);
             editor.TextChanged += delegate
             {
-                if (editor.Text.Length > 0 && draftMeeting == null) draftMeeting = meetingId;
+                if (editor.Text.Length > 0 && (draftMeeting == null || (draftMeeting != meetingId && pending == null))) draftMeeting = meetingId;
                 else if (editor.Text.Length == 0 && pending == null) draftMeeting = null;
                 UpdateEditor();
             };
-            inputRow.Children.Add(editor);
-            editorBorder = Box(10, White, Faint, new Thickness(7, 4, 7, 4)); editorBorder.Child = inputRow; footer.Children.Add(editorBorder);
+            var editorHost = new Grid();
+            editorPlaceholder = Label("随手记一点什么… (Enter)", 12, ColorBrush("#8b94a5"));
+            editorPlaceholder.Margin = new Thickness(3, 3, 1, 3);
+            editorPlaceholder.IsHitTestVisible = false;
+            editorHost.Children.Add(editorPlaceholder);
+            editorHost.Children.Add(editor);
+            inputRow.Children.Add(editorHost);
+            editorBorder = Box(10, White, Faint, new Thickness(7, 4, 7, 4)); editorBorder.Child = inputRow;
+            editorBorder.MouseLeftButtonDown += delegate { EnterEditor(); };
+            footer.Children.Add(editorBorder);
             editorHint = Label("Enter 保存 · Shift+Enter 换行", 11, Quiet); editorHint.Margin = new Thickness(0, 5, 0, 0); editorHint.HorizontalAlignment = HorizontalAlignment.Right;
             footer.Children.Add(editorHint);
             var foot = new Border { Child = footer, CornerRadius = new CornerRadius(0, 0, 15, 15), BorderBrush = Faint,
@@ -294,8 +330,9 @@ namespace MeetingWorkspace.Native
         {
             bool connected = sessionId != null, waiting = pending != null, active = meetingId != null;
             bool fault = IsFault, recording = status == "recording", paused = status == "paused";
+            bool activeTransition = status == "pausing" || status == "resuming";
             string msg = String.IsNullOrEmpty(lastError) ? warning : String.IsNullOrEmpty(warning) ? lastError : lastError + "\n" + warning;
-            Brush tone = fault || recording ? Red : paused ? Amber : Quiet;
+            Brush tone = fault || recording || status == "pausing" ? Red : paused || status == "resuming" ? Amber : Quiet;
             Visible(orb, mode == Mode.Orb); Visible(capPanel, mode == Mode.Capsule); Visible(padPanel, mode == Mode.Pad);
             Visible(warningPanel, mode != Mode.Orb && msg.Length != 0);
             warningPanel.Background = fault || lastError.Length != 0 ? RedTint : AmberTint;
@@ -308,6 +345,7 @@ namespace MeetingWorkspace.Native
                 string primaryText = prompt == Prompt.Stop ? "结束录音" : prompt == Prompt.Return ? "放弃草稿并收回" : "确定开始录音";
                 if ((string)cancel.ToolTip != cancelText) ButtonContent(cancel, cancelText, cancelText, null);
                 if ((string)primary.ToolTip != primaryText) ButtonContent(primary, primaryText, primaryText, null);
+                primary.Background = primary.BorderBrush = prompt == Prompt.Start ? Ink : Red;
                 promptText.Text = prompt == Prompt.Stop ? "结束录音并开始处理此次会议？" : prompt == Prompt.Return ?
                     (waiting ? "手记正在保存。你可以等待回执，再收回小窗。" : "还有未保存的手记，是否放弃草稿并收回小窗？") :
                     "将录制麦克风和系统声音（可能包含所有可听到的应用）。请先取得与会者同意，并关闭不希望录入的声音。";
@@ -317,25 +355,26 @@ namespace MeetingWorkspace.Native
             capDot.Fill = padDot.Fill = tone;
             capClock.Foreground = padClock.Foreground = orbClock.Foreground = tone;
             capStatus.Foreground = tone;
-            capStatus.Text = !connected ? "正在连接" : status == "starting" ? "正在开录" : status == "stopping" ? "正在结束" : fault ? "录音异常" : "待命";
-            Visible(capStatus, !recording && !paused); Visible(capClock, recording || paused || fault);
-            Visible(capMeters, recording || paused || fault); Visible(padMeters, active);
-            Visible(diskBadge, diskMb >= 0);
+            capStatus.Text = !connected ? "正在连接" : status == "starting" ? "正在开录" : status == "pausing" ? "正在暂停…" : status == "resuming" ? "正在恢复…" : status == "stopping" ? "正在结束" : fault ? "录音异常" : "待命";
+            Visible(capStatus, !recording && !paused); Visible(capClock, recording || paused || activeTransition || fault);
+            Visible(capMeters, recording || paused || activeTransition || fault); Visible(padMeters, active);
+            Visible(diskBadge, diskMb >= 0 && diskMb < 500);
             diskText.Text = diskMb < 1024 ? Math.Max(0, diskMb).ToString("0", CultureInfo.InvariantCulture) + " MB" : (diskMb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
-            diskBadge.Background = diskMb < 256 ? RedTint : diskMb < 2048 ? AmberTint : Wash;
-            diskBadge.BorderBrush = diskMb < 256 ? RedLine : diskMb < 2048 ? AmberLine : Faint;
-            diskText.Foreground = diskMb < 256 ? Red : diskMb < 2048 ? Amber : Quiet;
+            diskBadge.Background = diskMb < 150 ? RedTint : diskMb < 500 ? AmberTint : Wash;
+            diskBadge.BorderBrush = diskMb < 150 ? RedLine : diskMb < 500 ? AmberLine : Faint;
+            diskText.Foreground = diskMb < 150 ? Red : diskMb < 500 ? Amber : Quiet;
             PaintMeter(capMic, micDb, tone, recording && !frozen); PaintMeter(capSys, sysDb, tone, recording && !frozen);
             PaintMeter(padMic, micDb, tone, recording && !frozen); PaintMeter(padSys, sysDb, tone, recording && !frozen);
             visControls(capStart, !active && status == "idle", connected && !waiting);
-            visControls(capPause, recording || paused, CanPause && !waiting);
-            visControls(padPause, recording || paused, CanPause && !waiting);
+            visControls(capPause, recording || paused || activeTransition, CanPause && !waiting);
+            visControls(padPause, recording || paused || activeTransition, CanPause && !waiting);
             if ((string)capPause.ToolTip != (paused ? "继续录音" : "暂停录音"))
             {
                 ButtonContent(capPause, paused ? "继续录音" : "暂停录音", paused ? "继续" : "暂停", paused ? "play" : "pause");
                 ButtonContent(padPause, paused ? "继续录音" : "暂停录音", null, paused ? "play" : "pause");
             }
-            visControls(capStop, active, CanStop && !waiting); visControls(padStop, active, CanStop && !waiting);
+            bool allowStopPreempt = CanStop && (!waiting || (pending != null && (pending.Action == "pause" || pending.Action == "resume")));
+            visControls(capStop, active, allowStopPreempt); visControls(padStop, active, allowStopPreempt);
             visControls(capNote, active || Dirty, true);
             // The stock Desktop cannot hand a verified window back to us, so the native surface
             // omits 打开会议 instead of offering a button that can only fail.
@@ -350,9 +389,10 @@ namespace MeetingWorkspace.Native
         {
             if (send == null || editorHint == null) return;
             bool old = draftMeeting != null && draftMeeting != meetingId;
+            if (editorPlaceholder != null) Visible(editorPlaceholder, editor.Text.Length == 0);
             send.IsEnabled = CanNote && pending == null && !String.IsNullOrWhiteSpace(editor.Text);
-            editor.IsReadOnly = old || !CanNote || (pending != null && pending.Action == "note");
-            editorHint.Text = old ? "草稿属于上一场会议 · 可复制保留" : pending != null && pending.Action == "note" ? "正在保存 · 等待回执" :
+            editor.IsReadOnly = !CanNote || (pending != null && pending.Action == "note");
+            editorHint.Text = old ? "草稿来自上一场会议 · 可编辑或清空后保存" : pending != null && pending.Action == "note" ? "正在保存 · 等待回执" :
                 !CanNote ? "本场手记暂不可保存" : "Enter 保存 · Shift+Enter 换行";
             if (editorWasActive != editorActive && editorBorder != null)
             {
@@ -369,13 +409,13 @@ namespace MeetingWorkspace.Native
 
         private void UpdateOrb(Brush tone, string msg)
         {
-            string visual = msg.Length != 0 || IsFault ? "alert" : status == "recording" ? "wave" : status == "paused" ? "pause" : "mic";
+            string visual = IsFault || lastError.Length != 0 ? "alert" : (status == "recording" || status == "pausing") ? "wave" : (status == "paused" || status == "resuming") ? "pause" : "mic";
             if (orbVisual != visual)
             {
                 orbVisual = visual;
                 orb.Effect = Shadow(14, 4, .17);
                 if (orbFigure != null) orbFace.Children.Remove(orbFigure);
-                if (visual == "alert") orbFigure = Label("!", 18, Red);
+                if (visual == "alert") { var alert = Label("!", 18, Red); alert.FontWeight = FontWeights.SemiBold; orbFigure = alert; }
                 else if (visual == "wave")
                 {
                     var wave = Row(); wave.Height = 13;

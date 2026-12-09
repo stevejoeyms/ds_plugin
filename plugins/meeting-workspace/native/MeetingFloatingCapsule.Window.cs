@@ -218,11 +218,11 @@ namespace MeetingWorkspace.Native
                 MaxHeight = Math.Max(1, Math.Floor(area.Height / scale));
                 double contentWidth = Math.Max(1, MaxWidth - 24);
                 capPanel.MaxWidth = contentWidth;
-                capPanel.CornerRadius = new CornerRadius(14);
+                capPanel.CornerRadius = new CornerRadius(16);
                 padPanel.Width = Math.Min(360, contentWidth);
                 promptPanel.Width = Math.Min(316, contentWidth);
                 root.HorizontalAlignment = leftAligned ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-                orb.HorizontalAlignment = promptPanel.HorizontalAlignment = warningPanel.HorizontalAlignment = root.HorizontalAlignment;
+                orb.HorizontalAlignment = capPanel.HorizontalAlignment = promptPanel.HorizontalAlignment = warningPanel.HorizontalAlignment = root.HorizontalAlignment;
                 UpdateLayout();
                 // Measure with the real width budget, then size the window to the content so no
                 // control can end up outside the HWND (which is what made 收回 unreachable).

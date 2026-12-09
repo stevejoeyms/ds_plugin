@@ -274,3 +274,37 @@ test('legacy ready is migrated only after full validation and stays on disk', as
   assert.deepEqual(await readFile(join(legacy, 'sherpa-onnx-offline.exe')), alpha.exe);
   assert.equal((await reload().pinVersion()).id, version.id);
 });
+
+test('cancel followed by immediate retry reports preparing and damaged version directory is quarantined and repaired', async (t) => {
+  const { dir, manager, reload } = await setup(t);
+  const importDir = join(dir, 'import-repair');
+  await files(importDir, alpha.exe);
+  manager.startDownload({ localPath: importDir });
+  assert.equal((await terminal(manager)).phase, 'ready');
+  const id = manager.status().assetId;
+  // Corrupt the published executable on disk; re-importing must quarantine and repair it.
+  await writeFile(join(dir, 'local-asr', 'versions', id, 'sherpa-onnx-offline.exe'), Buffer.alloc(alpha.exe.length));
+  const repaired = reload();
+  repaired.startDownload({ localPath: importDir });
+  assert.equal((await terminal(repaired)).phase, 'ready');
+  assert.equal((await repaired.pinVersion()).id, id);
+
+  // Cancel + immediate retry while draining must transition out of cancelled into preparing.
+  const slow = createLocalAsrManager({
+    root: join(dir, 'slow-root'),
+    platform: 'win32',
+    arch: 'x64',
+    systemRoot: 'C:\\Windows',
+    assets: [alpha.asset],
+    fetchFn: async (_url, { signal }) => new Promise((_res, rej) => {
+      signal.addEventListener('abort', () => setTimeout(() => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })), 30), { once: true });
+    }),
+  });
+  slow.startDownload({});
+  slow.cancelDownload();
+  const retrySnap = slow.startDownload({ localPath: importDir });
+  assert.equal(retrySnap.started, true);
+  assert.equal(retrySnap.queued, true);
+  assert.equal(retrySnap.phase, 'preparing');
+  assert.equal((await terminal(slow)).phase, 'ready');
+});

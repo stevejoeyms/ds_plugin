@@ -256,6 +256,7 @@ export function createLocalAsrManager({
   const tarExe = system32 && win32.join(system32, 'tar.exe');
   const manifest = verifiedManifest(assets);
   const known = [...manifest.values()];
+  const verifiedStatCache = new Map();
   let currentId = null;
   let initialization;
   let active;
@@ -279,7 +280,7 @@ export function createLocalAsrManager({
     if (!(await lstat(path)).isDirectory()) throw integrity('资产目录不能是链接或特殊路径。');
   }
 
-  async function verifyVersion(id, signal) {
+  async function verifyVersion(id, signal, { useStatCache = false } = {}) {
     const asset = manifest.get(id);
     if (!asset) throw integrity('请求的本机转写资产版本不在受信任清单中。');
     const dir = join(versionsDir, id);
@@ -292,11 +293,27 @@ export function createLocalAsrManager({
         seen.add(entry.name);
       }
       if (seen.size !== FILE_KEYS.length) throw integrity('请求的本机转写资产版本不完整。');
-      await Promise.all(FILE_KEYS.map((key) => verifyFile(join(dir, NAMES[key]), [asset[key]], signal)));
-      await verifyX64(join(dir, NAMES.exe));
+      const stats = await Promise.all(FILE_KEYS.map(async (key) => {
+        const p = join(dir, NAMES[key]);
+        const s = await lstat(p);
+        if (!s.isFile() || s.nlink !== 1 || s.size !== asset[key].size) throw integrity();
+        return [key, { size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, ino: s.ino }];
+      }));
+      const cached = useStatCache ? verifiedStatCache.get(id) : null;
+      const cacheHit = cached && FILE_KEYS.every((key, idx) => {
+        const cur = stats[idx][1];
+        const prev = cached[key];
+        return prev && prev.size === cur.size && prev.mtimeMs === cur.mtimeMs && prev.ctimeMs === cur.ctimeMs && prev.ino === cur.ino;
+      });
+      if (!cacheHit) {
+        await Promise.all(FILE_KEYS.map((key) => verifyFile(join(dir, NAMES[key]), [asset[key]], signal)));
+        await verifyX64(join(dir, NAMES.exe));
+        verifiedStatCache.set(id, Object.fromEntries(stats));
+      }
       checkAbort(signal);
       return dir;
     } catch (err) {
+      verifiedStatCache.delete(id);
       if (err?.code === 'ENOENT') throw integrity('请求的本机转写资产版本缺失。');
       throw err;
     }
@@ -317,11 +334,19 @@ export function createLocalAsrManager({
   async function publish(stage, asset, staging, signal, beforeCommit = () => {}) {
     await requireDirectory(versionsDir, true);
     const target = join(versionsDir, asset.id);
-    // Never overwrite an existing digest directory, even if it is damaged.
     let exists = true;
     try { await lstat(target); } catch (err) { if (err.code !== 'ENOENT') throw err; exists = false; }
-    if (exists) await verifyVersion(asset.id, signal);
-    else {
+    if (exists) {
+      try { await verifyVersion(asset.id, signal); }
+      catch (err) {
+        if (err?.reason !== 'integrity') throw err;
+        // Quarantine damaged version directory so UI redownload can repair it cleanly.
+        const broken = join(versionsDir, `.broken-${asset.id}-${randomUUID()}`);
+        await renameRetry(target, broken, signal);
+        await clean(broken).catch(() => {});
+        await renameRetry(stage, target, signal);
+      }
+    } else {
       try { await renameRetry(stage, target, signal); }
       catch (err) {
         checkAbort(signal);
@@ -343,6 +368,11 @@ export function createLocalAsrManager({
     return initialization ??= (async () => {
       try {
         await requireDirectory(baseDir);
+        if (!active) {
+          for await (const entry of await opendir(baseDir)) {
+            if (/^\.staging-|^chunk-.*\.wav$/i.test(entry.name)) await clean(join(baseDir, entry.name)).catch(() => {});
+          }
+        }
         let info;
         try { info = await lstat(currentFile); } catch (err) { if (err.code !== 'ENOENT') throw err; }
         if (info) {
@@ -422,23 +452,44 @@ export function createLocalAsrManager({
     } finally { clearTimeout(timer); }
   }
 
+  async function downloadCandidates(urls, dest, spec, signal, progress) {
+    let lastErr;
+    for (const url of [...new Set(urls.filter(Boolean))]) {
+      checkAbort(signal);
+      let written = 0;
+      const track = (n) => { written += n; progress(n); };
+      try {
+        await download(url, dest, spec, signal, track);
+        return;
+      } catch (err) {
+        if (isAbort(err) || signal.aborted || err?.reason === 'storage') throw err;
+        if (written > 0) progress(-written);
+        await clean(dest).catch(() => {});
+        lastErr = err;
+      }
+    }
+    throw lastErr || error('network', '无法下载本机转写资产。请检查网络连接或镜像地址。');
+  }
+
   async function extract(archive, output, asset, signal) {
     if (!tarExe) throw error('execution', '未找到可用的 Windows System32 tar 路径。');
     const opts = { signal, shell: false, windowsHide: true, maxBuffer: MAX_TOOL_OUTPUT };
-    async function tar(args, timeout) {
+    async function tar(args, timeout, isListing = false) {
       checkAbort(signal);
       try { return (await execFileFn(tarExe, args, { ...opts, timeout })).stdout; }
       catch (err) {
         if (isAbort(err) || signal.aborted) throw abortError();
         if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw integrity('压缩包列表超过上限。');
-        throw error('execution', '无法使用 Windows System32 tar 读取受信任压缩包。');
+        if (err.killed && err.signal === 'SIGTERM') throw error('timeout', 'Windows System32 tar 解压超时。');
+        if (isListing) throw integrity('无法读取受信任压缩包，文件可能已损坏。');
+        throw error('execution', '无法使用 Windows System32 tar 解压受信任压缩包。');
       }
     }
-    const names = await tar(['-tf', archive], 90_000);
-    const details = await tar(['-tvf', archive], 90_000);
+    const names = await tar(['-tf', archive], 90_000, true);
+    const details = await tar(['-tvf', archive], 90_000, true);
     checkArchiveListing(names, details, asset);
     await mkdir(output);
-    await tar(['-xf', archive, '-C', output, asset.archive.member], 120_000);
+    await tar(['-xf', archive, '-C', output, asset.archive.member], 120_000, false);
     const member = join(output, asset.archive.member);
     for (let dir = dirname(member); dir !== output; dir = dirname(dir)) await requireDirectory(dir);
     return member;
@@ -465,7 +516,15 @@ export function createLocalAsrManager({
         const match = await verifyFile(local, known.map((asset) => asset.archive), signal, archive);
         const asset = known.find((entry) => entry.archive === match);
         candidates = [asset];
-        found = { model: join(dirname(local), NAMES.model), tokens: join(dirname(local), NAMES.tokens), exe: await extract(archive, join(staging, 'extract'), asset, signal) };
+        const adjModel = join(dirname(local), NAMES.model);
+        const adjTokens = join(dirname(local), NAMES.tokens);
+        for (const adj of [adjModel, adjTokens]) {
+          await lstat(adj).catch((err) => {
+            if (err.code === 'ENOENT') throw integrity('本地导入缺少同目录下的 model.int8.onnx 或 tokens.txt。');
+            throw err;
+          });
+        }
+        found = { model: adjModel, tokens: adjTokens, exe: await extract(archive, join(staging, 'extract'), asset, signal) };
       } else throw integrity('本地资产路径不是普通文件或目录。');
     } else {
       const mirror = mirrorUrl ? validateMirrorUrl(mirrorUrl) : null;
@@ -476,17 +535,24 @@ export function createLocalAsrManager({
       let bytes = 0;
       const progress = (n) => {
         if (signal.aborted) return;
-        bytes += n;
+        bytes = Math.max(0, bytes + n);
         state = { ...state, downloadedBytes: bytes, totalBytes: expected, percent: Math.min(94, Math.floor(bytes * 94 / expected)) };
         emit();
       };
       found = { model: join(staging, NAMES.model), tokens: join(staging, NAMES.tokens) };
       for (const key of ['model', 'tokens']) {
         const spec = asset[key];
-        await download(mirror ? `${mirror}/${NAMES[key]}` : spec.url, found[key], spec, signal, progress);
+        const urls = [mirror ? `${mirror}/${NAMES[key]}` : null, `${DEFAULT_MODELSCOPE_BASE}/${NAMES[key]}`, spec.url];
+        await downloadCandidates(urls, found[key], spec, signal, progress);
       }
       const archive = join(staging, asset.archive.name);
-      await download(mirror ? `${mirror}/${asset.archive.name}` : asset.archive.url, archive, asset.archive, signal, progress);
+      const isModelScopeMirror = mirror && /^https:\/\/modelscope\.cn\//i.test(mirror);
+      const cliUrls = [
+        mirror && !isModelScopeMirror ? `${mirror}/${asset.archive.name}` : null,
+        asset.archive.url,
+        `https://ghfast.top/${asset.archive.url}`,
+      ];
+      await downloadCandidates(cliUrls, archive, asset.archive, signal, progress);
       checkAbort(signal);
       extracting(95);
       found.exe = await extract(archive, join(staging, 'extract'), asset, signal);
@@ -556,7 +622,7 @@ export function createLocalAsrManager({
     const wavPath = join(baseDir, name);
     let created = false;
     try {
-      dir = await verifyVersion(id, signal);
+      dir = await verifyVersion(id, signal, { useStatCache: true });
       created = true;
       await writeFile(wavPath, wav, { flag: 'wx', mode: 0o600, signal });
     } catch (err) {
@@ -614,6 +680,8 @@ export function createLocalAsrManager({
       if (active) {
         if (!active.controller.signal.aborted || queued) return { ...snapshot(), started: false };
         queued = request;
+        state = { phase: 'preparing', step: 'download', percent: 0, ...(!request.localPath ? { totalBytes: totalBytes(known[0]) } : {}) };
+        emit();
         return { ...snapshot(), started: true, queued: true };
       }
       launch(request);

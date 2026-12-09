@@ -249,3 +249,22 @@ test('unsupported platform never launches and a missing ready is bounded', async
   assert.equal((await timeout.overlay.open()).phase, 'failed');
   assert.ok(child.frames.some(x => x.type === 'quit'));
 });
+
+test('invalid action with valid session and opId returns negative ack and stalled startChild times out', async t => {
+  const child = fakeChild();
+  const { overlay } = harness(t, { startChild: () => child });
+  const opening = overlay.open();
+  await tick();
+  child.send({ v: 1, type: 'ready' });
+  await opening;
+  const state = child.frames.find(x => x.type === 'state');
+  const opId = uuid(999);
+  child.send({ v: 1, type: 'action', sessionId: state.sessionId, meetingId: null, action: 'note', opId, text: 'bad\x7ftext' });
+  await tick();
+  const ack = child.frames.find(x => x.type === 'ack' && x.opId === opId);
+  assert.ok(ack, 'negative ack returned for invalid note payload');
+  assert.equal(ack.ok, false);
+
+  const stalled = harness(t, { startChild: () => new Promise(() => {}), launchTimeoutMs: 15 });
+  assert.equal((await stalled.overlay.open()).phase, 'failed');
+});

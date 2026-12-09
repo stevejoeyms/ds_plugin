@@ -39,7 +39,8 @@ window.__ModuleLoader__.load({
     };
     const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
     const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', downloading: '正在下载', extracting: '正在解压校验', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
-    const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', storage: '本地存储写入失败', unknown: '未知错误' };
+    const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', execution: '执行受阻', storage: '本地存储写入失败', unknown: '未知错误' };
+    const NOTE_DRAFTS = new Map();
 
     function Icon({ name, size = 14 }) {
       const paths = {
@@ -566,6 +567,7 @@ window.__ModuleLoader__.load({
       const [nativeReady, setNativeReady] = useState(false);
       const nativeReadyRef = useRef(false);
       const nativeRevision = useRef(0);
+      const nativeErrorRef = useRef('');
       const orb = useRef(null);
       const padRef = useRef(null);
       const pipWinRef = useRef(null);
@@ -604,47 +606,54 @@ window.__ModuleLoader__.load({
           closePip();
         };
       }, [closePip]);
-      const updateNative = useCallback((value) => {
+      const updateNative = useCallback((value, { explicit = false } = {}) => {
         const wasReady = nativeReadyRef.current;
         nativeReadyRef.current = value?.ready === true;
         setNativeReady(nativeReadyRef.current);
         if (wasReady && !nativeReadyRef.current) setExpanded(true);
-        if (value?.error) setPipNotice(value.error);
+        const nextErr = typeof value?.error === 'string' ? value.error : '';
+        if (nextErr && (explicit || nextErr !== nativeErrorRef.current)) setPipNotice(nextErr);
+        nativeErrorRef.current = nextErr;
       }, []);
       useEffect(() => {
         if (typeof window === 'undefined') return;
-        let stopped = false, inFlight = false;
+        let stopped = false, inFlight = false, timer = null;
         const refresh = async () => {
           if (inFlight || pipOpeningRef.current || pipWinRef.current) return;
           const revision = nativeRevision.current;
           inFlight = true;
           try {
             const value = await call(ctx, 'native_overlay', { action: 'status' });
-            if (!stopped && revision === nativeRevision.current) updateNative(value);
+            if (!stopped && revision === nativeRevision.current) {
+              updateNative(value);
+              if (value?.supported === false && timer) { clearInterval(timer); timer = null; }
+            }
           } catch {} finally { inFlight = false; }
         };
+        timer = setInterval(refresh, 1000);
         void refresh();
-        const timer = setInterval(refresh, 1000);
-        return () => { stopped = true; clearInterval(timer); };
+        return () => { stopped = true; if (timer) clearInterval(timer); };
       }, [ctx, updateNative]);
       async function returnNative() {
         const revision = ++nativeRevision.current;
         try {
           const value = await call(ctx, 'native_overlay', { action: 'return' });
-          if (!unmountedRef.current && revision === nativeRevision.current) updateNative(value);
+          if (!unmountedRef.current && revision === nativeRevision.current) updateNative(value, { explicit: true });
         } catch { setPipNotice('无法收回桌面小窗，请稍后重试。'); }
       }
       const openPip = useCallback(async () => {
         setPipNotice('');
         if (nativeReadyRef.current) return;
         const fallback = async (blocked) => {
+          let nativeErr = '';
           try {
             const value = await call(ctx, 'native_overlay', { action: 'open', ...(padOpen && live?.id ? { padMeetingId: live.id } : {}) });
             if (unmountedRef.current) return;
-            updateNative(value);
+            updateNative(value, { explicit: true });
             if (value?.ready) return;
+            if (typeof value?.error === 'string') nativeErr = value.error;
           } catch {}
-          if (!unmountedRef.current) setPipNotice(blocked ? '当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。' : '当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
+          if (!unmountedRef.current && !nativeErr) setPipNotice(blocked ? '当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。' : '当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
         };
         if (pipWinRef.current && !pipWinRef.current.closed) {
           try { pipWinRef.current.focus?.(); } catch {}
@@ -862,7 +871,7 @@ window.__ModuleLoader__.load({
       !isPip && pipNotice && h('div', { className: 'mw-orb-warning is-warn', role: 'status' },
         h('span', null, pipNotice), ' ', button('关闭', { onClick: () => setPipNotice('') })),
       noteError && h('div', { className: 'mw-orb-warning', role: 'alert' }, noteError),
-      h(Notes, { key: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy), emptyText: '随手记下要点，点击内容可直接修改',
+      h(Notes, { key: live.id, draftKey: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy), emptyText: '随手记下要点，点击内容可直接修改',
         footerHint: 'Enter 保存 · Alt+N 显隐', submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }));
 
       const renderCapsule = (isPip = false) => h('section', { id: isPip ? undefined : panelId, className: 'mw-orb-panel',
@@ -948,9 +957,12 @@ window.__ModuleLoader__.load({
         } },
       h('style', null, OVERLAY_CSS),
       pipSurface,
-      pipActive || nativeReady ? h('div', { className: 'mw-pip-chip', role: 'status' },
-        h('span', null, nativeReady ? '原生桌面浮窗置顶中' : '桌面小窗置顶中'),
-        button('收回应用内', { onClick: nativeReady ? returnNative : closePip }))
+      pipActive || nativeReady ? [
+        renderConfirmModal(),
+        h('div', { key: 'chip', className: 'mw-pip-chip', role: 'status' },
+          h('span', null, nativeReady ? '原生桌面浮窗置顶中' : '桌面小窗置顶中'),
+          button('收回应用内', { onClick: nativeReady ? returnNative : closePip })),
+      ]
         : [
           renderConfirmModal(),
           mode === 'notepad' && renderNotepad(false),
@@ -1966,10 +1978,17 @@ window.__ModuleLoader__.load({
                   : h('span', { className: 'mw-muted mw-stamp-end' }, stamp))));
           })) : h('p', { className: 'mw-muted mw-sec-empty' }, (prefix === 'd' && cleanEmptyReason(artifact.explicit_empty_reason)) || '暂无'))));
     }
-    function Notes({ notes, submit, busy, jump, onSync, dirtySync = true, footerHint = '', emptyText = '暂无会中手记。' }) {
-      const [draft, setDraft] = useState('');
+    function Notes({ notes, submit, busy, jump, onSync, dirtySync = true, draftKey = '', footerHint = '', emptyText = '暂无会中手记。' }) {
+      const [draft, setDraft] = useState(() => (draftKey ? NOTE_DRAFTS.get(draftKey) || '' : ''));
       const [editId, setEditId] = useState(null);
       const [editText, setEditText] = useState('');
+      const updateDraft = (val) => {
+        setDraft(val);
+        if (draftKey) {
+          if (val) NOTE_DRAFTS.set(draftKey, val);
+          else NOTE_DRAFTS.delete(draftKey);
+        }
+      };
       function autoGrow(el) {
         if (!el) return;
         el.style.height = 'auto';
@@ -1978,7 +1997,7 @@ window.__ModuleLoader__.load({
       function addNote(event) {
         event?.preventDefault?.();
         if (busy || !draft.trim()) return;
-        Promise.resolve(submit(draft.trim())).then((saved) => { if (saved) setDraft(''); }, () => {});
+        Promise.resolve(submit(draft.trim())).then((saved) => { if (saved) updateDraft(''); }, () => {});
       }
       function saveInline(noteId, originalText, fromBlur = false) {
         if (editId !== noteId) return;
@@ -2029,7 +2048,7 @@ window.__ModuleLoader__.load({
         h('form', { className: 'mw-note-form', onSubmit: addNote },
           h('div', { className: 'mw-note-input-row' },
             h('textarea', { value: draft, readOnly: busy, rows: 1, placeholder: '随手记一点什么… (Enter)', 'aria-label': '手记内容',
-              onChange: (event) => { setDraft(event.currentTarget.value); autoGrow(event.currentTarget); },
+              onChange: (event) => { updateDraft(event.currentTarget.value); autoGrow(event.currentTarget); },
               onKeyDown: (event) => {
                 if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
                   event.preventDefault();

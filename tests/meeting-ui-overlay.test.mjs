@@ -1690,6 +1690,11 @@ test('windows-local-asr-download: plugin-managed download button, MB progress, c
     tree = renderMain();
     assert.equal(prepareCalls.at(-1).localPath, 'C:\\models\\sensevoice-local');
     assert.ok(JSON.stringify(tree).includes('本机转写已就绪'), 'localPath import reaches ready');
+
+    // Verify execution reason label mapping and nativeReady confirm modal presence in client.js
+    const clientSource = await readFile(join(import.meta.dirname, '..', 'plugins', 'meeting-workspace', 'client.js'), 'utf8');
+    assert.match(clientSource, /execution:\s*'执行受阻'/);
+    assert.match(clientSource, /pipActive \|\| nativeReady \? \[\s*renderConfirmModal\(\)/);
   } finally {
     try { overlayHooks.cleanup(); } catch {}
     try { rootHooks.cleanup(); } catch {}
