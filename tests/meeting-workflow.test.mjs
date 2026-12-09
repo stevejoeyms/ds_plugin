@@ -189,3 +189,20 @@ test('aligns user_notes ts schema, evidence_source user_note, and R-FACT-05 guar
     }),
   }), { code: 'ERR_SCHEMA_VIOLATION' });
 });
+
+test('locates a multi-line verbatim quote when a CRLF import meets LF model output', async () => {
+  // Windows text imports keep CRLF; models answer with LF newlines. The quote below spans
+  // the 00:05 and 00:10 lines exactly, so only a line-ending difference separates it.
+  const quote = '确认沿用 cpp 引擎。\n00:10 Speaker B: 由陈宁负责更新 brd，截止日期为2026-12-12。';
+  const result = await buildWorkflow({
+    transcript,
+    meetingId,
+    generate: async () => JSON.stringify({
+      ...model(),
+      decisions: [{ statement: '沿用 cpp 引擎', status: '已确认', evidence_timestamp: '00:05-00:10', evidence_quote: quote }],
+    }),
+  });
+  assert.equal(result.artifact.decisions[0].evidence_timestamp, '00:05-00:10');
+  assert.equal(result.artifact.decisions[0].evidence_quote, quote);
+  assert.equal(result.transcript, transcript); // storage stays byte-identical to the import
+});

@@ -287,7 +287,11 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   }
   if (!isText(meetingId)) fail('ERR_SCHEMA_VIOLATION', 'meetingId 必须为非空字符串。');
   if (typeof generate !== 'function') throw new TypeError('generate 必须是函数。');
-  const markers = indexTranscript(transcript);
+  // Windows text imports persist CRLF while models answer with LF; locate evidence against
+  // one canonical form so a verbatim multi-line quote is not rejected on line endings alone.
+  // Storage and the returned transcript stay byte-identical to the import.
+  const comparable = transcript.replace(/\r\n?/g, '\n');
+  const markers = indexTranscript(comparable);
   const cleanNotes = Array.isArray(notes) ? notes.filter((n) => isObject(n) && isText(n.id) && isText(n.text)) : [];
   const formattedNotes = cleanNotes.map((n) => ({
     id: n.id,
@@ -308,7 +312,8 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
     const segments = splitTranscript(transcript).filter((seg) => /[\p{L}\p{N}]/u.test(seg));
     const parts = [];
     for (const segment of segments) {
-      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segment, indexTranscript(segment), { notes: formattedNotes }));
+      const segmentComparable = segment.replace(/\r\n?/g, '\n');
+      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segmentComparable, indexTranscript(segmentComparable), { notes: formattedNotes }));
       if (parts.length > checkpoint.length) await saveCheckpoint(parts);
       if (typeof onProgress === 'function') await onProgress({ completed: parts.length, total: segments.length });
     }
@@ -324,7 +329,7 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
   } else {
     model = await extract(transcript);
   }
-  const artifact = buildArtifact(model, meetingId, transcript, markers, {
+  const artifact = buildArtifact(model, meetingId, comparable, markers, {
     notes: formattedNotes,
     userSpeakerMap,
     templateId,
