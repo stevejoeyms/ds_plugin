@@ -98,7 +98,8 @@ namespace MeetingWorkspace.Native
         {
             var b = new Button { Focusable = false, IsTabStop = false, Cursor = Cursors.Hand, Height = compact ? 26 : 28, MinWidth = compact ? 26 : 0,
                 Padding = new Thickness(compact ? 0 : 9, 0, compact ? 0 : 9, 0), Background = bg, BorderBrush = stroke, BorderThickness = new Thickness(1),
-                Foreground = text, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
+                Foreground = text, FontWeight = FontWeights.Medium,
+                HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
             var factory = new FrameworkElementFactory(typeof(Border));
             factory.Name = "chrome";
             factory.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
@@ -131,6 +132,8 @@ namespace MeetingWorkspace.Native
             FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
             FontSize = 12;
             Foreground = Ink;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
             root = new StackPanel { Margin = new Thickness(12), Background = Brushes.Transparent };
             Content = root;
             BuildPrompt();
@@ -174,7 +177,9 @@ namespace MeetingWorkspace.Native
 
         private void BuildCapsule()
         {
-            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            // A horizontal stack measures to the sum of its children; a WrapPanel can report a
+            // narrower DesiredSize while still arranging children past the window edge.
+            var row = Row();
             var signal = Row(); capDot = new Ellipse { Width = 8, Height = 8 }; signal.Children.Add(capDot);
             capStatus = Label("待命", 12.5, Quiet); Add(signal, capStatus);
             capClock = ClockLabel(12); Add(signal, capClock);
@@ -191,8 +196,9 @@ namespace MeetingWorkspace.Native
             capStop = Control("结束录音", "结束录音", "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 14);
             capNote = Control("记手记", "记手记", "note", delegate { SetMode(Mode.Pad); }, White, Faint, Ink, 14);
             capOpen = Control("打开会议", "打开会议", "open", delegate { Action("open_meeting"); }, Brushes.Transparent, Brushes.Transparent, Secondary, 14);
-            var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Wash, Brushes.Transparent, Secondary, 14, true);
-            var back = Control("收回应用内", null, "close", RequestClose, Brushes.Transparent, Brushes.Transparent, Secondary, 14, true);
+            Visible(capOpen, false); // stock Desktop exposes no safe window-activation bridge yet
+            var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 14, true);
+            var back = Control("收回应用内", "收回", null, RequestClose, White, Faint, Secondary, 14);
             foreach (var b in new[] { capStart, capPause, capStop, capNote, capOpen, collapse, back }) Add(row, b);
             capPanel = Box(999, WhiteTint, Line, new Thickness(13, 5, 7, 5)); capPanel.Child = row; capPanel.Effect = Shadow(14, 4, .18);
             SetAccessibleName(capPanel, "录音操作"); root.Children.Add(capPanel);
@@ -268,9 +274,10 @@ namespace MeetingWorkspace.Native
                 BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(10, 7, 10, 7), Background = ColorBrush("#fafbfd") };
             DockPanel.SetDock(foot, Dock.Bottom); panel.Children.Add(foot);
             notesList = new StackPanel { Margin = new Thickness(11, 5, 11, 5) };
-            notesScroll = new ScrollViewer { Content = notesList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+            notesScroll = new ScrollViewer { Content = notesList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false,
+                MinHeight = 48, MaxHeight = 216 };
             SetAccessibleName(notesScroll, "本场手记"); panel.Children.Add(notesScroll);
-            padPanel = Box(16, WhiteTint, Line, new Thickness(0)); padPanel.Width = 360; padPanel.Height = 388;
+            padPanel = Box(16, WhiteTint, Line, new Thickness(0)); padPanel.Width = 360;
             padPanel.Child = panel; padPanel.Effect = Shadow(16, 5, .20); SetAccessibleName(padPanel, "会中速记"); root.Children.Add(padPanel);
             UpdateNotes(null);
         }
@@ -329,7 +336,10 @@ namespace MeetingWorkspace.Native
                 ButtonContent(padPause, paused ? "继续录音" : "暂停录音", null, paused ? "play" : "pause");
             }
             visControls(capStop, active, CanStop && !waiting); visControls(padStop, active, CanStop && !waiting);
-            visControls(capNote, active || Dirty, true); visControls(capOpen, true, active && !waiting);
+            visControls(capNote, active || Dirty, true);
+            // The stock Desktop cannot hand a verified window back to us, so the native surface
+            // omits 打开会议 instead of offering a button that can only fail.
+            visControls(capOpen, false, false);
             UpdateEditor();
             UpdateOrb(tone, msg);
             UpdateClock();

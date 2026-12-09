@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -219,17 +220,34 @@ namespace MeetingWorkspace.Native
                 capPanel.MaxWidth = contentWidth;
                 capPanel.CornerRadius = new CornerRadius(contentWidth < 545 ? 16 : 999);
                 padPanel.Width = Math.Min(360, contentWidth);
-                padPanel.Height = Math.Min(388, Math.Max(1, MaxHeight - 126));
                 promptPanel.Width = Math.Min(316, contentWidth);
                 root.HorizontalAlignment = leftAligned ? HorizontalAlignment.Left : HorizontalAlignment.Right;
                 orb.HorizontalAlignment = promptPanel.HorizontalAlignment = warningPanel.HorizontalAlignment = root.HorizontalAlignment;
                 UpdateLayout();
+                // Measure with the real width budget, then size the window to the content so no
+                // control can end up outside the HWND (which is what made 收回 unreachable).
+                // Measure unconstrained first: a bordered stack reports a clipped DesiredSize when
+                // measured against the previous window width, which hid the right-hand controls.
+                root.Measure(new Size(double.PositiveInfinity, Math.Max(1, MaxHeight - 24)));
+                Size wanted = root.DesiredSize;
+                if (wanted.Width > contentWidth)
+                {
+                    root.Measure(new Size(contentWidth, Math.Max(1, MaxHeight - 24)));
+                    wanted = root.DesiredSize;
+                }
+                double nextWidth = Math.Min(MaxWidth, Math.Max(1, Math.Ceiling(wanted.Width)));
+                double nextHeight = Math.Min(MaxHeight, Math.Max(1, Math.Ceiling(wanted.Height)));
+                if (Math.Abs(Width - nextWidth) > 0.5 || Math.Abs(Height - nextHeight) > 0.5 || double.IsNaN(Width) || double.IsNaN(Height))
+                {
+                    Width = nextWidth;
+                    Height = nextHeight;
+                    UpdateLayout();
+                }
                 int w = (int)Math.Ceiling(ActualWidth * scale), h = (int)Math.Ceiling(ActualHeight * scale);
                 if (w < 1 || h < 1)
                 {
-                    root.Measure(new Size(MaxWidth, MaxHeight));
-                    w = Math.Max(1, (int)Math.Ceiling(root.DesiredSize.Width * scale));
-                    h = Math.Max(1, (int)Math.Ceiling(root.DesiredSize.Height * scale));
+                    w = Math.Max(1, (int)Math.Ceiling(nextWidth * scale));
+                    h = Math.Max(1, (int)Math.Ceiling(nextHeight * scale));
                 }
                 int x = Math.Max(area.Left, Math.Min(Math.Max(area.Left, area.Right - w), leftAligned ? anchorX : anchorX - w));
                 int y = Math.Max(area.Top, Math.Min(Math.Max(area.Top, area.Bottom - h), topAligned ? anchorY : anchorY - h));

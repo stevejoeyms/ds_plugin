@@ -243,7 +243,9 @@ namespace MeetingWorkspace.Native
             ShowInTaskbar = false;
             ShowActivated = false;
             UseLayoutRounding = true;
-            SizeToContent = SizeToContent.WidthAndHeight;
+            // Size is computed from the measured content in Clamp(); SizeToContent would keep a
+            // stale width and lay controls out beyond the window edge.
+            SizeToContent = SizeToContent.Manual;
             WindowStartupLocation = WindowStartupLocation.Manual;
             BuildContent();
             UpdateSurface();

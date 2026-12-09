@@ -1,8 +1,8 @@
-﻿# Tasks
+# Tasks
 
 ## 1. Windows native control surface
 
-- [ ] 1.1 [Native/UI, SC-MS-11-B, Layer 1/3] Implement WPF three-state helper, bundled SVG paths, DPI/position restore and cached Framework compilation; prove clean compiler exit and collect DPI bounds and same-state screenshots under `mvp-evidence/`.
+- [x] 1.1 [Native/UI, SC-MS-11-B, Layer 1/3] Implement WPF three-state helper, bundled SVG paths, DPI/position restore and cached Framework compilation; prove clean compiler exit and collect DPI bounds and same-state screenshots under `mvp-evidence/`.
 - [ ] 1.2 [Native/UI, SC-MS-11-B, Layer 1/3] Implement nonactivating control and deliberate IME focus, confirmation/draft handling; verify foreground HWND, IME composition, ACK/failure and no stop on cancel under `mvp-evidence/`.
 - [x] 1.3 [Host/protocol, SC-MS-11-C, Layer 1/3] Add bounded UTF-8 protocol, event/telemetry snapshots, active-meeting scoped idempotency and parent/EOF cleanup; verify split/overlimit/replay/restart in `meeting-floating-overlay.test.mjs` and retain sanitized lifecycle evidence under `mvp-evidence/`.
 - [ ] 1.4 [Client/host, SC-MS-11/11-B, Layer 1/3] Wire PiP-first native fallback, ready handshake, return and correct host foreground/navigation; prove isolated installed-host fallback, crash recovery and exact meeting selection with a second window present, under `mvp-evidence/`.
