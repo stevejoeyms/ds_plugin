@@ -1,0 +1,36 @@
+{
+  "result": "passed",
+  "mode": "B",
+  "meetingId": "446d76e5-5439-4573-9006-45724537ac10",
+  "modelRoute": {
+    "provider": "zai-glm",
+    "model": "glm-5.3-flash"
+  },
+  "attempts": [],
+  "timeline": [
+    {
+      "phase": "attempt-1",
+      "at": "2026-12-09T09:20:45.909Z",
+      "status": "queued",
+      "version": 1
+    },
+    {
+      "phase": "attempt-1",
+      "at": "2026-12-09T09:20:48.426Z",
+      "status": "summarizing",
+      "version": 1
+    },
+    {
+      "phase": "attempt-1",
+      "at": "2026-12-09T09:22:41.519Z",
+      "status": "ready",
+      "version": 2
+    }
+  ],
+  "evidence": [
+    "settings check: allowTranscriptUpload=true route=zai-glm/glm-5.3-flash",
+    "reused persisted meeting 446d76e5-5439-4573-9006-45724537ac10; retry cleared review state and re-summarizes with the same real glm-5.3-flash route",
+    "real glm-5.3-flash minutes for golden fixture reached ready (attempts=1)",
+    "native host composer contains approved item only; no user chat flow"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "run": "windows-e2e-run-a-574714d-isolated-host",
+  "date": "2026-12-09",
+  "host": "isolated DSH_HOME .gate/dsh-home-e2e, profile e2e, plugin dsh-meeting-workspace 0.2.8 (bundle N5pBCz)",
+  "audio": "AMI ES2002a Mix-Headset excerpt 00:50-01:30 (40s), CC BY 4.0, local file only",
+  "script": ".gate/e2e-wav-run.mjs (copy of scripts/ui-workspace-e2e.mjs; documented deviations: tolerate prepared-model button label; audio attached-assert due to defect D1)",
+  "result": "passed",
+  "evidence": [
+    "global meeting workspace visible",
+    "import persisted across leave/reload",
+    "defect D1 observed: automation audio display:none under Chrome 158 (controls attribute missing)",
+    "00:10 evidence seek and muted original-audio playback verified via private same-origin WAV route",
+    "transcript retained without sending to model"
+  ]
+}

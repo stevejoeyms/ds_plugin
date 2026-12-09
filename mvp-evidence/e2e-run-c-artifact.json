@@ -1,0 +1,27 @@
+{
+  "meeting_id": "62d41430-66aa-49a7-a14f-8e6fb95b64b5",
+  "title": "项目启动会（Kickoff Meeting）",
+  "date": "待确认",
+  "scene_type": "meeting-project-sync",
+  "secondary_scenes": [],
+  "executive_summary": [
+    "00:00-00:40 会前调试 PowerPoint 投影设备，确认已连接并正常显示。",
+    "00:50 会议开场，确认本次为项目启动会（kickoff meeting）。"
+  ],
+  "decisions": [],
+  "action_items": [],
+  "open_questions": [
+    {
+      "question": "转写片段中未提及项目具体名称及后续议程内容，待人工补充核对。",
+      "context": ""
+    }
+  ],
+  "ssot_rule_refs": [
+    "R-FACT-01",
+    "R-FACT-02",
+    "R-FACT-03",
+    "R-FACT-04",
+    "R-FACT-05"
+  ],
+  "explicit_empty_reason": "ERR_NO_EXTRACTABLE_ITEMS：未提取到有证据的决策或行动项。"
+}

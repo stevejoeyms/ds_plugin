@@ -1,0 +1,71 @@
+{
+  "meeting_id": "446d76e5-5439-4573-9006-45724537ac10",
+  "title": "BI Dashboard 二期需求评审会纪要",
+  "date": "待确认",
+  "scene_type": "meeting-requirements-review",
+  "secondary_scenes": [
+    "meeting-project-sync"
+  ],
+  "executive_summary": [
+    "会议主题：BI Dashboard 二期需求评审，并对齐 BRD 中的业务规则（00:05）。",
+    "确认二期报表保留现有指标口径、不改动历史数据计算逻辑，作为已确认规则写入 BRD（02:18-02:45）。",
+    "确认大区维度权限隔离新增华东、华南两个区域维度过滤（08:30-11:20）。",
+    "新指标定义更新到文档一事，负责人与截止日期本次未定，待会后群里拉齐（11:20-11:45）。",
+    "UAT 测试环境数据源可用性需数据团队本周五前确认；AI 问答入口建议与 C++ 导出引擎 HTTP/2 超时问题均待评估（14:00、05:10、16:30）。"
+  ],
+  "decisions": [
+    {
+      "statement": "二期报表保留现有指标口径，不改动历史数据的计算逻辑，作为已确认规则写入 BRD。",
+      "status": "已确认",
+      "evidence_timestamp": "02:18-02:45",
+      "evidence_quote": "二期保留现有指标口径，作为已确认规则写进 brd",
+      "evidence_source": "transcript"
+    },
+    {
+      "statement": "大区维度权限隔离：新增华东、华南两个区域维度过滤。",
+      "status": "已确认",
+      "evidence_timestamp": "08:30-11:20",
+      "evidence_quote": "今天确认新增华东、华南两个区域维度过滤",
+      "evidence_source": "transcript"
+    }
+  ],
+  "action_items": [
+    {
+      "task": "将新的指标定义更新到文档",
+      "owner": "待确认",
+      "due_date": "待确认",
+      "evidence_timestamp": "11:20-11:45",
+      "evidence_quote": "会后需要把新的指标定义更新到文档，这块谁来跟进、什么时候给？",
+      "evidence_source": "transcript"
+    },
+    {
+      "task": "确认 UAT 测试环境数据源可用性并给出明确结论",
+      "owner": "待确认",
+      "due_date": "待确认",
+      "evidence_timestamp": "14:00",
+      "evidence_quote": "uat 测试环境的数据源可用性需要找数据团队确认，尽量这周五前给个准信",
+      "evidence_source": "transcript"
+    }
+  ],
+  "open_questions": [
+    {
+      "question": "AI AI-Agent问答入口是否挂在首页右上角：Speaker C 提出建议，明确今天先不拍板，各方回去评估（05:10）。",
+      "context": ""
+    },
+    {
+      "question": "底层导出引擎是否为 C++ 实现；若是，需关注 HTTP/2 接口超时配置（16:30 提及，暂未指派跟进人与截止时间）。",
+      "context": ""
+    },
+    {
+      "question": "新指标定义文档更新的具体负责人与截止日期待会后群里拉齐（11:45）。",
+      "context": ""
+    }
+  ],
+  "ssot_rule_refs": [
+    "R-FACT-01",
+    "R-FACT-02",
+    "R-FACT-03",
+    "R-FACT-04",
+    "R-FACT-05"
+  ]
+}

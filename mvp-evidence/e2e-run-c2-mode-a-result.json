@@ -1,0 +1,9 @@
+{
+  "result": "passed",
+  "mode": "A",
+  "evidence": [
+    "settings check: allowTranscriptUpload=true route=zai-glm/glm-5.3-flash",
+    "defect D1 observed: automation audio display:none under Chrome UA (controls attribute missing)",
+    "00:10 evidence seek and muted original-audio playback verified via private same-origin WAV route"
+  ]
+}

@@ -1,0 +1,5 @@
+Test-only source and attribution
+
+Audio: ES2002a.Mix-Headset.wav, AMI Meeting Corpus, University of Edinburgh. Public official corpus mirror: https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2002a/audio/ES2002a.Mix-Headset.wav
+License: Creative Commons Attribution 4.0 International (CC BY 4.0), official license: https://groups.inf.ed.ac.uk/ami/corpus/license.shtml
+Use: downloaded for local QA, excerpted/cropped for ASR testing; no audio/transcript submitted to any external LLM. Audio excerpt is not included here as part of redistributable deliverables. CC BY 4.0 does not grant privacy/personality rights; keep test use internal and avoid identifying participants beyond public annotation.

@@ -1,0 +1,52 @@
+# Your patch layer for this dsh profile, applied after every bundle layer:
+# a top-level YAML array of loader patch entries (id-targeted config
+# overrides, disables, and insert lists; `!!js` expressions allowed).
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-account
+    model: deepseek-flash
+- id: ui-settings-account
+  name: "@deepseek-ai/dsh-client-ui-settings-account"
+  config:
+    version: 1
+    step: done
+    purpose: development
+    process: compact
+    completion: completed
+    usage: detailed
+    developerTools: true
+- id: ui-chat
+  name: "@deepseek-ai/dsh-client-ui-chat"
+  config:
+    transcriptView: compact
+    performanceUsage: detailed
+- id: ui-settings
+  name: "@deepseek-ai/dsh-client-ui-settings"
+  config:
+    enabled: true
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
+# E2E Run C deviation (test-env provider seeding, requested by user):
+# expose the user's GLM coding subscription as a local LLM route so the
+# meeting-workspace summary model dropdown can select glm-5.3-flash.
+# The API key never enters this file: apiKeyEnv is a credential reference
+# resolved per request from the managed credential store (ZAI_CODING_CN_API_KEY).
+# dsh-base mounts the pi-ai twin dormant under id `llm-pi-ai` (zero routes);
+# this id-targeted override supplies the route via its documented config
+# surface. config is replaced wholesale — the dormant base row carries no
+# config of its own, so nothing is lost.
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      zai-glm:
+        displayName: ZAI GLM
+        apiKeyEnv: ZAI_CODING_CN_API_KEY
+        api: openai-completions
+        baseURL: https://open.bigmodel.cn/api/coding/paas/v4
+        models:
+          - id: glm-5.3-flash
+            name: GLM 5.3 Flash

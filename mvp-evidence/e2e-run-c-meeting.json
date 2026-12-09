@@ -1,0 +1,53 @@
+{
+  "id": "62d41430-66aa-49a7-a14f-8e6fb95b64b5",
+  "title": "项目启动会（Kickoff Meeting）",
+  "createdAt": "2026-12-09T09:03:06.652Z",
+  "status": "ready",
+  "error": "",
+  "filename": "ami-es2002a-first-minute.wav",
+  "transcript": "[00:00] my gosh, you've already p produced a PowerPoint brand. I think it's already on actually.\n[00:10] Go how to make this thing work.\n[00:20] .\n[00:30] I've plug it in the back, but.\n[00:40] Okayay, right, then all nice.\n[00:50] Okay, right, well, this is the kickoff meeting for our, our project.",
+  "artifact": {
+    "meeting_id": "62d41430-66aa-49a7-a14f-8e6fb95b64b5",
+    "title": "项目启动会（Kickoff Meeting）",
+    "date": "待确认",
+    "scene_type": "meeting-project-sync",
+    "secondary_scenes": [],
+    "executive_summary": [
+      "00:00-00:40 会前调试 PowerPoint 投影设备，确认已连接并正常显示。",
+      "00:50 会议开场，确认本次为项目启动会（kickoff meeting）。"
+    ],
+    "decisions": [],
+    "action_items": [],
+    "open_questions": [
+      {
+        "question": "转写片段中未提及项目具体名称及后续议程内容，待人工补充核对。",
+        "context": ""
+      }
+    ],
+    "ssot_rule_refs": [
+      "R-FACT-01",
+      "R-FACT-02",
+      "R-FACT-03",
+      "R-FACT-04",
+      "R-FACT-05"
+    ],
+    "explicit_empty_reason": "ERR_NO_EXTRACTABLE_ITEMS：未提取到有证据的决策或行动项。"
+  },
+  "version": 1,
+  "approved": [],
+  "notes": [],
+  "userSpeakerMap": {},
+  "templateId": "",
+  "templateName": "",
+  "templateSource": "",
+  "tracks": [
+    {
+      "id": "original",
+      "label": "会议原声",
+      "mime": "audio/wav",
+      "url": "/api/meeting-workspace/media?id=62d41430-66aa-49a7-a14f-8e6fb95b64b5&track=original"
+    }
+  ],
+  "recordingElapsedMs": 0,
+  "recordingTelemetry": null
+}
