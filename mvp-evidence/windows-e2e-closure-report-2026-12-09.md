@@ -16,7 +16,7 @@
 | 原版 `scripts/ui-workspace-e2e.mjs` mode1（`--wav --text-only-no-provider` → D1） | **PASS（一次通过）** | `.gate/mode1.log`（见 §4.1） |
 | 原版 `scripts/ui-workspace-e2e.mjs` mode2（`--setup-opt-in` → D3/D3b） | **PASS（第 2 次运行）** | `.gate/mode2-attempt-2.log`（见 §4.2） |
 | 安装宿主内 WPF 浮窗交互 CAP-P3/C2/C3/U1/U2 | **SKIPPED（环境不可用，见 §5）** | `.gate/cap-run.json`、`mvp-evidence/cap-failure.png` |
-| 全量 Node 单测 | **65 pass / 0 fail / 1 skip**（ffmpeg 未安装） | `.gate/full-suite.log` |
+| 全量 Node 单测（`node --test`，含 ffmpeg 用例） | **88 pass / 0 fail / 0 skip** | `.gate/full-suite-ffmpeg.log` |
 
 ## 2. 环境与基线
 
@@ -80,7 +80,7 @@ deepseek 路由的纪要输出存在两类随机失败：`max-tokens` 截断与�
 
 ## 7. 全量回归
 
-`node --test tests/*.test.mjs` → **65 pass / 0 fail / 1 skip**（skip 为 ffmpeg 未安装；基线 87/87 需 FFmpeg 9.1 在 PATH）。本分支两处改动均有对应单测/证据。
+`node --test`（全仓库）→ **88 pass / 0 fail / 0 skip**。FFmpeg 9.1 full build 已由 winget 安装并在用户 PATH（`Gyan.FFmpeg…\ffmpeg-9.1-full_build\bin`），ffmpeg 门控的 MP3/MP4 解码用例转绿。88 = 基线 87 + 本分支新增回归用例 1。本分支两处代码改动均有对应单测/证据。
 
 ## 8. 证据与复跑命令
 
