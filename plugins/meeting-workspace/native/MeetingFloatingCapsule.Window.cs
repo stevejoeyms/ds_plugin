@@ -60,6 +60,12 @@ namespace MeetingWorkspace.Native
             {
                 case 0x0021: // WM_MOUSEACTIVATE: the deliberate editor click activates from its own routed handler.
                     handled = true; return new IntPtr(3); // MA_NOACTIVATE, but deliver the click
+                case 0x001C: // WM_ACTIVATE: WS_EX_NOACTIVATE only blocks click/show activation; a foreground
+                    // reassignment (the previous foreground window closing or minimizing) or an automation
+                    // invoke can still land on this helper. Give it straight back so the external
+                    // foreground HWND stays stable (CAP-U1); the deliberate editor path is excluded.
+                    if (!editorActive && (wp.ToInt64() & 0xFFFF) != 0) RestorePriorForeground(lp);
+                    break;
                 case 0x02e0: // WM_DPICHANGED: WPF owns the DPI transform; clamp the resulting HWND later.
                 case 0x007e: // WM_DISPLAYCHANGE
                 case 0x001a: // WM_SETTINGCHANGE (work area, accessibility, etc.)
@@ -74,6 +80,15 @@ namespace MeetingWorkspace.Native
                     break;
             }
             return IntPtr.Zero;
+        }
+
+        // Return activation to the exact window the system displaced; never guess a host.
+        // The helper holds the foreground at this point, so it may hand it away freely.
+        private void RestorePriorForeground(IntPtr prior)
+        {
+            if (prior == IntPtr.Zero || prior == hwnd) return;
+            if (!Native.IsWindowVisible(prior) || Native.IsIconic(prior)) return;
+            Native.SetForegroundWindow(prior);
         }
 
         private void EnterEditor()
