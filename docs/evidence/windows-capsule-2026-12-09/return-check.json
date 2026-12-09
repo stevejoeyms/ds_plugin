@@ -1,0 +1,14 @@
+{
+  "scope": "native capsule 收回 control closes the helper through the same return path as the in-app chip",
+  "status": "pass",
+  "version": "0.2.8",
+  "command": "node .gate/return-check.mjs",
+  "observed": {
+    "returnButtonPresent": true,
+    "closedFrame": true,
+    "foregroundUnchanged": true,
+    "exit": 0
+  },
+  "method": "The helper is started with a parent pipe, the 收回 button is invoked in-process through the same handler the mouse uses, and the probe asserts one closed frame on stdout, a zero exit code, and an unchanged foreground HWND.",
+  "notCovered": "A physical mouse click on the button, and the in-app chip 收回应用内 path (which needs the host bridge from the status document, section 3)."
+}

@@ -1,0 +1,26 @@
+{
+  "scope": "real Windows local ASR (plugin manager, verified assets)",
+  "status": "pass",
+  "started": {
+    "started": true,
+    "phase": "downloading"
+  },
+  "prepare": {
+    "phase": "ready",
+    "reason": null,
+    "assetId": "512bc1ad3eaf2043fa4668aa0ff3399847db82b8e5d283ac1e80a25e77d61b8a"
+  },
+  "pinned": "512bc1ad3eaf2043fa4668aa0ff3399847db82b8e5d283ac1e80a25e77d61b8a",
+  "inference": {
+    "elapsedMs": 4458,
+    "textChars": 66,
+    "sha256OfText": "881b4a485f1bee9ee5b470f222bf4c5148459652f166abb2f0c73805b0467f58",
+    "keywords": [
+      "ready",
+      "日程",
+      "budget",
+      "开会"
+    ]
+  },
+  "sample": "The blue folder is ready请把日程发给大家 review budget on Friday下周一上午9点开会."
+}

@@ -11,7 +11,7 @@
 
 - [x] 2.1 [Trust/package, SC-MS-14-A, Layer 1/2] Pin known release hashes from reviewed provenance, enforce architecture and byte/extraction limits, use absolute System32 tar; verify rejection of tampered assets and record provenance and runtime asset SHA-256 under `mvp-evidence/`.
 - [x] 2.2 [Lifecycle/parser, SC-MS-14-A/14-B, Layer 1/2] Preserve old ready assets and visible failed download status, serialize cancel/retry, distinguish execution/storage errors, normalize quoted paths and quiet JSON; verify local ASR boundary tests and real downloads/import in isolated data dir.
-- [x] 2.3 [Checkpoint/storage, SC-MS-14-B, Layer 1/2] Pin immutable version per job, retain referenced assets and recover after restart; demonstrate A鈫払 publication, recovery on A and new job on B, no fallback on missing A or legacy lock, record digest per run under `mvp-evidence/`.
+- [x] 2.3 [Checkpoint/storage, SC-MS-14-B, Layer 1/2] Pin immutable version per job, retain referenced assets and recover after restart; demonstrate A→B publication, recovery on A and new job on B, no fallback on missing A or legacy lock, record digest per run under `mvp-evidence/`.
 
 ## 3. Integration and evidence
 

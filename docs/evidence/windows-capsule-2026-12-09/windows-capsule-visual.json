@@ -1,0 +1,21 @@
+{
+  "scope": "native capsule visual/layout at 0.2.8 (rounded-rect card) on 125% DPI",
+  "status": "pass",
+  "version": "0.2.8",
+  "history": [
+    "0.2.7 fixed the stale width: the window now sizes to an unconstrained measure of its content, so 打开会议/收起/收回 are inside the HWND; 收回 became visible.",
+    "0.2.7 also drew a full-radius pill; the user rejected the shape.",
+    "0.2.8 replaced the pill with a rounded-rectangle card (panel radius 16 DIP, button radius 8 DIP, padding 12/8, 500-weight labels) to match the in-app 速记 card."
+  ],
+  "staleWidthCause": "SizeToContent with a WrapPanel row reported a narrower DesiredSize than the controls needed, and nothing re-fit the window when a control's visibility changed.",
+  "fix": [
+    "Manual sizing: measure an unconstrained root, cap at the work area, then set explicit Width/Height and position",
+    "Capsule row is a horizontal StackPanel; UpdateSurface re-fits after every visibility change",
+    "打开会议 stays hidden: stock Desktop 0.2.2-rc.5 has no verified sender-bound window-activation bridge",
+    "Notepad height follows content (notes scroll 48–216 DIP) instead of a fixed card"
+  ],
+  "geometry": { "capsulePx": "671x88", "notepadPx": "480x269", "pausedPx": "671x88", "dpi": 120, "capsuleDip": "537x70" },
+  "returnControl": { "present": true, "closedFrame": true, "foregroundUnchanged": true, "exitCode": 0 },
+  "screenshots": ["preview-capsule.png", "preview-notepad.png", "preview-paused.png"],
+  "notCovered": "orb screenshot, click-through on a real desktop, IME candidate window, mixed-DPI unplug, and the in-app 桌面置顶 → 收回 click path (see the status document, section 3)"
+}

@@ -1,0 +1,121 @@
+{
+  "scope": "standalone-wpf-helper (not installed Desktop/host E2E)",
+  "status": "pass",
+  "checks": {
+    "compileAndCachePath": "pass",
+    "readyAndDefaultGeometry": "pass",
+    "splitUtf8AndStateSequence": "pass",
+    "uia": "not run; requires --uia-disposable-vm",
+    "eof": {
+      "status": "pass",
+      "exitCode": 0,
+      "closedFrame": true,
+      "hwndGone": true
+    },
+    "savedAndSeededPlacementRestore": "pass",
+    "protocolQuit": {
+      "status": "pass",
+      "exitCode": 0,
+      "closedFrame": true,
+      "hwndGone": true
+    },
+    "overlimitClosesWithoutEof": {
+      "status": "pass",
+      "exitCode": 0,
+      "closedFrame": true,
+      "hwndGone": true
+    }
+  },
+  "windows": {
+    "default": {
+      "pid": 18828,
+      "hwnd": "1836420",
+      "topmost": true,
+      "noActivate": true,
+      "isForeground": false,
+      "dpi": 120,
+      "perMonitorV2": true,
+      "bounds": {
+        "left": 1457,
+        "top": 922,
+        "right": 1902,
+        "bottom": 1002
+      },
+      "work": {
+        "left": 0,
+        "top": 0,
+        "right": 1920,
+        "bottom": 1020
+      }
+    },
+    "pad": {
+      "pid": 18828,
+      "hwnd": "1836420",
+      "topmost": true,
+      "noActivate": true,
+      "isForeground": false,
+      "dpi": 120,
+      "perMonitorV2": true,
+      "bounds": {
+        "left": 1422,
+        "top": 487,
+        "right": 1902,
+        "bottom": 1002
+      },
+      "work": {
+        "left": 0,
+        "top": 0,
+        "right": 1920,
+        "bottom": 1020
+      }
+    },
+    "recordingCapsule": {
+      "pid": 18828,
+      "hwnd": "1836420",
+      "topmost": true,
+      "noActivate": true,
+      "isForeground": false,
+      "dpi": 120,
+      "perMonitorV2": true,
+      "bounds": {
+        "left": 1147,
+        "top": 922,
+        "right": 1902,
+        "bottom": 1002
+      },
+      "work": {
+        "left": 0,
+        "top": 0,
+        "right": 1920,
+        "bottom": 1020
+      }
+    },
+    "restored": {
+      "pid": 14104,
+      "hwnd": "1901956",
+      "topmost": true,
+      "noActivate": true,
+      "isForeground": false,
+      "dpi": 120,
+      "perMonitorV2": true,
+      "bounds": {
+        "left": 88,
+        "top": 69,
+        "right": 533,
+        "bottom": 149
+      },
+      "work": {
+        "left": 0,
+        "top": 0,
+        "right": 1920,
+        "bottom": 1020
+      }
+    }
+  },
+  "notCovered": [
+    "installed Desktop integration / host deduplication",
+    "IME composition / deliberate editor focus",
+    "hardware mixed-DPI, unplug, real meetings, screenshots",
+    "parent-process death (EOF and explicit close only)"
+  ]
+}

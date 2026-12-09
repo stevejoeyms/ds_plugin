@@ -1,14 +1,15 @@
 # Windows verification (in progress; not archive-ready)
 
+- Review handoff: `docs/WINDOWS-CAPSULE-E2E-STATUS-2026-12-09.md` (什么做了、什么没做、测试结果、复现命令); evidence copies under `docs/evidence/windows-capsule-2026-12-09/`.
 - Integration base: `da3159244338f6e90398f4658bc0f3bbfbb91001`; branch `windows-wpf-asr-e2e`; Windows 11 Pro build 26300; .NET Framework 4.8.10008; 120 DPI (125%); installed production DSH Desktop 0.2.2-rc.5. No settings, installed bundle or production meeting data changed.
 - Baseline `.gate/windows-upstream-baseline/report.json`: digest `94c6929ec334fdd04a0a4f57319f971f07dd37a71845fb8971a1050fc024ec5a`, captured before implementation.
-- Gate `.gate/windows-e2e/report.json`: PASS, `complete: true`, tree digest `deb50ff0dcaa9ce192d05cd820a4f9c636cb51a624a01b75e47b7903e6aacc29`; `archive-check` PASS.
+- Gate `.gate/windows-e2e/report.json` (re-run after adding the evidence scripts): PASS, `complete: true`, tree digest `0f7f3a1f021b72c66b3af203cbf828d6b757cd7aa983cc3d8612f0d27a4be804`; `archive-check` PASS on the same digest.
 
 | Layer | Status | Evidence and boundary |
 |---|---|---|
 | 1 unit/contracts | PASS (available scope) | Whole-repo `node --test`: 85 tests, 84 pass, 1 skipped (ffmpeg absent). Capsule protocol, Client takeover/return, ASR A/B lock and bundle/manifest checks are covered by fixtures, not the official GUI. |
 | 1 WPF compile + window | PASS (standalone) | `mvp-evidence/windows-capsule-smoke-2026-12-09.json`: real HWND, topmost, no-activate, PerMonitorV2 at 125%, no foreground change, placement restore, split UTF-8 framing, stale-seq rejection, EOF/quit/overlimit close with HWND gone. |
-| 1 capsule layout + return | PASS (0.2.7) | `mvp-evidence/windows-capsule-visual-0.2.7.json`: window now sizes to its content (671×80 px capsule, 480×269 px notepad at 120 DPI), 收回 is reachable and invoking it emits `closed`, exits 0 and leaves the foreground window unchanged; screenshots `preview-capsule.png` / `preview-notepad.png` / `preview-paused.png`. |
+| 1 capsule layout + return | PASS (0.2.8) | `docs/evidence/windows-capsule-2026-12-09/windows-capsule-visual.json`: the window sizes to its content (671×88 px capsule, 480×269 px notepad at 120 DPI) and 0.2.8 replaced the pill with a rounded-rectangle card (panel radius 16, button radius 8); `return-check.json`: 收回 is reachable, emits one `closed`, exits 0 and leaves the foreground window unchanged. |
 | 1 strict | PARTIAL | `validate --changes --strict`: 2/2 including this change. `validate --all --strict` still fails the unchanged upstream `meeting-skills` legacy scenario format; not caused by this change and not edited. |
 | 2 ASR real inference | PASS (35 s fixture) | `mvp-evidence/windows-asr-real-run.json`: verified official assets (four digests re-checked locally), published id `512bc1ad…1b8a`, real `sherpa-onnx-offline.exe` run 6.36 s, all four synthetic phrases recognised. |
 | 2 ASR A→B lock | PASS (real versions) | `mvp-evidence/windows-asr-ab-lock.json`: A `512bc1ad…1b8a` (v1.12.23) pinned into a v2 checkpoint, B `f826cb25…8cd9` (v1.12.21) published afterwards, interrupted job resumed with 4 lines on A, a fresh job used B, A stayed pinnable, and a v1 checkpoint was rejected with “本机转写检查点缺少可信模型版本”. |
@@ -17,3 +18,5 @@
 | 4 full workflow | PENDING | Needs isolation, consent, real audio, Teams and separately authorized text summary/handoff. Offline ASR was verified separately above. |
 
 Cross-cutting fix recorded in `mvp-evidence/windows-capsule-asr-2026-12-09.md`: concurrent reads of `meeting.json` made the Windows atomic rename fail with `EPERM` (152/300 writes under an aggressive reader; 0 after serializing reads and extending the retry). This affected real recordings because the capsule polls every 500 ms.
+
+Evidence-generator defect fixed during the handoff: the ASR scripts wrote their JSON before assigning `status`, so the two files recorded `"status": "fail"` despite successful runs. The scripts now compute the status first; both were re-run and pass, with the same transcript SHA-256 (`881b4a48…7f58`).

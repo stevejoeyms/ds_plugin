@@ -1,0 +1,19 @@
+{
+  "scope": "installed bundle 0.2.6: native compile + bridge launch from the installed directory (stub service)",
+  "status": "pass",
+  "installedDir": "<workspace>\\\\.gate\\\\meeting-bundle-JhpDSA",
+  "installedVersion": "0.2.6",
+  "verifiedFiles": 36,
+  "nativeFiles": [
+    "MeetingFloatingCapsule.cs",
+    "MeetingFloatingCapsule.manifest",
+    "MeetingFloatingCapsule.Surface.cs",
+    "MeetingFloatingCapsule.Window.cs"
+  ],
+  "supported": true,
+  "open": { "ready": true, "phase": "ready" },
+  "compiledFromInstalledNative": true,
+  "finalStatus": { "supported": true, "available": false, "ready": false, "phase": "closed" },
+  "strayCapsuleProcessesAfterClose": 0,
+  "notCovered": "in-app click path (client -> RPC -> host) and real recording; stub service only"
+}
