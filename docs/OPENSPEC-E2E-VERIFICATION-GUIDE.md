@@ -1,6 +1,7 @@
 # DSH Meeting Workspace — OpenSpec 全链路 E2E 验收测试指南
 
-> 适用基线：`main` / `feat/windows-closure`（已归档 `uiux-monitoring-closure`、`figma-minimalist-uiux`，覆盖主规格 [spec.md](file:///Users/joey/Documents/MyFile/project/company/dsh-meeting-workspace/openspec/specs/meeting-skills/spec.md) `REQ-MS-01` ~ `REQ-MS-12`）。
+> 适用基线：`main` / `feat/windows-closure`（已归档 `uiux-monitoring-closure`、`figma-minimalist-uiux`，覆盖主规格 [spec.md](file:///Users/joey/Documents/MyFile/project/company/dsh-meeting-workspace/openspec/specs/meeting-skills/spec.md) `REQ-MS-01` ~ `REQ-MS-12`）。  
+> **Windows 本机 ASR 下载与原生置顶胶囊专项 E2E 用例**：见 [WINDOWS-E2E-TEST-CASES.md](file:///Users/joey/Documents/MyFile/project/company/dsh-meeting-workspace/docs/WINDOWS-E2E-TEST-CASES.md)。
 
 ---
 
