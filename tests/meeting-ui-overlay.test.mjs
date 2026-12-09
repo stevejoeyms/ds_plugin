@@ -155,6 +155,15 @@ test('service.js supports idempotent record operations and fast async stop ack',
     const start1 = await service.dispatch('record', { action: 'start', confirmed: true, clientOpId: 'op-1' });
     const start2 = await service.dispatch('record', { action: 'start', confirmed: true, clientOpId: 'op-1' });
     assert.equal(start1.id, start2.id);
+    const opId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    let events = 0;
+    const off = service.subscribeDesktopPin(() => { ++events; });
+    const action = { action:'note', opId, meetingId:start1.id, text:'测试手记' };
+    await Promise.all([service.dispatchDesktopPin(action), service.dispatchDesktopPin(action)]);
+    assert.deepEqual((await service.desktopPinSnapshot()).notes.map(n => n.text), ['测试手记']);
+    assert.ok(events > 0);
+    await assert.rejects(service.dispatchDesktopPin({ ...action, meetingId:opId }), /会议已切换/);
+    off();
 
     const p1 = await service.dispatch('record', { action: 'pause', id: start1.id });
     assert.equal(p1.status, 'pausing');
@@ -475,6 +484,28 @@ test('createRecordingStore transient get jitter, >=3 failure escalation, noteErr
   await new Promise((r) => setTimeout(r, 30));
   await findBtn(tree, '桌面置顶').props.onClick();
   assert.ok(findAll(lastTree, (n) => JSON.stringify(n.children).includes('拦截了桌面置顶小窗')).length > 0);
+
+  // On supported Windows, take over only once native reports ready.
+  const originalCall = ctx.connection.rpc.call;
+  let openNativeCount = 0, releaseNative;
+  ctx.connection.rpc.call = async (api, method, payload, ...rest) => {
+    if (method !== 'meeting-workspace/native_overlay') return originalCall(api, method, payload, ...rest);
+    if (payload.action === 'open') {
+      ++openNativeCount;
+      return new Promise(resolve => { releaseNative = () => resolve({ ok:true, value:{ ready:true } }); });
+    }
+    return { ok:true, value:{ ready:false } };
+  };
+  const nativeOpening = findBtn(lastTree, '桌面置顶').props.onClick();
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(openNativeCount, 1);
+  assert.ok(findBtn(lastTree, '结束录音'), 'native readiness not yet confirmed');
+  releaseNative();
+  await nativeOpening;
+  assert.ok(!findBtn(lastTree, '结束录音'), 'one visible control surface');
+  await findBtn(lastTree, '收回应用内').props.onClick();
+  assert.ok(findBtn(lastTree, '结束录音'), 'confirmed close restores in-app controls');
+  ctx.connection.rpc.call = originalCall;
 
   // Double-click single-flight + happy path
   allowPip = true;

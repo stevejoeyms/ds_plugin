@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -30,6 +32,18 @@ test('staged Desktop bundle carries every runtime module with a sha256 manifest'
     assert.equal((await stat(join(bundle, 'client.js'))).size > 0, true);
     const verify = await run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', bundle, '--staged', bundle], { cwd: root, timeout: 30000 });
     assert.equal(JSON.parse(verify.stdout).ok, true);
+    if (process.platform === 'win32') {
+      const dataDir = await mkdtemp(join(tmpdir(), 'mw-wpf-cache-'));
+      try {
+        const { compileFloatingOverlay } = await import(pathToFileURL(join(bundle, 'floating-overlay-build.js')).href);
+        const compiled = await compileFloatingOverlay({ dataDir });
+        assert.match(compiled, /MeetingFloatingCapsule\.[a-f0-9]{64}\.exe$/);
+        const before = await stat(compiled);
+        assert.equal(await compileFloatingOverlay({ dataDir }), compiled);
+        assert.equal((await stat(compiled)).mtimeMs, before.mtimeMs, 'hot cache does not recompile');
+        assert.equal(JSON.parse((await run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', bundle, '--staged', bundle], { cwd: root, timeout: 30000 })).stdout).ok, true);
+      } finally { await rm(dataDir, { recursive:true, force:true, maxRetries:5, retryDelay:30 }); }
+    }
     // Raw source directory has un-concatenated client.js and lacks contracts/, so verify must reject it.
     await assert.rejects(
       run(process.execPath, ['scripts/verify-installed-bundle.mjs', '--installed', join(root, 'plugins/meeting-workspace'), '--staged', bundle], { cwd: root, timeout: 30000 }),

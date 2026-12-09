@@ -10,6 +10,8 @@ async function readJson(path, fallback) {
 }
 
 // One DSH profile owner, one serialized writer per meeting. Commit by replacing the whole revision.
+// Windows refuses the replacement while another handle reads the same path (EPERM/EBUSY), and the
+// desktop capsule polls this state every 500 ms, so callers must not read around this queue.
 export async function atomicJson(path, value) {
   const temp = path + '.' + randomUUID() + '.tmp';
   try {
@@ -19,8 +21,9 @@ export async function atomicJson(path, value) {
     for (let i = 0; ; i++) {
       try { await rename(temp, path); break; }
       catch (err) {
-        if (i >= 8 || !['EACCES','EPERM','EBUSY'].includes(err.code)) throw err;
-        await new Promise(resolve => setTimeout(resolve, 15 * (i + 1)));
+        // A scan or a foreign reader can hold the target briefly; retry long enough to cover that.
+        if (i >= 12 || !['EACCES','EPERM','EBUSY'].includes(err.code)) throw err;
+        await new Promise(resolve => setTimeout(resolve, Math.min(80, 10 * (i + 1))));
       }
     }
   } finally { await rm(temp, { force: true }).catch(() => {}); }
@@ -39,27 +42,31 @@ export function openStore(root) {
     next.then(clear, clear);
     return next;
   }
-  async function get(id) {
-    const record = await readJson(state(id), null);
+  // Raw reads run only inside the queue; never call them around a pending replacement.
+  const readRecord = id => readJson(state(id), null);
+  const get = id => serialize(id, async () => {
+    const record = await readRecord(id);
     if (!record) throw Error('会议不存在。');
     return record;
-  }
+  });
   return {
     dir, ensure, get,
     async list() {
       await ensure();
       const files = await readdir(root, { withFileTypes:true });
-      const records = await Promise.all(files.filter(file => file.isDirectory() && validId(file.name)).map(file => readJson(state(file.name), null)));
+      const records = await Promise.all(files.filter(file => file.isDirectory() && validId(file.name))
+        .map(file => serialize(file.name, () => readRecord(file.name))));
       return records.filter(Boolean).sort((a,b) => b.createdAt.localeCompare(a.createdAt));
     },
     async create(record) { await ensure(); await mkdir(dir(record.id), { mode:0o700 }); await atomicJson(state(record.id),record); return record; },
     change(id, update) { return serialize(id, async () => {
-      const data = await get(id);
+      const data = await readRecord(id);
+      if (!data) throw Error('会议不存在。');
       await update(data);
       await atomicJson(state(id), data);
       return data;
     }); },
-    readSettings: () => readJson(settingsPath, {}),
+    readSettings: () => serialize('settings', () => readJson(settingsPath, {})),
     writeSettings: value => serialize('settings', async () => { await ensure(); await atomicJson(settingsPath, value); }),
   };
 }

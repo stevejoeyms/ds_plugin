@@ -4,7 +4,7 @@ import { readFile, rm, stat } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { openStore } from './store.js';
+import { openStore, validId } from './store.js';
 import { createRecorder, recoverRecording } from './recorder.js';
 import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-errors.js';
 import { createTeamsMonitor } from './teams-monitor.js';
@@ -39,6 +39,9 @@ const safeError = err => {
 export function createMeetingService(ctx,root,life,deps={}) {
   const store = openStore(root);
   let activeId, recTail = Promise.resolve(), currentJob, currentId;
+  const pinListeners = new Set();
+  function notifyPin() { for (const listener of pinListeners) { try { listener(); } catch {} } }
+  function subscribeDesktopPin(listener) { pinListeners.add(listener); return () => pinListeners.delete(listener); }
   const recorder = deps.recorder ?? createRecorder({
     signal: life,
     onStatus: evt => {
@@ -52,7 +55,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
             r.status = 'failed';
             r.error = safeError(evt.error);
           }
-        }).catch(() => {});
+        }).then(notifyPin, notifyPin);
         return;
       }
       if (['pausing', 'paused', 'resuming', 'recording'].includes(evt.status)) {
@@ -62,7 +65,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
             r.status = evt.status;
             if (warnings.length) r.warning = warnings.join(' ');
           }
-        }).catch(() => {});
+        }).then(notifyPin, notifyPin);
       }
     },
   });
@@ -335,6 +338,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         return {id:row.id, status:'recording'};
       }
       if (!activeId || activeId!==payload.id) {
+        if (payload.fromOverlay) throw userError('会议已切换，请重新操作。');
         if (action==='stop' && payload.id) {
           const existing = await store.get(payload.id).catch(() => null);
           if (existing) {
@@ -346,6 +350,10 @@ export function createMeetingService(ctx,root,life,deps={}) {
       }
       const id=activeId;
       const current = await store.get(id).catch(() => null);
+      if (payload.fromOverlay && ((action === 'pause' && !['recording','pausing','paused'].includes(current?.status)) ||
+          (action === 'resume' && !['paused','resuming','recording'].includes(current?.status)))) {
+        throw userError('录音状态已变化，请重新操作。');
+      }
       if (action==='pause') {
         if (current && ['pausing','paused'].includes(current.status)) return { id, status: current.status };
         const res = await recorder.pause();
@@ -384,6 +392,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
             teams.setRecording(false);
             // A call that is still running right after a stop stays quiet for 3 minutes.
             teams.noticeRecordingStopped();
+            notifyPin();
           }
         };
         const stopPromise = recorder.stop({
@@ -406,8 +415,47 @@ export function createMeetingService(ctx,root,life,deps={}) {
         return { id, status: 'queued' };
       } else throw userError('无效的录音操作。');
     });
-    recTail=task;return task;
+    recTail=task;
+    void task.then(notifyPin, notifyPin);
+    return task;
   }
+
+  async function desktopPinSnapshot() {
+    await startup;
+    const meetingId = activeId;
+    if (!meetingId) return { meetingId: null, status: 'idle' };
+    const row = await store.get(meetingId);
+    if (meetingId !== activeId) return { meetingId: null, status: 'idle' };
+    const health = recorder.health;
+    const clockFrozen = ['stale', 'failed'].includes(health?.state);
+    const telemetry = clockFrozen ? null : health?.telemetry;
+    const db = rms => Number.isFinite(rms) && rms >= 0 ? Math.min(0, Math.max(-100, 20 * Math.log10(rms || 0.00001))) : null;
+    return { meetingId, status: row.status, elapsedMs: clockFrozen ? health.committedElapsedMs ?? 0 : recorder.elapsedMs(), clockFrozen,
+      warning: presented(row).warning, notes: (row.notes ?? []).slice(-24).map(n => ({ id:n.id, tsMs:n.atMs, text:n.text })),
+      telemetry: telemetry ? { micDb:db(telemetry.micRms), sysDb:db(telemetry.sysRms), diskFreeMb:telemetry.diskFreeMb } : null };
+  }
+
+  async function dispatchDesktopPin({ action, meetingId, opId, text }) {
+    await startup;
+    life.throwIfAborted();
+    if (!validId(opId)) throw userError('桌面小窗操作标识无效。');
+    if (action === 'start' && meetingId === null) return record({ action, confirmed:true, clientOpId:opId });
+    if (!validId(meetingId) || meetingId !== activeId) throw userError('会议已切换，请重新操作。');
+    if (['pause', 'resume', 'stop'].includes(action)) return record({ id:meetingId, action, fromOverlay:true });
+    if (action === 'note') {
+      if (!noCtrlMultiline(text) || !text.trim() || text.length > 2000) throw userError('手记不能为空，最多 2000 字。');
+      const id = meetingId;
+      await store.change(id, row => {
+        if (id !== activeId || !['recording', 'paused'].includes(row.status)) throw userError('会议状态已变化，未保存手记。');
+        if (!row.notes.some(note => note.id === opId)) row.notes.push({ id:opId, text:text.trim(), atMs:recorder.elapsedMs() });
+      });
+      notifyPin();
+      return { id, noteId:opId };
+    }
+    if (action === 'open_meeting' && deps.openDesktopMeeting) return deps.openDesktopMeeting(meetingId);
+    throw userError('无法打开会议，请从 DSH 主窗进入会议工作台。');
+  }
+
   const itemMap = row => new Map(['decisions','action_items'].flatMap((section,i)=>(row.artifact?.[section]??[]).map((item,n)=>[(i?'a:':'d:')+n,item])));
   async function dispatch(name,payload) {
     await startup;
@@ -517,5 +565,5 @@ export function createMeetingService(ctx,root,life,deps={}) {
       return new Response(request.method==='HEAD'||size===0?null:Readable.toWeb(createReadStream(path,{start,end,signal:request.signal})),{status,headers});
     } catch { return new Response(null,{status:404}); }
   }
-  return { dispatch, importFile, media, startup };
+  return { dispatch, importFile, media, startup, desktopPinSnapshot, subscribeDesktopPin, dispatchDesktopPin };
 }

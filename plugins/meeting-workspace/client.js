@@ -563,6 +563,9 @@ window.__ModuleLoader__.load({
       const [rememberSkipStart, setRememberSkipStart] = useState(false);
       const [pipWin, setPipWin] = useState(null);
       const [pipNotice, setPipNotice] = useState('');
+      const [nativeReady, setNativeReady] = useState(false);
+      const nativeReadyRef = useRef(false);
+      const nativeRevision = useRef(0);
       const orb = useRef(null);
       const padRef = useRef(null);
       const pipWinRef = useRef(null);
@@ -601,25 +604,64 @@ window.__ModuleLoader__.load({
           closePip();
         };
       }, [closePip]);
+      const updateNative = useCallback((value) => {
+        const wasReady = nativeReadyRef.current;
+        nativeReadyRef.current = value?.ready === true;
+        setNativeReady(nativeReadyRef.current);
+        if (wasReady && !nativeReadyRef.current) setExpanded(true);
+        if (value?.error) setPipNotice(value.error);
+      }, []);
+      useEffect(() => {
+        if (typeof window === 'undefined') return;
+        let stopped = false, inFlight = false;
+        const refresh = async () => {
+          if (inFlight || pipOpeningRef.current || pipWinRef.current) return;
+          const revision = nativeRevision.current;
+          inFlight = true;
+          try {
+            const value = await call(ctx, 'native_overlay', { action: 'status' });
+            if (!stopped && revision === nativeRevision.current) updateNative(value);
+          } catch {} finally { inFlight = false; }
+        };
+        void refresh();
+        const timer = setInterval(refresh, 1000);
+        return () => { stopped = true; clearInterval(timer); };
+      }, [ctx, updateNative]);
+      async function returnNative() {
+        const revision = ++nativeRevision.current;
+        try {
+          const value = await call(ctx, 'native_overlay', { action: 'return' });
+          if (!unmountedRef.current && revision === nativeRevision.current) updateNative(value);
+        } catch { setPipNotice('无法收回桌面小窗，请稍后重试。'); }
+      }
       const openPip = useCallback(async () => {
         setPipNotice('');
+        if (nativeReadyRef.current) return;
+        const fallback = async (blocked) => {
+          try {
+            const value = await call(ctx, 'native_overlay', { action: 'open', ...(padOpen && live?.id ? { padMeetingId: live.id } : {}) });
+            if (unmountedRef.current) return;
+            updateNative(value);
+            if (value?.ready) return;
+          } catch {}
+          if (!unmountedRef.current) setPipNotice(blocked ? '当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。' : '当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
+        };
         if (pipWinRef.current && !pipWinRef.current.closed) {
           try { pipWinRef.current.focus?.(); } catch {}
           return;
         }
         const portal = resolveCreatePortal();
         const pipApi = typeof window !== 'undefined' ? window.documentPictureInPicture : null;
-        if (typeof portal !== 'function' || typeof pipApi?.requestWindow !== 'function') {
-          setPipNotice('当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
-          return;
-        }
         if (pipOpeningRef.current) return;
         pipOpeningRef.current = true;
+        ++nativeRevision.current;
+        let attemptedWindow;
         try {
+          if (typeof portal !== 'function' || typeof pipApi?.requestWindow !== 'function') { await fallback(); return; }
           if (pipApi.window && !pipApi.window.closed) {
             try { pipApi.window.close(); } catch {}
           }
-          const win = await pipApi.requestWindow({ width: 420, height: padOpen ? 460 : 196 });
+          const win = attemptedWindow = await pipApi.requestWindow({ width: 420, height: padOpen ? 460 : 196 });
           if (unmountedRef.current || !win || win.closed) {
             try { win?.close?.(); } catch {}
             return;
@@ -645,11 +687,12 @@ window.__ModuleLoader__.load({
         } catch {
           pipWinRef.current = null;
           setPipWin(null);
-          setPipNotice('当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。');
+          try { attemptedWindow?.close?.(); } catch {}
+          await fallback(true);
         } finally {
           pipOpeningRef.current = false;
         }
-      }, [padOpen]);
+      }, [ctx, live?.id, padOpen, updateNative]);
       useEffect(() => {
         if (!live) return;
         const onKey = (event) => {
@@ -905,9 +948,9 @@ window.__ModuleLoader__.load({
         } },
       h('style', null, OVERLAY_CSS),
       pipSurface,
-      pipActive ? h('div', { className: 'mw-pip-chip', role: 'status' },
-        h('span', null, '桌面小窗置顶中'),
-        button('收回应用内', { onClick: closePip }))
+      pipActive || nativeReady ? h('div', { className: 'mw-pip-chip', role: 'status' },
+        h('span', null, nativeReady ? '原生桌面浮窗置顶中' : '桌面小窗置顶中'),
+        button('收回应用内', { onClick: nativeReady ? returnNative : closePip }))
         : [
           renderConfirmModal(),
           mode === 'notepad' && renderNotepad(false),

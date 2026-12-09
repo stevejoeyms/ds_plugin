@@ -1,564 +1,634 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { createWriteStream, statSync } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { lstat, mkdir, open, opendir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { DEFAULT_MODELSCOPE_BASE, TRUSTED_ASR_ASSETS } from './asr-assets.js';
+
+export { DEFAULT_MODELSCOPE_BASE };
+export const DEFAULT_CLI_ARCHIVE = TRUSTED_ASR_ASSETS[0].archive.name;
+export const DEFAULT_CLI_URLS = Object.freeze([TRUSTED_ASR_ASSETS[0].archive.url]);
+export const ESTIMATED_TOTAL_BYTES = totalBytes(TRUSTED_ASR_ASSETS[0]);
 
 const execFileAsync = promisify(execFile);
+const NAMES = Object.freeze({ model: 'model.int8.onnx', tokens: 'tokens.txt', exe: 'sherpa-onnx-offline.exe' });
+const FILE_KEYS = Object.keys(NAMES);
+const CONTROL = /[\x00-\x1f\x7f]/;
+const SHA256 = /^[0-9a-f]{64}$/;
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const STORAGE_CODES = new Set(['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'ENOSPC', 'EDQUOT', 'EROFS', 'EBUSY', 'EMFILE', 'ENFILE', 'EIO', 'EEXIST', 'EXDEV', 'ENAMETOOLONG']);
+const MAX_ENTRIES = 1024;
+const MAX_EXPANDED_BYTES = 1536 * 1024 * 1024; // Official static archives include a large, unused onnxruntime.lib.
+const MAX_TOOL_OUTPUT = 1024 * 1024;
 
-export const DEFAULT_MODELSCOPE_BASE =
-  'https://modelscope.cn/models/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/master';
-export const DEFAULT_CLI_ARCHIVE = 'sherpa-onnx-v1.10.30-win-x64-static.tar.bz2';
-export const DEFAULT_CLI_URLS = Object.freeze([
-  `https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.30/${DEFAULT_CLI_ARCHIVE}`,
-  `https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.30/${DEFAULT_CLI_ARCHIVE}`,
-]);
-export const ESTIMATED_TOTAL_BYTES = 240 * 1024 * 1024;
-
-const CTRL_RE = /[\x00-\x1f\x7f]/;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
-
-function isAllowedUrlObject(u) {
-  if (!u || u.username || u.password || u.hash) return false;
-  if (u.protocol === 'https:') return true;
-  return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname);
+function allowedUrl(u) {
+  return u && !u.username && !u.password && !u.hash &&
+    (u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.has(u.hostname)));
 }
 
 export function validateMirrorUrl(raw) {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== 'string' || CONTROL.test(raw)) return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 500 || CTRL_RE.test(trimmed)) return null;
-  let u;
-  try { u = new URL(trimmed); } catch { return null; }
-  if (!isAllowedUrlObject(u)) return null;
-  return trimmed.replace(/\/+$/, '');
+  if (!trimmed || trimmed.length > 500) return null;
+  try {
+    const url = new URL(trimmed);
+    return allowedUrl(url) && !url.search ? url.href.replace(/\/+$/, '') : null;
+  } catch { return null; }
 }
 
 export function validateLocalPath(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 500 || CTRL_RE.test(trimmed)) return null;
-  if (trimmed.startsWith('\\\\.\\') || trimmed.startsWith('//./')) return null;
-  if (!isAbsolute(trimmed)) return null;
-  return resolve(trimmed);
+  if (typeof raw !== 'string' || CONTROL.test(raw) || raw.length > 504) return null;
+  let path = raw.trim();
+  if (path.startsWith('"') || path.startsWith("'")) {
+    if (path.length < 2 || path.at(-1) !== path[0]) return null;
+    path = path.slice(1, -1);
+  }
+  if (!path || path.length > 500 || path.includes('"') || /^[\\/]{2}[.?][\\/]/.test(path)) return null;
+  if (!isAbsolute(path) || (process.platform === 'win32' && !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(path))) return null;
+  return resolve(path);
 }
 
-function classifyDownloadError(err) {
-  if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR') return 'cancelled';
-  if (err?.reason && ['http', 'network', 'timeout', 'integrity', 'storage'].includes(err.reason)) return err.reason;
-  const msg = String(err?.message || '').toLowerCase();
-  if (msg.includes('timeout')) return 'timeout';
-  if (msg.includes('http') || msg.includes('html') || msg.includes('status')) return 'http';
-  if (msg.includes('enospc') || msg.includes('eacces') || msg.includes('eperm')) return 'storage';
-  if (msg.includes('fetch') || msg.includes('econn') || msg.includes('enotfound')) return 'network';
-  return 'unknown';
+function error(reason, message) {
+  return Object.assign(new Error(message), { reason });
+}
+const integrity = (msg = '文件大小、SHA-256 或架构与受信任清单不匹配。') => error('integrity', msg);
+const storage = () => error('storage', '无法读写本机转写资产或临时文件。请检查磁盘空间与目录权限。');
+const abortError = () => new DOMException('Aborted', 'AbortError');
+const isAbort = (err) => err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
+function checkAbort(signal) { if (signal?.aborted) throw abortError(); }
+function combine(...signals) {
+  const present = signals.filter(Boolean);
+  return present.length > 1 ? AbortSignal.any(present) : present[0];
 }
 
-function taggedError(message, reason) {
-  const err = new Error(message);
-  err.reason = reason;
-  return err;
+function withAbort(promise, signal) {
+  if (!signal) return promise;
+  checkAbort(signal);
+  return new Promise((resolveWait, rejectWait) => {
+    const onAbort = () => rejectWait(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolveWait, rejectWait).finally(() => signal.removeEventListener('abort', onAbort));
+  });
 }
 
-async function renameRetry(from, to) {
-  for (let i = 0; i < 6; i++) {
+function totalBytes(asset) { return asset.model.size + asset.tokens.size + asset.archive.size; }
+function assetIdentity(asset) {
+  return createHash('sha256').update(JSON.stringify(['windows-x64', ...FILE_KEYS.map((key) => [NAMES[key], asset[key].size, asset[key].sha256])])).digest('hex');
+}
+function verifiedManifest(specs) {
+  const versions = new Map();
+  for (const spec of specs) {
+    const asset = structuredClone(spec);
+    for (const key of [...FILE_KEYS, 'archive']) {
+      const item = asset[key];
+      if (!item || !SHA256.test(item.sha256) || !Number.isSafeInteger(item.size) || item.size <= 0 || item.size > MAX_EXPANDED_BYTES) {
+        throw Error('Invalid trusted ASR asset manifest');
+      }
+    }
+    if (!/^[\w.-]+\.tar\.bz2$/.test(asset.archive.name) || !safeMember(asset.archive.member) || basename(asset.archive.member) !== NAMES.exe) {
+      throw Error('Invalid trusted ASR archive member');
+    }
+    asset.id = assetIdentity(asset);
+    versions.set(asset.id, asset);
+  }
+  if (!versions.size) throw Error('Empty trusted ASR asset manifest');
+  return versions;
+}
+
+async function renameRetry(from, to, signal) {
+  for (let i = 0; ; i++) {
+    checkAbort(signal);
     try { await rename(from, to); return; }
     catch (err) {
-      if ((err.code !== 'EBUSY' && err.code !== 'EPERM') || i === 5) throw err;
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code) || i === 5) throw err;
       await new Promise((r) => setTimeout(r, 40 * (i + 1)));
     }
   }
 }
 
-async function findAssetFiles(dir, found = {}, depth = 0) {
-  if (depth > 4) return found;
-  const entries = await readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    const info = await lstat(full);
-    if (info.isSymbolicLink()) throw taggedError('压缩包包含不支持的符号链接。', 'integrity');
-    if (info.isDirectory()) {
-      await findAssetFiles(full, found, depth + 1);
-    } else if (info.isFile()) {
-      if (entry.name === 'model.int8.onnx' && !found.model) found.model = full;
-      else if (entry.name === 'tokens.txt' && !found.tokens) found.tokens = full;
-      else if (entry.name === 'sherpa-onnx-offline.exe' && !found.exe) found.exe = full;
+async function verifyFile(path, specs, signal, destination) {
+  checkAbort(signal);
+  const info = await lstat(path);
+  const candidates = specs.filter(({ size }) => size === info.size);
+  if (!info.isFile() || info.nlink !== 1 || !candidates.length) throw integrity();
+  const hash = createHash('sha256');
+  const input = createReadStream(path, { signal });
+  const { meter, finish } = fileMeter(info.size, hash);
+  if (destination) {
+    await pipeline(input, meter, createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal });
+  } else {
+    // Drain the same bounded stream without creating a second on-disk copy.
+    await pipeline(input, meter, async (source) => { for await (const _chunk of source) { /* already hashed */ } }, { signal });
+  }
+  const digest = finish();
+  const match = candidates.find(({ sha256 }) => sha256 === digest);
+  if (!match) throw integrity();
+  return match;
+}
+
+function fileMeter(size, hash, onBytes = () => {}) {
+  let bytes = 0;
+  return {
+    meter: new Transform({
+      transform(chunk, _encoding, callback) {
+        bytes += chunk.length;
+        if (bytes > size) return callback(integrity('文件超过受信任清单的字节上限。'));
+        hash.update(chunk);
+        onBytes(chunk.length);
+        callback(null, chunk);
+      },
+    }),
+    finish() {
+      if (bytes !== size) throw integrity('文件大小与受信任清单不匹配。');
+      return hash.digest('hex');
+    },
+  };
+}
+
+async function verifyX64(path) {
+  const file = await open(path, 'r');
+  try {
+    const dos = Buffer.alloc(64);
+    if ((await file.read(dos, 0, dos.length, 0)).bytesRead !== dos.length || dos.readUInt16LE(0) !== 0x5a4d) throw integrity();
+    const offset = dos.readUInt32LE(0x3c);
+    const pe = Buffer.alloc(26);
+    if (offset < 64 || (await file.read(pe, 0, pe.length, offset)).bytesRead !== pe.length ||
+      pe.readUInt32LE(0) !== 0x4550 || pe.readUInt16LE(4) !== 0x8664 || pe.readUInt16LE(20) < 2 || pe.readUInt16LE(24) !== 0x20b ||
+      (pe.readUInt16LE(22) & 0x2002) !== 0x0002) throw integrity('运行文件不是 Windows x64 PE 可执行文件。');
+  } finally { await file.close(); }
+}
+
+function safeMember(name) {
+  if (!name || name.length > 240) return false;
+  const parts = name.replace(/\/$/, '').split('/');
+  return parts.every((p) => /^[\w][\w .-]*$/.test(p) && !/[. ]$/.test(p) && !/^(?:aux|con|prn|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(p));
+}
+
+function checkArchiveListing(list, verbose, asset) {
+  const lines = (s) => String(s || '').split(/\r?\n/).filter(Boolean);
+  const names = lines(list);
+  const details = lines(verbose);
+  if (!names.length || names.length > MAX_ENTRIES || names.length !== details.length) throw integrity('压缩包条目数量异常。');
+  let expanded = 0;
+  const seen = new Map();
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
+    const canonical = name.replace(/\/$/, '').toLowerCase();
+    const line = details[i];
+    // bsdtar: permissions, link count, owner, group, size, localized date and name.
+    const fields = /^([-d])[rwxstST-]{9}\s+\d+\s+\S+\s+\S+\s+(\d+)\s+/.exec(line);
+    if (!safeMember(name) || seen.has(canonical) || !fields || /\s(?:->|link to)\s/.test(line) || !line.endsWith(` ${name}`)) {
+      throw integrity('压缩包含非法路径、链接或特殊条目。');
+    }
+    const size = Number(fields[2]);
+    expanded += size;
+    if (!Number.isSafeInteger(expanded) || expanded > MAX_EXPANDED_BYTES) throw integrity('压缩包展开字节超过上限。');
+    seen.set(canonical, fields[1]);
+    if (name === asset.archive.member && (fields[1] !== '-' || size !== asset.exe.size)) throw integrity();
+  }
+  if (!names.includes(asset.archive.member)) throw integrity('压缩包缺少固定的 Windows x64 运行文件。');
+  for (const path of seen.keys()) {
+    let slash = path.indexOf('/');
+    while (slash >= 0) {
+      if (seen.get(path.slice(0, slash)) === '-') throw integrity('压缩包路径冲突。');
+      slash = path.indexOf('/', slash + 1);
     }
   }
+}
+
+async function findImportFiles(dir, signal) {
+  let count = 0;
+  const found = {};
+  const keys = new Map(FILE_KEYS.map((key) => [NAMES[key], key]));
+  async function walk(path, depth) {
+    if (depth > 8) throw integrity('导入目录层级超过上限。');
+    for await (const entry of await opendir(path)) {
+      checkAbort(signal);
+      if (++count > MAX_ENTRIES) throw integrity('导入目录条目数量超过上限。');
+      const p = join(path, entry.name);
+      const info = await lstat(p);
+      if (info.isDirectory()) await walk(p, depth + 1);
+      else if (info.isFile() && info.nlink === 1) {
+        const key = keys.get(entry.name);
+        if (key) {
+          if (found[key]) throw integrity('导入目录包含重复模型或运行文件。');
+          found[key] = p;
+        }
+      } else throw integrity('导入目录包含链接或特殊条目。');
+    }
+  }
+  await walk(dir, 0);
+  if (FILE_KEYS.some((key) => !found[key])) throw integrity('缺少 model.int8.onnx、tokens.txt 或 sherpa-onnx-offline.exe。');
   return found;
 }
 
-export function parseSherpaOutput(stdout, stderr = '') {
-  const extractJson = (raw) => {
-    const out = [];
-    for (const line of String(raw || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-      if (line.startsWith('{') && line.endsWith('}')) {
-        try {
-          const parsed = JSON.parse(line);
-          if (typeof parsed.text === 'string' && parsed.text.trim()) out.push(parsed.text.trim());
-        } catch {}
-      }
+export function parseSherpaOutput(stdout, stderr = '', { jsonOnly = false } = {}) {
+  const lines = (raw) => String(raw || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  // Upstream sherpa-offline writes AsJsonString to stderr, including empty text for silence.
+  for (const raw of [stderr, stdout]) {
+    const texts = [];
+    for (const line of lines(raw)) {
+      if (!line.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (typeof obj.text === 'string') texts.push(obj.text.trim());
+      } catch { /* log line, not a result */ }
     }
-    return out;
-  };
-  const jsonOut = extractJson(stdout);
-  if (jsonOut.length) return jsonOut.join(' ').trim();
-  const jsonErr = extractJson(stderr);
-  if (jsonErr.length) return jsonErr.join(' ').trim();
-
-  const lines = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const texts = [];
-  for (const line of lines) {
-    if (/^(Creating recognizer|Elapsed|Wave filename|Num threads|Started|Done|Real time factor|Audio duration|recognizer created|OfflineRecognizerConfig|parse-options\.cc|decoding method|----+)/i.test(line)) continue;
-    texts.push(line);
+    if (texts.length) return texts.filter(Boolean).join(' ');
   }
-  return texts.join(' ').trim();
+  if (jsonOnly) throw error('execution', '本机转写进程未返回有效的 JSON 识别结果。');
+  return lines(stdout).filter((line) => !/^(?:\{|Creating recognizer|Elapsed|Wave filename|Num threads|Started|Done|Real time factor|Audio duration|recognizer created|OfflineRecognizerConfig|parse-options\.cc|decoding method|----+)|\.wav["']?$/i.test(line)).join(' ');
 }
 
 export function createLocalAsrManager({
-  root,
-  signal: lifeSignal,
-  fetchFn = globalThis.fetch,
-  execFileFn = execFileAsync,
-  platform = process.platform,
+  root, signal: lifeSignal, fetchFn = globalThis.fetch, execFileFn = execFileAsync,
+  platform = process.platform, arch = process.arch, systemRoot = process.env.SystemRoot,
+  assets = TRUSTED_ASR_ASSETS, // Trusted constructor-only fixture seam; never populated from prepare payloads.
 } = {}) {
-  const supported = platform === 'win32';
-  const baseDir = root ? join(root, 'local-asr') : null;
-  const readyDir = baseDir ? join(baseDir, 'ready') : null;
-
-  let activeJob = null;
-  let activeInferenceCount = 0;
+  const supported = platform === 'win32' && arch === 'x64';
+  const baseDir = root ? join(resolve(root), 'local-asr') : null;
+  const versionsDir = baseDir && join(baseDir, 'versions');
+  const currentFile = baseDir && join(baseDir, 'current');
+  const system32 = /^[a-z]:[\\/]/i.test(systemRoot || '') ? win32.join(systemRoot, 'System32') : null;
+  const tarExe = system32 && win32.join(system32, 'tar.exe');
+  const manifest = verifiedManifest(assets);
+  const known = [...manifest.values()];
+  let currentId = null;
+  let initialization;
+  let active;
+  let queued;
   const listeners = new Set();
-  const state = {
-    phase: supported ? 'unprepared' : 'unavailable',
-    supported,
-    source: supported ? 'plugin' : 'host',
-    downloadedBytes: 0,
-    totalBytes: 0,
-    percent: undefined,
-    step: undefined,
-    reason: undefined,
-    errorMessage: undefined,
-  };
+  let state = { phase: supported ? 'unprepared' : 'unavailable' };
 
+  function snapshot() {
+    return { ...state, supported, source: supported ? 'plugin' : 'host', ready: currentId !== null, ...(currentId ? { assetId: currentId } : {}) };
+  }
   function emit() {
-    const snap = status();
-    for (const fn of [...listeners]) {
-      try { fn(snap); } catch {}
+    const snap = snapshot();
+    for (const listener of [...listeners]) {
+      try { listener(snap); } catch { /* subscriber errors cannot affect publication */ }
     }
   }
+  function status() { void initialize(); return snapshot(); }
 
-  function checkReadySync() {
-    if (!supported || !readyDir || activeJob) return false;
+  async function requireDirectory(path, create = false) {
+    if (create) await mkdir(path, { recursive: true });
+    if (!(await lstat(path)).isDirectory()) throw integrity('资产目录不能是链接或特殊路径。');
+  }
+
+  async function verifyVersion(id, signal) {
+    const asset = manifest.get(id);
+    if (!asset) throw integrity('请求的本机转写资产版本不在受信任清单中。');
+    const dir = join(versionsDir, id);
     try {
-      const m = statSync(join(readyDir, 'model.int8.onnx'));
-      const t = statSync(join(readyDir, 'tokens.txt'));
-      const e = statSync(join(readyDir, 'sherpa-onnx-offline.exe'));
-      if (m.isFile() && m.size > 0 && t.isFile() && t.size > 0 && e.isFile() && e.size > 0) {
-        state.phase = 'ready';
-        state.percent = 100;
-        state.reason = undefined;
-        state.step = undefined;
-        return true;
+      for (const path of [baseDir, versionsDir, dir]) await requireDirectory(path);
+      // Only these verified files may sit next to the executable (Windows loader search order).
+      const seen = new Set();
+      for await (const entry of await opendir(dir)) {
+        if (!Object.values(NAMES).includes(entry.name)) throw integrity('资产目录包含未验证文件。');
+        seen.add(entry.name);
       }
-    } catch {}
-    if (state.phase === 'ready') {
-      state.phase = 'unprepared';
-      state.percent = undefined;
-      state.downloadedBytes = 0;
-      state.totalBytes = 0;
-    }
-    return false;
-  }
-
-  function status() {
-    checkReadySync();
-    return {
-      phase: state.phase,
-      supported: state.supported,
-      source: state.source,
-      ...(Number.isFinite(state.percent) ? { percent: state.percent } : {}),
-      ...(state.downloadedBytes > 0 ? { downloadedBytes: state.downloadedBytes } : {}),
-      ...(state.totalBytes > 0 ? { totalBytes: state.totalBytes } : {}),
-      ...(state.step ? { step: state.step } : {}),
-      ...(state.reason ? { reason: state.reason } : {}),
-    };
-  }
-
-  async function checkReadyOnDisk() {
-    if (!supported || !readyDir) return false;
-    try {
-      const [m, t, e] = await Promise.all([
-        stat(join(readyDir, 'model.int8.onnx')),
-        stat(join(readyDir, 'tokens.txt')),
-        stat(join(readyDir, 'sherpa-onnx-offline.exe')),
-      ]);
-      if (m.isFile() && m.size > 0 && t.isFile() && t.size > 0 && e.isFile() && e.size > 0) {
-        if (!activeJob && state.phase !== 'ready') {
-          state.phase = 'ready';
-          state.percent = 100;
-          state.reason = undefined;
-          state.step = undefined;
-          emit();
-        }
-        return true;
-      }
-    } catch {}
-    if (!activeJob && state.phase === 'ready') {
-      state.phase = 'unprepared';
-      state.percent = undefined;
-      state.downloadedBytes = 0;
-      state.totalBytes = 0;
-      emit();
-    }
-    return false;
-  }
-
-  async function cleanupOrphanStaging() {
-    if (!baseDir) return;
-    try {
-      const entries = await readdir(baseDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory() && entry.name.startsWith('.staging-')) {
-          await rm(join(baseDir, entry.name), { recursive: true, force: true }).catch(() => {});
-        }
-      }
-    } catch {}
-  }
-
-  if (lifeSignal) {
-    lifeSignal.addEventListener('abort', () => {
-      if (activeJob) {
-        try { activeJob.controller.abort(); } catch {}
-      }
-    }, { once: true });
-  }
-
-  async function downloadFile(url, destFile, jobSignal, onChunk) {
-    if (jobSignal.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
-    const idleController = new AbortController();
-    let idle = setTimeout(() => idleController.abort(taggedError('下载空闲超时。', 'timeout')), 30000);
-    const resetIdle = () => {
-      clearTimeout(idle);
-      idle = setTimeout(() => idleController.abort(taggedError('下载空闲超时。', 'timeout')), 30000);
-    };
-    const combinedSignal = AbortSignal.any([jobSignal, idleController.signal]);
-    const partPath = destFile + '.part';
-    try {
-      const res = await fetchFn(url, {
-        signal: combinedSignal,
-        redirect: 'follow',
-        headers: { 'accept-encoding': 'identity' },
-      });
-      if (res.url) {
-        let finalUrl;
-        try { finalUrl = new URL(res.url); } catch { finalUrl = null; }
-        if (!isAllowedUrlObject(finalUrl)) { await res.body?.cancel?.().catch(() => {}); throw taggedError('重定向到不受信任的地址。', 'http'); }
-      }
-      if (!res.ok) { await res.body?.cancel?.().catch(() => {}); throw taggedError(`HTTP ${res.status}`, 'http'); }
-      const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
-      if (ctype.includes('text/html')) { await res.body?.cancel?.().catch(() => {}); throw taggedError('下载地址返回了网页而非模型文件。', 'http'); }
-      const contentEncoding = String(res.headers?.get?.('content-encoding') || '').trim().toLowerCase();
-      const compressed = Boolean(contentEncoding && contentEncoding !== 'identity');
-      const rawLen = res.headers?.get?.('content-length');
-      const expected = rawLen == null ? null : Number(rawLen);
-      if (expected === 0) { await res.body?.cancel?.().catch(() => {}); throw taggedError('响应内容为空（0 字节）。', 'integrity'); }
-      const body = res.body;
-      if (!body) throw taggedError('响应体为空。', 'http');
-
-      let written = 0;
-      const readable = typeof body.getReader === 'function' ? Readable.fromWeb(body) : body;
-      const out = createWriteStream(partPath, { mode: 0o600 });
-      const meter = new Transform({
-        transform(chunk, _enc, cb) {
-          resetIdle();
-          written += chunk.length;
-          onChunk(chunk.length, Number.isFinite(expected) && expected > 0 ? expected : 0);
-          cb(null, chunk);
-        },
-      });
-      await pipeline(readable, meter, out, { signal: combinedSignal });
-      if (written === 0) throw taggedError('下载文件为空（0 字节）。', 'integrity');
-      if (!compressed && Number.isFinite(expected) && expected > 0 && written !== expected) {
-        throw taggedError('下载文件大小与响应头不一致。', 'integrity');
-      }
-      await renameRetry(partPath, destFile);
+      if (seen.size !== FILE_KEYS.length) throw integrity('请求的本机转写资产版本不完整。');
+      await Promise.all(FILE_KEYS.map((key) => verifyFile(join(dir, NAMES[key]), [asset[key]], signal)));
+      await verifyX64(join(dir, NAMES.exe));
+      checkAbort(signal);
+      return dir;
     } catch (err) {
-      await rm(partPath, { force: true }).catch(() => {});
-      if (idleController.signal.aborted && !jobSignal.aborted) {
-        throw idleController.signal.reason || taggedError('下载空闲超时。', 'timeout');
-      }
+      if (err?.code === 'ENOENT') throw integrity('请求的本机转写资产版本缺失。');
       throw err;
-    } finally {
-      clearTimeout(idle);
     }
   }
 
-  async function safeExtractArchive(archivePath, extractDir, jobSignal) {
-    const resolved = resolve(archivePath);
-    const tarExe = platform === 'win32' ? 'tar.exe' : 'tar';
-    const execOpts = { signal: jobSignal, shell: false, windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 };
-    const [{ stdout: listOut }, { stdout: verbOut }] = await Promise.all([
-      execFileFn(tarExe, ['-tf', resolved], execOpts),
-      execFileFn(tarExe, ['-tvf', resolved], execOpts),
-    ]);
-    const members = String(listOut || '').split(/\r?\n/).map((s) => s.replace(/\r$/, '')).filter(Boolean);
-    const verbLines = String(verbOut || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (!members.length || !verbLines.length) throw taggedError('压缩包内容为空。', 'integrity');
-    for (const line of verbLines) {
-      if (!/^[-d]/i.test(line) || /\s->\s|\slink to\s/i.test(line)) {
-        throw taggedError('压缩包包含不支持的符号链接或特殊条目。', 'integrity');
-      }
-    }
-    for (const member of members) {
-      const parts = member.split(/[\\/]/);
-      if (member.startsWith('/') || member.startsWith('\\') || /^[A-Za-z]:/.test(member) || parts.includes('..')) {
-        throw taggedError('压缩包包含非法路径。', 'integrity');
-      }
-    }
-    await mkdir(extractDir, { recursive: true });
-    await execFileFn(tarExe, ['-xf', resolved, '-C', extractDir], {
-      signal: jobSignal,
-      shell: false,
-      windowsHide: true,
-      timeout: 120000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
+  async function verifyAndCopy(found, stage, signal, expected = known) {
+    await mkdir(stage);
+    const exe = join(stage, NAMES.exe);
+    const info = await verifyFile(found.exe, expected.map((asset) => asset.exe), signal, exe);
+    await verifyX64(exe);
+    const asset = expected.find((entry) => entry.exe === info);
+    // When a known archive or mirror supplied the version, still verify the bytes staged for publication.
+    await verifyFile(found.model, [asset.model], signal, join(stage, NAMES.model));
+    await verifyFile(found.tokens, [asset.tokens], signal, join(stage, NAMES.tokens));
+    return asset;
   }
 
-  async function promoteFromDir(found, jobSignal) {
-    if (!found.model || !found.tokens || !found.exe) {
-      throw taggedError('缺少必要模型或运行文件（model.int8.onnx / tokens.txt / sherpa-onnx-offline.exe）。', 'integrity');
-    }
-    for (const p of [found.model, found.tokens, found.exe]) {
-      const info = await stat(p);
-      if (!info.isFile() || info.size <= 0) {
-        throw taggedError('模型或运行文件为空，校验失败。', 'integrity');
+  async function publish(stage, asset, staging, signal, beforeCommit = () => {}) {
+    await requireDirectory(versionsDir, true);
+    const target = join(versionsDir, asset.id);
+    // Never overwrite an existing digest directory, even if it is damaged.
+    let exists = true;
+    try { await lstat(target); } catch (err) { if (err.code !== 'ENOENT') throw err; exists = false; }
+    if (exists) await verifyVersion(asset.id, signal);
+    else {
+      try { await renameRetry(stage, target, signal); }
+      catch (err) {
+        checkAbort(signal);
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+        // A same-version publisher may have won; accept only after verifying its contents.
+        await verifyVersion(asset.id, signal);
       }
     }
-    jobSignal?.throwIfAborted?.();
-    if (activeInferenceCount > 0) {
-      throw taggedError('正在执行本机转写，请稍后再更新模型。', 'storage');
-    }
-    const stagingPromote = join(baseDir, '.staging-promote-' + randomUUID());
-    const backup = join(baseDir, '.ready-bak-' + randomUUID());
-    let hadReady = false;
+    const pointer = join(staging, 'current.next');
+    await writeFile(pointer, `${asset.id}\n`, { flag: 'wx', mode: 0o600, signal });
+    checkAbort(signal);
+    beforeCommit(); // A pointer swap in flight is the commit point; cancellation loses here.
+    await renameRetry(pointer, currentFile);
+    currentId = asset.id;
+  }
+
+  function initialize() {
+    if (!supported || !baseDir) return Promise.resolve();
+    return initialization ??= (async () => {
+      try {
+        await requireDirectory(baseDir);
+        let info;
+        try { info = await lstat(currentFile); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+        if (info) {
+          if (!info.isFile() || info.nlink !== 1 || info.size !== 65) throw integrity();
+          const pointer = await open(currentFile, 'r');
+          const raw = Buffer.alloc(66);
+          let bytesRead;
+          try { ({ bytesRead } = await pointer.read(raw)); } finally { await pointer.close(); }
+          const id = raw.subarray(0, 64).toString('ascii');
+          if (bytesRead !== 65 || raw[64] !== 10 || !SHA256.test(id) || !raw.subarray(0, 64).equals(Buffer.from(id))) throw integrity();
+          await verifyVersion(id, lifeSignal);
+          currentId = id;
+        } else {
+          const legacy = join(baseDir, 'ready');
+          await requireDirectory(legacy);
+          const staging = join(baseDir, `.staging-${randomUUID()}`);
+          await mkdir(staging);
+          try {
+            const stage = join(staging, 'version');
+            const asset = await verifyAndCopy(await findImportFiles(legacy, lifeSignal), stage, lifeSignal);
+            await publish(stage, asset, staging, lifeSignal);
+          } finally { await clean(staging); }
+        }
+        if (!active && state.phase === 'unprepared') state = { phase: 'ready', percent: 100 };
+      } catch { /* absent or invalid assets are not eligible for inference */ }
+      if (currentId) emit();
+    })();
+  }
+
+  async function clean(path) {
+    await rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  }
+
+  async function download(url, dest, spec, signal, progress) {
+    const idle = new AbortController();
+    const combined = combine(signal, idle.signal);
+    let timer;
+    const touch = () => { clearTimeout(timer); timer = setTimeout(() => idle.abort(), 30_000); };
+    touch();
     try {
-      await mkdir(stagingPromote, { recursive: true });
-      await copyFile(found.model, join(stagingPromote, 'model.int8.onnx'));
-      await copyFile(found.tokens, join(stagingPromote, 'tokens.txt'));
-      await copyFile(found.exe, join(stagingPromote, 'sherpa-onnx-offline.exe'));
-      jobSignal?.throwIfAborted?.();
-      if (activeInferenceCount > 0) {
-        throw taggedError('正在执行本机转写，请稍后再更新模型。', 'storage');
+      // Inspect every Location before fetching it; only HTTP loopback is allowed.
+      let next = new URL(url);
+      let res;
+      const redirects = new Set([301, 302, 303, 307, 308]);
+      for (let hops = 0; ; hops++) {
+        checkAbort(combined);
+        if (!allowedUrl(next) || hops > 5) throw error('http', '下载重定向地址无效或过多。');
+        res = await fetchFn(next.href, { signal: combined, redirect: 'manual', headers: { 'accept-encoding': 'identity' } });
+        if (!redirects.has(res.status)) break;
+        const location = res.headers?.get('location');
+        await res.body?.cancel?.().catch(() => {});
+        try { if (!location) throw Error(); next = new URL(location, next); }
+        catch { throw error('http', '下载重定向地址无效。'); }
+        touch();
       }
       try {
-        await stat(readyDir);
-        await renameRetry(readyDir, backup);
-        hadReady = true;
-      } catch {}
-      try {
-        await renameRetry(stagingPromote, readyDir);
-        if (hadReady) await rm(backup, { recursive: true, force: true }).catch(() => {});
+        if (!res.ok) throw error('http', `下载地址返回 HTTP ${res.status}。`);
+        if (res.url && !allowedUrl(new URL(res.url))) throw error('http', '下载地址重定向至不支持的位置。');
+        if (res.headers?.get('content-type')?.toLowerCase().includes('text/html')) throw error('http', '下载地址返回网页而非资产。');
+        const encoding = res.headers?.get('content-encoding')?.trim().toLowerCase();
+        const length = res.headers?.get('content-length');
+        if ((!encoding || encoding === 'identity') && length != null && (!/^\d+$/.test(length) || Number(length) !== spec.size)) throw integrity();
+        if (!res.body) throw integrity('下载响应为空。');
+        const { meter, finish } = fileMeter(spec.size, createHash('sha256'), (n) => { touch(); progress(n); });
+        await pipeline(Readable.fromWeb(res.body), meter, createWriteStream(dest, { flags: 'wx', mode: 0o600 }), { signal: combined });
+        if (finish() !== spec.sha256) throw integrity();
       } catch (err) {
-        if (hadReady) await renameRetry(backup, readyDir).catch(() => {});
+        await res.body?.cancel?.().catch(() => {});
         throw err;
       }
-    } finally {
-      await rm(stagingPromote, { recursive: true, force: true }).catch(() => {});
-    }
+    } catch (err) {
+      if (signal.aborted) throw abortError();
+      if (idle.signal.aborted) throw error('timeout', '下载空闲超时。');
+      if (err.reason) throw err;
+      if (STORAGE_CODES.has(err.code)) throw storage();
+      throw error('network', '无法下载本机转写资产。请检查网络连接或镜像地址。');
+    } finally { clearTimeout(timer); }
   }
 
-  async function runDownloadOrImport(options = {}) {
-    const controller = new AbortController();
-    const jobSignal = lifeSignal ? AbortSignal.any([lifeSignal, controller.signal]) : controller.signal;
-    const stagingDir = join(baseDir, '.staging-' + randomUUID());
-    activeJob = { controller };
-    state.phase = 'downloading';
-    state.downloadedBytes = 0;
-    state.totalBytes = ESTIMATED_TOTAL_BYTES;
-    state.percent = 0;
-    state.reason = undefined;
-    state.step = 'download';
-    emit();
-
-    try {
-      await cleanupOrphanStaging();
-      await mkdir(stagingDir, { recursive: true });
-      const localPathRaw = options.localPath;
-      if (localPathRaw) {
-        const cleanLocal = validateLocalPath(localPathRaw);
-        if (!cleanLocal) throw taggedError('本地模型路径无效（须为绝对路径且不含非法字符）。', 'integrity');
-        const info = await lstat(cleanLocal);
-        state.phase = 'extracting';
-        state.step = 'extract';
-        state.percent = 60;
-        emit();
-        if (info.isDirectory()) {
-          const found = await findAssetFiles(cleanLocal);
-          await promoteFromDir(found, jobSignal);
-        } else if (info.isFile()) {
-          const extractDir = join(stagingDir, 'extracted');
-          await safeExtractArchive(cleanLocal, extractDir, jobSignal);
-          const found = await findAssetFiles(extractDir);
-          await promoteFromDir(found, jobSignal);
-        } else {
-          throw taggedError('本地路径既不是文件也不是目录。', 'integrity');
-        }
-      } else {
-        const customMirror = options.mirrorUrl ? validateMirrorUrl(options.mirrorUrl) : null;
-        if (options.mirrorUrl && !customMirror) {
-          throw taggedError('镜像地址无效：仅支持 https://（或本机回环 http://）。', 'http');
-        }
-        const modelBase = customMirror || DEFAULT_MODELSCOPE_BASE;
-        const modelOut = join(stagingDir, 'model.int8.onnx');
-        const tokensOut = join(stagingDir, 'tokens.txt');
-        const cliArchiveOut = join(stagingDir, DEFAULT_CLI_ARCHIVE);
-        let received = 0;
-        const trackProgress = (delta) => {
-          received += delta;
-          state.downloadedBytes = received;
-          state.totalBytes = Math.max(ESTIMATED_TOTAL_BYTES, received);
-          state.percent = Math.min(92, Math.round((received / state.totalBytes) * 92));
-          emit();
-        };
-
-        await downloadFile(`${modelBase}/model.int8.onnx`, modelOut, jobSignal, trackProgress);
-        await downloadFile(`${modelBase}/tokens.txt`, tokensOut, jobSignal, trackProgress);
-
-        const cliCandidates = customMirror ? [`${customMirror}/${DEFAULT_CLI_ARCHIVE}`] : DEFAULT_CLI_URLS;
-        let cliDownloaded = false;
-        let lastCliErr = null;
-        for (const cliUrl of cliCandidates) {
-          try {
-            await downloadFile(cliUrl, cliArchiveOut, jobSignal, trackProgress);
-            cliDownloaded = true;
-            break;
-          } catch (err) {
-            lastCliErr = err;
-            if (jobSignal.aborted) throw err;
-          }
-        }
-        if (!cliDownloaded) throw lastCliErr || taggedError('运行库下载失败。', 'network');
-
-        state.phase = 'extracting';
-        state.step = 'extract';
-        state.percent = 95;
-        emit();
-        const extractDir = join(stagingDir, 'cli');
-        await safeExtractArchive(cliArchiveOut, extractDir, jobSignal);
-        const foundCli = await findAssetFiles(extractDir);
-        await promoteFromDir({ model: modelOut, tokens: tokensOut, exe: foundCli.exe }, jobSignal);
+  async function extract(archive, output, asset, signal) {
+    if (!tarExe) throw error('execution', '未找到可用的 Windows System32 tar 路径。');
+    const opts = { signal, shell: false, windowsHide: true, maxBuffer: MAX_TOOL_OUTPUT };
+    async function tar(args, timeout) {
+      checkAbort(signal);
+      try { return (await execFileFn(tarExe, args, { ...opts, timeout })).stdout; }
+      catch (err) {
+        if (isAbort(err) || signal.aborted) throw abortError();
+        if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw integrity('压缩包列表超过上限。');
+        throw error('execution', '无法使用 Windows System32 tar 读取受信任压缩包。');
       }
-
-      await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      state.phase = 'ready';
-      state.percent = 100;
-      state.step = undefined;
-      state.reason = undefined;
-      emit();
-    } catch (err) {
-      const reason = classifyDownloadError(err);
-      if (reason === 'cancelled' || controller.signal.aborted) {
-        state.phase = 'cancelled';
-        state.reason = undefined;
-      } else {
-        state.phase = 'failed';
-        state.reason = reason;
-      }
-      state.step = undefined;
-      emit();
-    } finally {
-      activeJob = null;
-      await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
     }
+    const names = await tar(['-tf', archive], 90_000);
+    const details = await tar(['-tvf', archive], 90_000);
+    checkArchiveListing(names, details, asset);
+    await mkdir(output);
+    await tar(['-xf', archive, '-C', output, asset.archive.member], 120_000);
+    const member = join(output, asset.archive.member);
+    for (let dir = dirname(member); dir !== output; dir = dirname(dir)) await requireDirectory(dir);
+    return member;
+  }
+
+  async function obtain(options, staging, signal) {
+    const { localPath, mirrorUrl } = options;
+    const extracting = (percent) => { state = { ...state, phase: 'extracting', step: 'extract', percent }; emit(); };
+    const stage = join(staging, 'version');
+    let found;
+    let candidates = known;
+    if (localPath != null && localPath !== '') {
+      const local = validateLocalPath(localPath);
+      if (!local) throw integrity('本地资产路径无效（需要绝对路径；引号必须配对）。');
+      const info = await lstat(local).catch((err) => {
+        if (err.code === 'ENOENT') throw integrity('本地资产路径不存在。');
+        throw err;
+      });
+      extracting(60);
+      if (info.isDirectory()) found = await findImportFiles(local, signal);
+      else if (info.isFile()) {
+        // A trusted release archive contains the CLI, not the model. The pinned model/tokens are adjacent.
+        const archive = join(staging, 'local.tar.bz2');
+        const match = await verifyFile(local, known.map((asset) => asset.archive), signal, archive);
+        const asset = known.find((entry) => entry.archive === match);
+        candidates = [asset];
+        found = { model: join(dirname(local), NAMES.model), tokens: join(dirname(local), NAMES.tokens), exe: await extract(archive, join(staging, 'extract'), asset, signal) };
+      } else throw integrity('本地资产路径不是普通文件或目录。');
+    } else {
+      const mirror = mirrorUrl ? validateMirrorUrl(mirrorUrl) : null;
+      if (mirrorUrl && !mirror) throw error('http', '镜像地址无效：仅支持 HTTPS 或本机回环 HTTP。');
+      const asset = known[0];
+      candidates = [asset];
+      const expected = totalBytes(asset);
+      let bytes = 0;
+      const progress = (n) => {
+        if (signal.aborted) return;
+        bytes += n;
+        state = { ...state, downloadedBytes: bytes, totalBytes: expected, percent: Math.min(94, Math.floor(bytes * 94 / expected)) };
+        emit();
+      };
+      found = { model: join(staging, NAMES.model), tokens: join(staging, NAMES.tokens) };
+      for (const key of ['model', 'tokens']) {
+        const spec = asset[key];
+        await download(mirror ? `${mirror}/${NAMES[key]}` : spec.url, found[key], spec, signal, progress);
+      }
+      const archive = join(staging, asset.archive.name);
+      await download(mirror ? `${mirror}/${asset.archive.name}` : asset.archive.url, archive, asset.archive, signal, progress);
+      checkAbort(signal);
+      extracting(95);
+      found.exe = await extract(archive, join(staging, 'extract'), asset, signal);
+    }
+    const version = await verifyAndCopy(found, stage, signal, candidates);
+    return { version, stage };
+  }
+
+  async function run(job, options) {
+    const signal = combine(job.controller.signal, lifeSignal);
+    const staging = join(baseDir, `.staging-${randomUUID()}`);
+    let next;
+    try {
+      await initialize();
+      checkAbort(signal);
+      await requireDirectory(baseDir, true);
+      await mkdir(staging);
+      const { version, stage } = await obtain(options, staging, signal);
+      await publish(stage, version, staging, signal, () => { job.committing = true; });
+      next = { ...state, phase: 'ready', percent: 100 };
+      delete next.step;
+    } catch (err) {
+      if (isAbort(err) || (!job.committing && signal.aborted)) next = { phase: 'cancelled' };
+      else {
+        const diagnostic = err.reason ? err : STORAGE_CODES.has(err.code) ? storage() : error('unknown', '无法准备本机转写资产。');
+        next = { phase: 'failed', reason: diagnostic.reason, errorMessage: diagnostic.message };
+      }
+    }
+    try { await clean(staging); }
+    catch { next = { phase: 'failed', reason: 'storage', errorMessage: '无法清理本次本机转写准备的临时文件。' }; }
+    const retry = queued;
+    queued = undefined;
+    active = undefined;
+    if (retry && !lifeSignal?.aborted) launch(retry);
+    else { state = next; emit(); }
+  }
+
+  function launch(options) {
+    const job = { controller: new AbortController(), committing: false };
+    active = job;
+    state = { phase: 'downloading', step: 'download', percent: 0, ...(!options.localPath ? { totalBytes: totalBytes(known[0]) } : {}) };
+    job.done = run(job, options);
+    emit();
+  }
+
+  async function pinVersion(id) {
+    if (!supported || !baseDir) throw integrity('本机转写资产在当前平台不可用。');
+    if (id === undefined) { await initialize(); id = currentId; }
+    if (!id) throw integrity('本机 SenseVoice 未就绪，未找到可用的资产版本。');
+    try { await verifyVersion(id, lifeSignal); }
+    catch (err) {
+      if (currentId === id) {
+        currentId = null;
+        if (state.phase === 'ready') state = { phase: 'unprepared' };
+        emit();
+      }
+      if (err.reason || isAbort(err)) throw err;
+      throw storage();
+    }
+    return Object.freeze({ id, transcribeWavBytes: (wav, signal) => transcribe(id, wav, combine(lifeSignal, signal)) });
+  }
+
+  async function transcribe(id, wav, signal) {
+    checkAbort(signal);
+    let dir;
+    const name = `chunk-${randomUUID()}.wav`;
+    const wavPath = join(baseDir, name);
+    let created = false;
+    try {
+      dir = await verifyVersion(id, signal);
+      created = true;
+      await writeFile(wavPath, wav, { flag: 'wx', mode: 0o600, signal });
+    } catch (err) {
+      if (created) await clean(wavPath).catch(() => {});
+      if (err.reason || isAbort(err)) throw err;
+      throw storage();
+    }
+    try {
+      checkAbort(signal);
+      // C++ CLI uses narrow argv; use ASCII paths relative to the Unicode-safe CreateProcess cwd.
+      const { stdout, stderr } = await execFileFn(join(dir, NAMES.exe), [
+        `--sense-voice-model=${NAMES.model}`, `--tokens=${NAMES.tokens}`, '--sense-voice-use-itn=true', '--num-threads=4', `../../${name}`,
+      ], {
+        signal, cwd: dir, shell: false, windowsHide: true, timeout: 60_000, maxBuffer: MAX_TOOL_OUTPUT,
+        ...(system32 ? { env: { SystemRoot: systemRoot, Path: system32 } } : {}),
+      });
+      checkAbort(signal);
+      return parseSherpaOutput(stdout, stderr, { jsonOnly: true });
+    } catch (err) {
+      if (signal?.aborted || isAbort(err)) throw abortError();
+      if (err.reason === 'execution') throw err;
+      if (err.killed && err.signal === 'SIGTERM') throw error('execution', '本机转写进程执行超时。');
+      throw error('execution', '本机转写进程未能启动或正常退出。请检查 Windows 安全软件及运行权限。');
+    } finally { await clean(wavPath).catch(() => {}); }
+  }
+
+  async function isReady() {
+    await initialize();
+    if (!currentId) return false;
+    try { await pinVersion(currentId); return true; } catch { return false; }
+  }
+
+  async function waitReady(signal, id) {
+    const combined = combine(lifeSignal, signal);
+    checkAbort(combined);
+    if (id !== undefined) { await withAbort(pinVersion(id), combined); return true; }
+    await withAbort(initialize(), combined);
+    for (;;) {
+      if (await withAbort(isReady(), combined)) return true;
+      const job = active;
+      if (!job || (job.controller.signal.aborted && !queued)) break;
+      await withAbort(job.done, combined);
+    }
+    throw error(state.reason || state.phase, `本机 SenseVoice 未就绪（${state.phase}${state.reason ? `/${state.reason}` : ''}）。${state.errorMessage || '请先准备本机转写模型。'}`);
   }
 
   return {
-    get supported() { return supported; },
-    status,
-    async isReady() {
-      return await checkReadyOnDisk();
-    },
-    subscribe(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
+    supported, status, isReady, waitReady, pinVersion,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     startDownload(options = {}) {
-      if (!supported) {
-        throw Error('当前平台暂不支持插件自动下载本机模型（仅支持 Windows x64）。');
-      }
+      if (!supported) throw Error('当前平台暂不支持插件自动下载本机模型（仅支持 Windows x64）。');
       if (!baseDir) throw Error('未配置插件数据目录，无法下载本机模型。');
-      if (activeJob) {
-        return { ...status(), started: false };
+      if (lifeSignal?.aborted) throw abortError();
+      const request = { localPath: options.localPath, mirrorUrl: options.mirrorUrl };
+      if (active) {
+        if (!active.controller.signal.aborted || queued) return { ...snapshot(), started: false };
+        queued = request;
+        return { ...snapshot(), started: true, queued: true };
       }
-      void runDownloadOrImport(options);
-      return { ...status(), started: true };
+      launch(request);
+      return { ...snapshot(), started: true };
     },
     cancelDownload() {
-      if (activeJob) {
-        try { activeJob.controller.abort(); } catch {}
-        state.phase = 'cancelled';
-        state.step = undefined;
-        state.reason = undefined;
+      const cancelled = Boolean(queued || (active && !active.committing && !active.controller.signal.aborted));
+      if (cancelled) {
+        queued = undefined;
+        active.controller.abort();
+        state = { phase: 'cancelled' };
         emit();
-        return { ...status(), cancelled: true };
       }
-      return { ...status(), cancelled: false };
+      return { ...snapshot(), cancelled };
     },
-    async waitReady(signal) {
-      if (await checkReadyOnDisk()) return true;
-      if (!['downloading', 'extracting'].includes(state.phase)) {
-        throw Error('本机 SenseVoice 未就绪（' + state.phase + (state.reason ? '/' + state.reason : '') + '）。请先下载本机转写模型。');
-      }
-      return await new Promise((resolveWait, rejectWait) => {
-        const onAbort = () => { cleanup(); rejectWait(Object.assign(new Error('Aborted'), { name: 'AbortError' })); };
-        const unsub = this.subscribe((snap) => {
-          if (snap.phase === 'ready') { cleanup(); resolveWait(true); }
-          else if (['failed', 'cancelled', 'unavailable'].includes(snap.phase)) {
-            cleanup();
-            rejectWait(Error('本机 SenseVoice 未就绪（' + snap.phase + (snap.reason ? '/' + snap.reason : '') + '）。请先下载本机转写模型。'));
-          }
-        });
-        const cleanup = () => {
-          unsub();
-          signal?.removeEventListener('abort', onAbort);
-        };
-        if (signal?.aborted) return onAbort();
-        signal?.addEventListener('abort', onAbort, { once: true });
-      });
-    },
-    async transcribeWaveBuffer(wavBuffer, signal) {
-      let wavPath = null;
-      activeInferenceCount++;
-      try {
-        if (!(await checkReadyOnDisk())) {
-          throw Error('本机 SenseVoice 未就绪，请先下载本机转写模型。');
-        }
-        await mkdir(baseDir, { recursive: true });
-        wavPath = join(baseDir, `chunk-${randomUUID()}.wav`);
-        await writeFile(wavPath, wavBuffer, { mode: 0o600 });
-        const { stdout, stderr } = await execFileFn(join(readyDir, 'sherpa-onnx-offline.exe'), [
-          `--sense-voice-model=${join(readyDir, 'model.int8.onnx')}`,
-          `--tokens=${join(readyDir, 'tokens.txt')}`,
-          '--sense-voice-use-itn=1',
-          '--num-threads=4',
-          wavPath,
-        ], {
-          signal,
-          shell: false,
-          windowsHide: true,
-          timeout: 60000,
-          maxBuffer: 4 * 1024 * 1024,
-        });
-        return parseSherpaOutput(stdout, stderr);
-      } finally {
-        activeInferenceCount = Math.max(0, activeInferenceCount - 1);
-        if (wavPath) await rm(wavPath, { force: true }).catch(() => {});
-      }
-    },
+    async transcribeWaveBuffer(wav, signal) { return (await pinVersion()).transcribeWavBytes(wav, signal); },
   };
 }

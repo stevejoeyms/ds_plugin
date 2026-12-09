@@ -355,7 +355,9 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
   const speech = isExternalApi ? null : ctx?.get?.('speechToText');
   const effectiveLocalAsr = localAsr ?? ctx?.localAsr;
   const hostSelected = isExternalApi ? null : selected(speech?.snapshot?.(), id);
-  const usePluginLocal = !isExternalApi && !hostSelected && id === PROVIDER && Boolean(effectiveLocalAsr?.supported);
+  const resumePluginLocal = id === PROVIDER && checkpoint?.version === 2;
+  if (resumePluginLocal && !effectiveLocalAsr?.supported) throw Error('本机转写检查点指定的运行环境不可用，请恢复本机模型或重新开始转写。');
+  const usePluginLocal = !isExternalApi && id === PROVIDER && Boolean(effectiveLocalAsr?.supported) && (resumePluginLocal || !hostSelected);
   const initial = isExternalApi
     ? { id: 'external-api', location: 'external-api', languages: ['auto'] }
     : usePluginLocal
@@ -370,27 +372,46 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       opened.push({ ...reader, id: track.id, offset: track.offset, end: track.offset + reader.sampleCount });
       if (!Number.isSafeInteger(opened.at(-1).end)) throw Error('音轨时间超过可支持范围。');
     }
+    const hasCheckpoint = Boolean(checkpoint && Object.keys(checkpoint).length);
+    let localVersion;
+    if (usePluginLocal) {
+      if (hasCheckpoint && (checkpoint.version !== 2 || !/^[a-f0-9]{64}$/.test(checkpoint.assetId ?? ''))) {
+        throw Error('本机转写检查点缺少可信模型版本，请重新开始转写。');
+      }
+      await effectiveLocalAsr.waitReady?.(signal, checkpoint?.assetId);
+      signal.throwIfAborted();
+      localVersion = await effectiveLocalAsr.pinVersion(checkpoint?.assetId);
+      if (!localVersion || !/^[a-f0-9]{64}$/.test(localVersion.id ?? '') ||
+          (hasCheckpoint && localVersion.id !== checkpoint.assetId)) {
+        throw Error('无法锁定本机转写模型版本。');
+      }
+    }
+    const format = usePluginLocal ? { version: 2, assetId: localVersion.id } : { version: 1 };
     const key = createHash('sha256').update(JSON.stringify([
       id, location, language, mix, SAMPLE_RATE, CHUNK_SAMPLES,
+      ...(usePluginLocal ? [localVersion.id] : []),
       ...(extCfg ? [extCfg.baseUrl, extCfg.model, extCfg.protocol] : []),
       opened.map(t => [t.id, t.offset, t.identity]),
     ])).digest('hex');
-    const cp = checkpoint && Object.keys(checkpoint).length ? checkpoint : { version: 1, key, next: 0, lines: [] };
-    if (cp.version !== 1 || cp.key !== key || !Number.isSafeInteger(cp.next) || cp.next < 0 ||
+    const cp = hasCheckpoint ? checkpoint : { ...format, key, next: 0, lines: [] };
+    if (cp.version !== format.version || cp.key !== key || !Number.isSafeInteger(cp.next) || cp.next < 0 ||
       !Array.isArray(cp.lines) || cp.lines.length > cp.next || cp.lines.some(line => typeof line !== 'string')) {
       throw Error('转写检查点不匹配。音轨、设置或格式已更改，请重新开始转写。');
     }
     const windows = [...(mix ? mixedWindows(opened) : separateWindows(opened))];
     const total = windows.length;
     const lines = [...cp.lines];
-    let cursor = 0, ready = isExternalApi;
+    if (cp.next > total) throw Error('转写检查点超出音轨范围。');
+    if (usePluginLocal && !hasCheckpoint) {
+      await saveCheckpoint({ ...format, key, next: 0, total, lines: [] });
+    }
+    let cursor = 0, ready = isExternalApi || usePluginLocal;
     for (const window of windows) {
       signal.throwIfAborted();
       const current = cursor++;
       if (current < cp.next) continue;
       if (!ready) {
-        if (usePluginLocal) await effectiveLocalAsr.waitReady(signal);
-        else await awaitSpeechReady(speech, initial, id, location, allowAudioUpload, signal);
+        await awaitSpeechReady(speech, initial, id, location, allowAudioUpload, signal);
         ready = true;
       }
       const { first, count, track, index } = window;
@@ -404,7 +425,7 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
       if (isExternalApi) {
         text = await transcribeExternalChunk(extCfg, encodeWave(pcm), signal);
       } else if (usePluginLocal) {
-        text = await effectiveLocalAsr.transcribeWaveBuffer(encodeWave(pcm), signal);
+        text = await localVersion.transcribeWavBytes(encodeWave(pcm), signal);
       } else {
         const spec = speech.resolve({ providerId: id, audio: encodeWave(pcm), language });
         if (requireSpeechProvider(spec?.provider?.info, id, allowAudioUpload).location !== location) {
@@ -417,9 +438,8 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
         const channel = !mix && opened.length > 1 ? '音轨' + (index + 1) + '：' : '';
         lines.push('[' + timeMarker(first) + '] ' + channel + text.replace(/\s+/g, ' ').trim());
       }
-      await saveCheckpoint({ version: 1, key, next: cursor, total, lines: [...lines] });
+      await saveCheckpoint({ ...format, key, next: cursor, total, lines: [...lines] });
     }
-    if (cursor < cp.next) throw Error('转写检查点超出音轨范围。');
     await Promise.all(opened.map(track => track.verify()));
     signal.throwIfAborted();
     if (!lines.length) throw Error('识别未返回有效语音。');
