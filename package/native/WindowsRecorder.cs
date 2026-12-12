@@ -1452,7 +1452,9 @@ namespace MeetingWorkspace {
                     if (mixed >= limit) return;
                     long end = limit;
                     foreach (Output output in outputs) {
-                        if (output.Pending.Count == 0) continue;
+                        // An output that only starts later contributes silence until then; it
+                        // must not cap the block at its own start (that would never advance).
+                        if (output.Pending.Count == 0 || output.Pending[0].Start > mixed) continue;
                         long cursor = mixed;
                         foreach (Chunk chunk in output.Pending) {
                             if (chunk.Start > cursor) break;
@@ -1462,7 +1464,9 @@ namespace MeetingWorkspace {
                         end = Math.Min(end, cursor);
                     }
                     end = Math.Min(end, mixed + BlockFrames);
-                    int contributors = 0;
+                    // The block buffer is reused: start every range from silence so nothing of the
+                    // previous block is summed into this one. Adding to zero is exact for a lone output.
+                    Array.Clear(block, 0, (int)(end - mixed) * align);
                     bool allSilent = true;
                     foreach (Output output in outputs)
                         foreach (Chunk chunk in output.Pending) {
@@ -1472,8 +1476,7 @@ namespace MeetingWorkspace {
                             frames = (int)Math.Min(frames, end - mixed - at);
                             if (frames <= 0) continue;
                             int from = chunk.Offset + (int)(Math.Max(chunk.Start, mixed) - chunk.Start);
-                            if (contributors++ == 0) Buffer.BlockCopy(chunk.Data, from * align, block, at * align, frames * align);
-                            else Add(chunk.Data, from, at, frames);
+                            Add(chunk.Data, from, at, frames);
                             if (!chunk.Silent) allSilent = false;
                         }
                     long fromFrame = mixed;
@@ -2095,7 +2098,16 @@ namespace MeetingWorkspace {
                     // Without a usable pin the system track follows every output: meeting apps pick
                     // their own endpoint and move to a headset plugged in mid-call.
                     IStream playback;
-                    if (processMode) playback = new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm, processPid));
+                    if (processMode) {
+                        try { playback = new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm, processPid)); }
+                        catch (Exception fault) {
+                            // Process loopback is not available on every Windows build (verified to fail
+                            // with E_INVALIDARG on 26300). Never fail a meeting over a legacy mode.
+                            if (!(fault is RecorderFault) && !(fault is COMException)) throw;
+                            Console.WriteLine("warn RECORDER_PROCESS_UNSUPPORTED process loopback is not available here; following every output");
+                            playback = new OutputFollow(enumerator);
+                        }
+                    }
                     else if (string.IsNullOrEmpty(systemDeviceId)) playback = new OutputFollow(enumerator);
                     else {
                         try { playback = new TrackStream(new Track(enumerator, true, systemDeviceId, false, 0, null, true)); }
