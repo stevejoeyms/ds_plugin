@@ -96,13 +96,6 @@ window.__ModuleLoader__.load({
     const button = (label, props = {}) => h('button', { type: 'button', ...props }, label);
     const message = (error) => error?.message || '操作失败，请重试。';
     const cleanEmptyReason = (value) => text(value).replace(/^ERR_NO_EXTRACTABLE_ITEMS\s*[：:]\s*/i, '').trim();
-    const SETTINGS_SUBTITLES = {
-      asr: '配置语音转写引擎与会后固定总结模型。原始音频与原文始终保持只读隔离。',
-      audio: '选择麦克风与系统声音的采集设备，并现场测试电平。录不到对方声音时，先在这里排查。',
-      glossary: '维护常用与会人与专有名词映射，提升中英混杂场景的转写与总结准确度。',
-      templates: '会后自动匹配会议类型（默认兜底「通用纪要」）；模板编辑将即时保存。',
-      teams: '管理开会检测提醒与录音前确认偏好，始终由你主动确认后才开始录音。',
-    };
     const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
     const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', downloading: '正在下载', extracting: '正在解压校验', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
     const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', execution: '执行受阻', storage: '本地存储写入失败', unknown: '未知错误' };
@@ -626,6 +619,10 @@ window.__ModuleLoader__.load({
         confirming && h('small', { className: 'mw-muted', role: 'status' }, '已提交，正在确认…'));
     }
 
+    // The bar folds back into the orb after this long without pointer or keyboard attention,
+    // so it never parks itself over someone's notes for a whole meeting.
+    const COLLAPSE_MS = 5000;
+
     function RecordingOverlay({ ctx, recorder }) {
       const state = useSyncExternalStore(recorder.subscribe, recorder.getSnapshot);
       const [expanded, setExpanded] = useState(false);
@@ -640,15 +637,26 @@ window.__ModuleLoader__.load({
       const nativeRevision = useRef(0);
       const nativeErrorRef = useRef('');
       const orb = useRef(null);
+      const dock = useRef(null);
       const padRef = useRef(null);
       const pipWinRef = useRef(null);
       const pipOpeningRef = useRef(false);
       const unmountedRef = useRef(false);
       const orbDraggedRef = useRef(false);
+      const hoveredRef = useRef(false);
+      const collapseTimer = useRef(null);
+      const seenNotice = useRef('');
+      const dismissedNotice = useRef('');
+      const foldRef = useRef(() => {});
       const panelId = useId();
       useEffect(() => recorder.mount(), [recorder]);
-      const { live, liveDetail, busy, ready, pollError, detailWarn, actionError, noteError, resultWarning, lastId, confirmAction, padOpen, readyBubble, teamsPrompt } = state;
+      const { live, liveDetail, busy, ready, pollError, detailWarn, actionError, noteError, resultWarning, lastId, confirmAction, confirming, padOpen, readyBubble, teamsPrompt } = state;
       useEffect(() => { if (!confirmAction) setRememberSkipStart(false); }, [confirmAction]);
+      const portal = pipWin && !pipWin.closed ? resolveCreatePortal() : null;
+      const pipActive = Boolean(pipWin && !pipWin.closed && typeof portal === 'function');
+      // Only actionable notices pop the bar open; a transient detail-sync retry is shown
+      // inside the bar but never interrupts.
+      const noticeKey = [actionError, pollError, recordingWarning(live), resultWarning].filter(Boolean).join('\n');
       const closePip = useCallback(() => {
         const win = pipWinRef.current;
         pipWinRef.current = null;
@@ -657,6 +665,40 @@ window.__ModuleLoader__.load({
           try { win.close(); } catch {}
         }
       }, []);
+      const clearCollapse = () => { clearTimeout(collapseTimer.current); collapseTimer.current = null; };
+      const unfold = useCallback(() => { clearCollapse(); setExpanded(true); }, []);
+      // Folding by hand remembers the notice on screen, so the same one does not pop the bar
+      // open again. Folding by timer does not.
+      const fold = useCallback((byUser) => {
+        clearCollapse();
+        if (byUser) dismissedNotice.current = noticeKey;
+        // Walk focus back to the orb only when it was inside the bar, never out of another field.
+        const active = dock.current?.ownerDocument?.activeElement;
+        if (expanded && active && dock.current.contains(active)) orb.current?.focus({ preventScroll: true });
+        setExpanded(false);
+      }, [expanded, noticeKey]);
+      useEffect(() => { foldRef.current = fold; }, [fold]);
+      const scheduleCollapse = useCallback((delay = COLLAPSE_MS) => {
+        clearTimeout(collapseTimer.current);
+        collapseTimer.current = setTimeout(() => {
+          collapseTimer.current = null;
+          // Keyboard users keep the bar while focus is inside it.
+          const active = dock.current?.ownerDocument?.activeElement;
+          if (active && dock.current.contains(active)) { scheduleCollapse(); return; }
+          foldRef.current(false);
+        }, delay);
+      }, []);
+      useEffect(() => {
+        if (!expanded || padOpen || pipActive || confirmAction) return;
+        if (!hoveredRef.current) scheduleCollapse();
+        return clearCollapse;
+      }, [expanded, padOpen, pipActive, confirmAction, live?.id, live?.status, scheduleCollapse]);
+      // A new notice opens the bar once so it is actually seen; the orb badge keeps the signal.
+      useEffect(() => {
+        if (!noticeKey || noticeKey === seenNotice.current) return;
+        seenNotice.current = noticeKey;
+        if (noticeKey !== dismissedNotice.current && !padOpen) unfold();
+      }, [noticeKey, padOpen, unfold]);
       useEffect(() => {
         unmountedRef.current = false;
         const onHostHide = () => closePip();
@@ -670,6 +712,7 @@ window.__ModuleLoader__.load({
         }
         return () => {
           unmountedRef.current = true;
+          clearCollapse();
           if (typeof window !== 'undefined') {
             window.removeEventListener('pagehide', onHostHide);
             window.removeEventListener('resize', onResize);
@@ -741,7 +784,7 @@ window.__ModuleLoader__.load({
           if (pipApi.window && !pipApi.window.closed) {
             try { pipApi.window.close(); } catch {}
           }
-          const win = attemptedWindow = await pipApi.requestWindow({ width: 420, height: padOpen ? 460 : 196 });
+          const win = attemptedWindow = await pipApi.requestWindow({ width: 420, height: padOpen ? 460 : 120 });
           if (unmountedRef.current || !win || win.closed) {
             try { win?.close?.(); } catch {}
             return;
@@ -751,9 +794,10 @@ window.__ModuleLoader__.load({
           const style = win.document.createElement('style');
           style.setAttribute('data-mw-pip-style', '');
           style.textContent = OVERLAY_CSS + '\n'
-            + 'body{margin:0;background:#fafbfd;overflow:hidden;}\n'
-            + 'aside.mw-float.is-pip{position:static;right:auto;bottom:auto;width:100vw;height:100vh;max-width:none;padding:10px;align-items:stretch;pointer-events:auto;overflow:auto;}\n'
-            + 'aside.mw-float.is-pip .mw-orb-panel,aside.mw-float.is-pip .mw-pad-float,aside.mw-float.is-pip .mw-orb-bubble{width:100%;max-width:none;position:static;max-height:none;flex:1;}\n';
+            + 'body{margin:0;background:transparent;overflow:hidden;}\n'
+            + 'aside.mw-float.is-pip{position:static;right:auto;bottom:auto;width:100vw;height:100vh;max-width:none;padding:10px;align-items:center;justify-content:center;pointer-events:auto;overflow:auto;}\n'
+            + 'aside.mw-float.is-pip .mw-bar,aside.mw-float.is-pip .mw-pad-float,aside.mw-float.is-pip .mw-orb-bubble{width:100%;max-width:none;position:static;flex:1;}\n'
+            + 'aside.mw-float.is-pip .mw-pad-float{height:auto;max-height:none;}\n';
           win.document.head.appendChild(style);
           const onHide = () => {
             if (pipWinRef.current === win) {
@@ -787,23 +831,26 @@ window.__ModuleLoader__.load({
       const warning = recordingWarning(live) || resultWarning || detailWarn;
       const problem = actionError || pollError || warning;
       // A degraded peer track is a caution, not a failure: keep the orb in its recording
-      // state and show the notice inside the panel instead of switching to the red "!".
+      // state and show the notice inside the bar instead of switching to the red "!".
       const fatal = Boolean(actionError || pollError || recordingFault(live) || (!live && (recordingWarning(live) || resultWarning)));
       const phase = fatal ? 'error' : busy === 'start' || live?.status === 'starting' ? 'starting' : live?.status ?? 'idle';
       const status = phase === 'error' ? '录音异常' : phase === 'starting' ? '正在开始录音…' :
         STATUS[phase] ?? (ready ? '录音待命' : '正在读取录音状态…');
       const timing = live && recording(live.status) && h(Elapsed, { key: live.id, meeting: live, freeze: Boolean(pollError) });
       const hasNotes = rows(liveDetail?.notes).length > 0;
-      const mode = padOpen && live ? 'notepad' : expanded ? 'capsule' : 'orb';
+      const mode = padOpen && live ? 'pad' : expanded ? 'bar' : 'orb';
+      const notices = [...new Set([actionError, pollError, warning, pipNotice].filter(Boolean))];
+      const renderNotices = (extra = '', list = notices) => list.length ? h('div', { className: 'mw-bar-notice ' + extra + (fatal ? '' : ' is-warn'), role: 'alert' },
+        list.map((notice) => h('div', { key: notice }, notice,
+          ' ', notice === pipNotice && button('知道了', { onClick: () => setPipNotice('') })))) : null;
       function openMeeting(idOverride) {
         const id = idOverride ?? live?.id ?? lastId;
         if (id) recorder.requestOpen(id, idOverride ? 'summary' : live ? 'notes' : 'summary', false);
         recorder.dismissBubble();
         try { window.focus?.(); } catch {}
         ctx.layout.selectPanel(ID);
-        close();
+        fold(true);
       }
-      function close() { setExpanded(false); orb.current?.focus({ preventScroll: true }); }
       function startOrbDrag(event) {
         if (event.button && event.button !== 0) return;
         const el = orb.current;
@@ -910,6 +957,16 @@ window.__ModuleLoader__.load({
             },
           }))));
 
+      // One round icon button; its label lives in the tooltip and the accessible name.
+      const iconButton = (name, label, props = {}) => h('button', { type: 'button', className: 'mw-orb-btn', title: label, 'aria-label': label, ...props },
+        h(Icon, { name, size: 14 }));
+      const stopWaiting = Boolean(busy === 'stop' || live?.status === 'stopping' || state.queuedAction === 'stop');
+      const pauseButton = (key) => iconButton(live?.status === 'paused' ? 'play' : 'pause', live?.status === 'paused' ? '继续录音' : '暂停录音', { key,
+        disabled: Boolean(busy || pollError || recordingFault(live)),
+        onClick: () => recorder.act(live.status === 'paused' ? 'resume' : 'pause') });
+      const stopButton = (key) => iconButton('stop', '结束录音', { key, className: 'mw-orb-btn mw-stop', disabled: stopWaiting,
+        onClick: () => recorder.act('stop') });
+
       const renderNotepad = (isPip = false) => padOpen && live && h('section', { ref: isPip ? undefined : padRef,
         className: 'mw-pad-float' + (!isPip && padPos ? ' is-detached' : ''), 'aria-label': '会中速记',
         style: isPip ? undefined : { ...(padPos ? { left: padPos.left + 'px', top: padPos.top + 'px', right: 'auto', bottom: 'auto' } : {}),
@@ -919,61 +976,58 @@ window.__ModuleLoader__.load({
       h('div', { className: 'mw-pad-head', onPointerDown: isPip ? undefined : startDrag },
         h('div', { className: 'mw-pad-title' },
           h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
-          h('strong', null, '速记'),
           timing,
           h(DualTelemetry, { meeting: live, compact: true })),
         h('div', { className: 'mw-pad-head-actions' },
-          live && canPauseResume(live.status) && h('button', {
-            type: 'button', className: 'mw-ico-btn', title: live.status === 'paused' ? '继续录音' : '暂停录音',
-            'aria-label': live.status === 'paused' ? '继续' : '暂停',
-            disabled: Boolean(busy || pollError || recordingFault(live)),
-            onClick: () => recorder.act(live.status === 'paused' ? 'resume' : 'pause'),
-          }, h(Icon, { name: live.status === 'paused' ? 'play' : 'pause', size: 12 })),
-          live && canStop(live.status) && h('button', {
-            type: 'button', className: 'mw-ico-btn mw-danger', title: '结束录音', 'aria-label': '结束',
-            disabled: Boolean(busy === 'stop' || live.status === 'stopping' || state.queuedAction === 'stop'),
-            onClick: () => recorder.act('stop'),
-          }, h(Icon, { name: 'stop', size: 11 })),
-          !isPip && h('button', { type: 'button', className: 'mw-ico-btn mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', 'aria-label': '置顶', onClick: openPip },
-            h(Icon, { name: 'pin', size: 13 })),
+          canPauseResume(live.status) && pauseButton('pause'),
+          canStop(live.status) && stopButton('stop'),
           isPip && button('收回', { onClick: closePip }),
-          h('button', { type: 'button', className: 'mw-ico-btn', title: '收回到悬浮控制条', 'aria-label': '最小化',
-            onClick: () => { recorder.setPadOpen(false); setExpanded(true); } }, h(Icon, { name: 'collapse', size: 13 })))),
-      !isPip && pipNotice && h('div', { className: 'mw-orb-warning is-warn', role: 'status' },
-        h('span', null, pipNotice), ' ', button('关闭', { onClick: () => setPipNotice('') })),
-      noteError && h('div', { className: 'mw-orb-warning', role: 'alert' }, noteError),
+          iconButton('collapse', isPip ? '收起速记' : '收回到悬浮控制条', {
+            onClick: () => { recorder.setPadOpen(false); if (!isPip) unfold(); } }))),
+      renderNotices('', [...new Set([...notices, noteError].filter(Boolean))]),
       h(Notes, { key: live.id, draftKey: live.id, notes: rows(liveDetail?.notes), busy: Boolean(busy), emptyText: '随手记下要点，点击内容可直接修改',
-        footerHint: 'Enter 保存 · Alt+N 显隐', submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }));
+        footerHint: isPip ? 'Enter 保存' : 'Enter 保存 · Alt+N 显隐', submit: (value, noteId) => recorder.saveLiveNote(value, noteId) }));
 
-      const renderCapsule = (isPip = false) => h('section', { id: isPip ? undefined : panelId, className: 'mw-orb-panel',
-        hidden: !isPip && mode !== 'capsule', 'aria-label': '录音操作' },
-      h('div', { className: 'mw-orb-capsule-row' },
-        h('span', { className: 'mw-orb-dot', 'aria-hidden': true }),
-        live && recording(live.status)
-          ? h('span', { className: 'mw-orb-cap-status', role: 'status' }, timing, h(DualTelemetry, { meeting: live }))
-          : h('strong', { className: 'mw-orb-cap-label', role: 'status' }, status),
-        h('span', { className: 'mw-cap-sep', 'aria-hidden': true }),
-        h(RecordControls, { state, onAction: recorder.act }),
-        recording(live?.status) && h('button', { type: 'button',
-          onClick: () => recorder.setPadOpen(!padOpen),
-        }, h(Icon, { name: 'note', size: 13 }), padOpen ? '收起速记' : '记手记'),
-        h('button', { type: 'button', className: 'mw-cap-ghost', onClick: () => openMeeting() },
-          h(Icon, { name: 'open', size: 13 }), '打开会议'),
-        !isPip && h('button', { type: 'button', className: 'mw-cap-ghost mw-pin-btn', title: 'Pin 到电脑桌面独立置顶小窗', onClick: openPip },
-          h(Icon, { name: 'pin', size: 13 }), '桌面置顶'),
-        !isPip && h('button', { type: 'button', className: 'mw-orb-collapse', 'aria-label': '收起', title: '收起为微球', onClick: close },
-            h(Icon, { name: 'collapse', size: 13 }))),
-      pipNotice && !isPip && h('div', { className: 'mw-orb-warning is-warn', role: 'status' },
-        h('span', null, pipNotice), ' ', button('关闭', { onClick: () => setPipNotice('') })),
-      problem && h('div', { className: 'mw-orb-warning' + (fatal ? '' : ' is-warn'), role: 'alert' },
-        [...new Set([actionError, pollError, warning].filter(Boolean))].map((notice) => h('div', { key: notice }, notice))));
+      // The bar: one row of state plus icon buttons. A notice becomes a second row of the same
+      // container instead of a separate box that never lines up with it.
+      const renderBar = (isPip = false) => {
+        const controls = [];
+        if (!live) {
+          if (busy === 'start' || state.queuedAction === 'start') controls.push(h('span', { key: 'wait', className: 'mw-bar-label', role: 'status' }, '正在开始…'));
+          else controls.push(h('button', { key: 'start', type: 'button', className: 'mw-orb-primary',
+            disabled: Boolean(busy || !ready || pollError), onClick: () => recorder.act('start') }, h(Icon, { name: 'mic', size: 14 }), '开始录音'));
+        } else if (live.status !== 'starting') {
+          if (canPauseResume(live.status)) controls.push(pauseButton('pause'));
+          if (canStop(live.status)) controls.push(stopButton('stop'));
+          if (recording(live.status)) controls.push(iconButton('note', '记速记（Alt+N）', {
+            key: 'note', 'aria-pressed': padOpen, onClick: () => recorder.setPadOpen(!padOpen) }));
+          controls.push(iconButton('open', '打开会议', { key: 'open', onClick: () => openMeeting() }));
+        }
+        if (!isPip) {
+          controls.push(iconButton('pin', '钉到电脑桌面，始终置顶', { key: 'pin', onClick: openPip }));
+          controls.push(iconButton('collapse', '收起', { key: 'collapse', onClick: () => fold(true) }));
+        }
+        const showState = Boolean(live && recording(live.status));
+        const showLabel = !live && !(ready && !pollError);
+        return h('section', { id: isPip ? undefined : panelId,
+          className: 'mw-bar' + (isPip ? ' is-pip' : '') + (notices.length ? ' has-notice' : ''),
+          hidden: !isPip && mode !== 'bar', 'aria-label': '录音操作' },
+        h('div', { className: 'mw-bar-row' },
+          showState && h('span', { className: 'mw-bar-status', role: 'status' },
+            h('span', { className: 'mw-orb-dot', 'aria-hidden': true }), timing, h(DualTelemetry, { meeting: live })),
+          showLabel && h('strong', { className: 'mw-bar-label', role: 'status' }, status),
+          h('span', { className: 'mw-bar-sep', 'aria-hidden': true }),
+          confirming && h('small', { className: 'mw-muted', role: 'status' }, '已提交，正在确认…'),
+          controls),
+        renderNotices());
+      };
 
       const renderBubbles = () => [
         readyBubble && h('div', { key: 'ready', className: 'mw-orb-bubble', role: 'status' },
           h('div', { className: 'mw-bubble-head' },
             h('span', { className: 'mw-bubble-dot is-ready', 'aria-hidden': true }),
             h('span', { className: 'mw-bubble-title' }, '纪要已生成：' + readyBubble.title),
-            h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() },
+            h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': '关闭提醒', onClick: () => recorder.dismissBubble() },
               h(Icon, { name: 'close', size: 12 }))),
           h('div', { className: 'mw-bubble-foot' },
             button('查看纪要', { className: 'mw-accent', onClick: () => openMeeting(readyBubble.id) }))),
@@ -983,7 +1037,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'mw-bubble-head' },
           h('span', { className: 'mw-bubble-dot', 'aria-hidden': true }),
           h('span', { className: 'mw-bubble-title' }, '检测到 Teams 正在开会'),
-          h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') },
+          h('button', { type: 'button', className: 'mw-ico-btn', 'aria-label': '关闭提醒', onClick: () => recorder.dismissTeams('call') },
             h(Icon, { name: 'close', size: 12 }))),
         h('div', { className: 'mw-bubble-foot' },
           button('开启双轨录音', { className: 'mw-accent', 'data-teams-action': 'start', onClick: () => recorder.startFromTeams() }),
@@ -991,8 +1045,6 @@ window.__ModuleLoader__.load({
           button('30 分钟内不提醒', { className: 'mw-ghost', 'data-teams-action': 'snooze', onClick: () => recorder.dismissTeams('snooze_30m') }))),
       ];
 
-      const portal = pipWin && !pipWin.closed ? resolveCreatePortal() : null;
-      const pipActive = Boolean(pipWin && !pipWin.closed && typeof portal === 'function');
       const isOrbLeft = Boolean(!pipActive && orbPos && typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && orbPos.left < window.innerWidth / 2);
       const anchorStyle = !pipActive && orbPos ? (() => {
         const w = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1280;
@@ -1000,11 +1052,11 @@ window.__ModuleLoader__.load({
         const isLeft = orbPos.left < w / 2;
         const isTop = orbPos.top < hgt / 2;
         return {
-          maxWidth: Math.max(240, isLeft ? w - orbPos.left - 12 : orbPos.left + 48 - 12) + 'px',
+          maxWidth: Math.max(240, isLeft ? w - orbPos.left - 12 : orbPos.left + 52 - 12) + 'px',
           ...(isLeft ? { left: orbPos.left + 'px', right: 'auto', alignItems: 'flex-start' }
-            : { right: Math.max(12, w - orbPos.left - 48) + 'px', left: 'auto', alignItems: 'flex-end' }),
+            : { right: Math.max(12, w - orbPos.left - 52) + 'px', left: 'auto', alignItems: 'flex-end' }),
           ...(isTop ? { top: orbPos.top + 'px', bottom: 'auto' }
-            : { bottom: Math.max(12, hgt - orbPos.top - 48) + 'px', top: 'auto' }),
+            : { bottom: Math.max(12, hgt - orbPos.top - 52) + 'px', top: 'auto' }),
         };
       })() : undefined;
       const pipSurface = pipActive ? portal(
@@ -1014,47 +1066,47 @@ window.__ModuleLoader__.load({
             if (event.key === 'Escape' && confirmAction) { event.stopPropagation(); recorder.cancelConfirm(); }
           } },
         renderConfirmModal(),
-        padOpen && live ? renderNotepad(true) : renderCapsule(true),
+        padOpen && live ? renderNotepad(true) : renderBar(true),
         !padOpen && renderBubbles()),
         pipWin.document.body,
       ) : null;
 
-      return h('aside', { className: 'mw-float', 'data-meeting-recording-overlay': '', 'data-status': phase,
+      const timer = Boolean(live && live.status !== 'starting' && recording(live.status));
+      // Orb → timer pill → error disc, mirroring the native desktop capsule.
+      const orbKind = fatal ? 'is-error' : timer ? 'is-timer ' + (live.status === 'recording' ? 'is-live' : live.status === 'paused' ? 'is-paused' : 'is-busy') : 'is-idle';
+      return h('aside', { className: 'mw-float', 'data-meeting-recording-overlay': '', 'data-status': phase, 'data-mode': mode,
         style: anchorStyle,
         'aria-label': '应用内录音控制', onKeyDown: (event) => {
           if (event.key === 'Escape' && confirmAction) { event.stopPropagation(); recorder.cancelConfirm(); }
-          else if (event.key === 'Escape' && expanded) { event.stopPropagation(); close(); }
+          else if (event.key === 'Escape' && expanded) { event.stopPropagation(); fold(true); }
         } },
       h('style', null, OVERLAY_CSS),
       pipSurface,
-      // The retract action lives inside the floating surface itself; a separate always-on
-      // chip duplicated it and stayed pinned over the app while the window was open.
+      // While a desktop window carries the controls the in-app surface keeps only the dialogs,
+      // so the same recording is never shown by two floating controls at once.
       pipActive || nativeReady ? [
         renderConfirmModal(),
       ]
         : [
           renderConfirmModal(),
-          mode === 'notepad' && renderNotepad(false),
-          h('div', { key: 'dock', className: 'mw-orb-dock', style: isOrbLeft ? { flexDirection: 'row-reverse', justifyContent: 'flex-start' } : undefined },
+          mode === 'pad' && renderNotepad(false),
+          h('div', { key: 'dock', ref: dock, className: 'mw-orb-dock', style: isOrbLeft ? { flexDirection: 'row-reverse', justifyContent: 'flex-start' } : undefined,
+            onPointerEnter: () => { hoveredRef.current = true; clearCollapse(); },
+            onPointerLeave: () => { hoveredRef.current = false; if (expanded) scheduleCollapse(); } },
             mode === 'orb' && renderBubbles(),
-            renderCapsule(false),
+            renderBar(false),
             mode === 'orb' && h('button', { type: 'button', ref: orb,
-              className: 'mw-orb' + (readyBubble || teamsPrompt ? ' is-ping' : '') + (live?.status === 'recording' ? ' is-live' : ''),
+              className: 'mw-orb ' + orbKind + (readyBubble || teamsPrompt ? ' is-ping' : ''),
               'aria-expanded': expanded, 'aria-controls': panelId,
-              'aria-label': status + ' · ' + (expanded ? '收起录音控制' : '展开录音控制'), title: problem || status,
+              'aria-label': status + ' · 展开录音控制', title: problem || status,
               onPointerDown: startOrbDrag,
-              onClick: () => { if (orbDraggedRef.current) { orbDraggedRef.current = false; return; } setExpanded((open) => !open); } },
-            phase === 'error' ? h('strong', { 'aria-hidden': true }, '!') : phase === 'recording'
-              ? h('span', { className: 'mw-orb-wave', 'aria-hidden': true }, h('i'), h('i'), h('i'))
-              : phase === 'paused' ? h('span', { className: 'mw-orb-pause', 'aria-hidden': true })
-                : h(MeetingIcon, { size: 19 }),
-            hasNotes && h('span', { className: 'mw-orb-note-dot', title: '已有会中速记', 'aria-hidden': true }),
-            timing && h('span', { 'aria-hidden': true }, timing))),
-          pipNotice && mode === 'orb' && h('div', { key: 'pipn', className: 'mw-orb-bubble', role: 'status' },
-            h('div', { className: 'mw-bubble-head' },
-              h('span', { className: 'mw-bubble-title' }, pipNotice),
-              h('button', { type: 'button', className: 'mw-ico-btn mw-bubble-close', 'aria-label': '关闭提示', onClick: () => setPipNotice('') },
-                h(Icon, { name: 'close', size: 12 })))),
+              onClick: () => { if (orbDraggedRef.current) { orbDraggedRef.current = false; return; } unfold(); } },
+            fatal ? h('strong', { 'aria-hidden': true }, '!') : timer
+              ? [h('span', { key: 'dot', className: 'mw-orb-dot', 'aria-hidden': true }), h('span', { key: 'time', className: 'mw-orb-time' }, timing)]
+              : h(MeetingIcon, { size: 20 }),
+            noticeKey
+              ? h('span', { key: 'badge', className: 'mw-orb-badge' + (fatal ? '' : ' is-warn'), title: noticeKey, 'aria-hidden': true })
+              : hasNotes && h('span', { key: 'notes', className: 'mw-orb-note-dot', title: '已有会中速记', 'aria-hidden': true }))),
         ]);
     }
 
@@ -1562,7 +1614,9 @@ window.__ModuleLoader__.load({
           teamsReminder: Boolean(s.teamsReminder),
           micDeviceId: text(s.micDeviceId),
           systemDeviceId: text(s.systemDeviceId),
-          systemCapturePolicy: text(s.systemCapturePolicy) || 'default',
+          // The device page offers "自动" or a pinned device only, so saving always stores the
+          // policy that follows every playback output; older communication/process choices are retired.
+          systemCapturePolicy: 'default',
         };
         const next = await rpc('settings', { settings: payload }, signal);
         signal.throwIfAborted();
@@ -1588,15 +1642,14 @@ window.__ModuleLoader__.load({
           if (life.aborted) scope.abort();
           else life.addEventListener('abort', () => scope.abort(), { once: true });
         }
-        const playTestTone = draft?.playTestTone !== false;
+        // The 4 s window covers the 1.8 s chime with settle time on both sides; without the
+        // tone the system meter would report silence for audio the user can plainly hear.
         return rpc('audio_test', {
           micDeviceId: text(draft?.micDeviceId),
           systemDeviceId: text(draft?.systemDeviceId),
-          systemCapturePolicy: text(draft?.systemCapturePolicy) || 'default',
-          // With the built-in jingle the window must cover the tone, otherwise the
-          // system meter reports silence for audio the user can plainly hear.
-          durationMs: playTestTone ? 6000 : 4000,
-          playTestTone,
+          systemCapturePolicy: 'default',
+          durationMs: 4000,
+          playTestTone: draft?.playTestTone === true,
         }, scope.signal).finally(() => { if (testAbortRef.current === scope) testAbortRef.current = null; });
       }, [rpc]);
       const cancelAudioTest = useCallback(() => { testAbortRef.current?.abort(); testAbortRef.current = null; }, []);
@@ -1706,7 +1759,6 @@ window.__ModuleLoader__.load({
       const recordDetail = !live ? null : { ...(padDetail?.id === live.id ? padDetail : {}),
         ...(live.id === selected ? current : {}), ...live };
       const renderRecordControls = () => h(RecordControls, { state: recordingState, onAction: record, disabled: Boolean(busy) });
-      const recordProblem = recordingState.actionError || recordingState.pollError || recordingWarning(live);
       const minutes = () => h(Minutes, { key: selected, artifact, version: current.version, approved: effectiveApproved, locked: !!busy || !canHandoff, mark, onToggleAll: commitApproved,
         keyPeople, onUpdateField: updateActionField,
         evidence: (event, stamp, source) => source === 'user_note' ? changeTab('notes') : target(event, stamp) });
@@ -1742,7 +1794,6 @@ window.__ModuleLoader__.load({
                   renderRecordControls())
                   : recordingState.busy === 'start' || recordingState.live?.status === 'starting'
                     ? h('small', { className: 'mw-muted', role: 'status' }, '正在开始录音…') : renderRecordControls(),
-                recordProblem && h('small', { className: 'mw-error', role: 'status' }, recordProblem),
                 h('div', { className: 'mw-search-wrap' },
                   h(Icon, { name: 'search', size: 13 }),
                   h('input', { type: 'search', className: 'mw-search', placeholder: '搜索标题、纪要或原文…', 'aria-label': '搜索会议',
@@ -2358,17 +2409,15 @@ window.__ModuleLoader__.load({
       return { ok: true, count, error: '' };
     }
 
-    // Settings → 录音设备: endpoint inventory + per-track selection + a bounded live
-    // level probe. The probe opens exactly the endpoints a recording would open, so a
-    // green meter here means the meeting will hear the same device.
-    function AudioDeviceSettings({ settings, update, busy, listDevices, testDevices, cancelTest, recordingActive, onLocalNotice }) {
+    // Settings → 录音设备: one card per track, its device select, and a test button in the card
+    // header. Nothing about testing is on screen until it is used. The test opens exactly the
+    // endpoints a recording would open, so a green line here means the meeting will hear the
+    // same device.
+    function AudioDeviceSettings({ settings, update, busy, listDevices, testDevices, cancelTest, recordingActive }) {
       const [inventory, setInventory] = useState(null);
       const [loadError, setLoadError] = useState('');
       const [loading, setLoading] = useState(false);
       const [test, setTest] = useState(null);
-      // Teams-style device test: the panel plays its own jingle so system audio can be
-      // verified without hunting for a video to play.
-      const [playTestTone, setPlayTestTone] = useState(true);
       const seqRef = useRef(0);
       const loadSeqRef = useRef(0);
       // Device inventory RPCs are serialized: a long probe never races a refresh, and a
@@ -2397,7 +2446,7 @@ window.__ModuleLoader__.load({
         try { cancelTest?.(); } catch {}
       }, [cancelTest]);
       // Each track is tested on its own: the mic card proves the microphone, the system card
-      // proves loopback capture (with the built-in jingle). One probe per track, so a silent
+      // proves loopback capture with the built-in chime. One probe per track, so a silent
       // microphone can never paint the system result red or vice versa.
       const stopTrack = (track) => {
         try { cancelTest?.(); } catch {}
@@ -2406,127 +2455,113 @@ window.__ModuleLoader__.load({
       async function runTrack(track) {
         if (typeof testDevices !== 'function' || !settings || recordingActive) return;
         const seq = ++seqRef.current;
-        const withTone = track === 'sys' && playTestTone;
-        setTest((prev) => ({ ...prev, [track]: { loading: true, ok: null, rms: prev?.[track]?.rms ?? null,
-          message: track === 'mic'
-            ? '正在打开麦克风并采集 4 秒电平…请对着麦克风说一句话。'
-            : withTone
-              ? '正在播放内置测试音并采集 6 秒电平…请留意是否能听到提示音。'
-              : '正在打开系统播放设备并采集 4 秒电平…请自行播放一段音频。' } }));
+        setTest((prev) => ({ ...prev, [track]: { loading: true, ok: null, rms: null, notes: [], message: track === 'mic'
+          ? '正在采集 4 秒 · 请对着麦克风说一句话'
+          : '正在播放提示音并采集 4 秒 · 请留意能否听到' } }));
         let res;
         try {
           res = await testDevices({
-            micDeviceId: track === 'mic' ? settings.micDeviceId : '',
-            systemDeviceId: track === 'sys' ? settings.systemDeviceId : '',
-            systemCapturePolicy: text(settings.systemCapturePolicy) || 'default',
-            playTestTone: withTone,
+            micDeviceId: track === 'mic' ? text(settings.micDeviceId) : '',
+            systemDeviceId: track === 'sys' ? text(settings.systemDeviceId) : '',
+            playTestTone: track === 'sys',
           });
           if (seq !== seqRef.current) return;
         } catch (error) {
-          if (seq === seqRef.current) setTest((prev) => ({ ...prev, [track]: { loading: false, ok: false, rms: null, message: message(error) } }));
+          if (seq === seqRef.current) setTest((prev) => ({ ...prev, [track]: { loading: false, ok: false, rms: null, notes: [], message: message(error) } }));
           return;
         }
-        if (seq !== seqRef.current) return;
         const tel = res?.telemetry || {};
-        const rms = track === 'mic' ? Number(tel.micRms) : Number(tel.sysRms);
-        const heard = rms >= SILENCE_RMS;
-        const endpointName = text(res?.open?.sysEndpointName);
+        const rms = Number(track === 'mic' ? tel.micRms : tel.sysRms);
+        const heard = Number.isFinite(rms) && rms >= SILENCE_RMS;
+        const open = res?.open || {};
         const tone = res?.testTone || null;
-        // A probe can only prove the endpoint it actually captured. If the jingle never
+        // A probe can only prove the endpoint it actually captured. If the chime never
         // reached that endpoint, a loud reading belongs to some other device and must not
-        // turn the card green: that is exactly how a wrong endpoint used to look healthy.
-        const toneUnproven = track === 'sys' && withTone && tone && tone.played && tone.matchesCapture === false;
-        const ok = heard && !toneUnproven;
-        const parts = [];
+        // turn the line green: that is exactly how a wrong endpoint used to look healthy.
+        const toneUnproven = track === 'sys' && tone && tone.played && tone.matchesCapture === false;
+        const notes = [];
+        let head;
         if (track === 'mic') {
-          parts.push(heard ? '麦克风有声音 ✓' : '麦克风未检测到声音');
-          if (res?.open?.micFallback) parts.push('注意：所选麦克风不可用，已回退到 Windows 默认设备');
+          head = heard ? '麦克风正常' : '未检测到声音 · 请对着麦克风说话后再试';
+          if (open.micFallback) notes.push('所选麦克风不可用，已回退到 Windows 默认设备');
         } else {
-          if (toneUnproven) parts.push('测试无效：提示音没有播放到本次采集的设备');
-          else parts.push(heard ? '系统声音有声音 ✓' : '系统声音未检测到声音');
-          if (endpointName) parts.push('本次探到的是「' + endpointName + '」端点的声音');
-          if (res?.open?.sysFallback) parts.push('注意：所选播放设备不可用，已回退到 Windows 默认设备');
-          else if (res?.open?.commEndpointDiffers) parts.push('提示：采集设备与系统默认通信设备不同，会议软件声音可能从另一设备输出');
-          if (!heard && Number(res?.open?.sysSessionCount) === 0) {
-            parts.push('该设备上当前没有程序在播放，会议软件的声音很可能从另一台设备输出，可改用「跟随通信设备」');
-          }
-          if (!heard && withTone) parts.push('若听不到提示音，请先检查系统音量与静音');
+          head = toneUnproven ? '提示音没有进入采集设备 · 请检查系统音量与静音'
+            : heard ? '系统声音正常' : '未检测到声音 · 请确认会议软件正在出声，或检查系统是否静音';
+          const followed = rows(open.sysFollowedNames).map((name) => text(name).trim()).filter(Boolean);
+          if (followed.length) notes.push('已监听 ' + followed.length + ' 个输出：' + followed.join('、'));
+          else if (text(open.sysEndpointName)) notes.push('采集自「' + open.sysEndpointName + '」');
+          if (open.sysFallback) notes.push('所选设备不可用，已回退到 Windows 默认设备');
         }
         const warning = (Array.isArray(res?.warnings) ? res.warnings : [])
           .find((item) => item?.code === 'RECORDER_TONE_FAILED' || item?.code === 'RECORDER_TONE_ENDPOINT_MISMATCH');
-        if (warning?.message) parts.push(warning.message);
-        setTest((prev) => ({ ...prev, [track]: { loading: false, ok, rms, message: parts.join('；') } }));
+        if (warning?.message) notes.push(warning.message);
+        setTest((prev) => ({ ...prev, [track]: { loading: false, ok: heard && !toneUnproven, rms: heard ? rms : 0, head, notes } }));
       }
       if (!settings) return null;
-      const renderList = rows(inventory?.render);
       const captureList = rows(inventory?.capture);
+      const renderList = rows(inventory?.render);
       const nameOf = (list, id) => list.find((item) => item.id === id)?.name || '';
-      const missingPin = (list, id) => Boolean(id) && Boolean(inventory) && !list.some((item) => item.id === id);
-      const policy = text(settings.systemCapturePolicy) || 'default';
+      const missingPin = (list, id) => Boolean(text(id)) && Boolean(inventory) && !list.some((item) => item.id === id);
+      // "自动" follows every playback device, so the only alternative worth offering is a pin.
       const sysPinned = Boolean(text(settings.systemDeviceId));
-      const dbText = (rms) => Number.isFinite(Number(rms)) && Number(rms) > 0 ? Math.max(-100, 20 * Math.log10(Number(rms))).toFixed(0) + ' dB' : '静音';
-      // One track's inline test UI: its own button, result bar and meter, shared by both cards.
-      const trackTest = (track, { idle, hint }) => {
-        const state = test?.[track];
-        const otherLoading = Boolean(test?.[track === 'mic' ? 'sys' : 'mic']?.loading);
-        return h('div', { className: 'mw-track-test' },
-          h('div', { className: 'mw-actions' },
-            button(state?.loading ? '停止测试' : idle, {
-              className: 'mw-accent',
-              disabled: !!busy || loading || recordingActive || otherLoading,
-              onClick: () => (state?.loading ? stopTrack(track) : runTrack(track)),
-            })),
-          state && h('div', { className: 'mw-val-bar ' + (state.loading ? '' : state.ok ? 'ok' : 'err'), role: 'status' },
-            h('span', null, state.message)),
-          state && !state.loading && state.rms != null && h('div', { className: 'mw-telemetry' },
-            h(VolMeter, { active: true, paused: false, level: Number(state.rms), label: track === 'mic' ? '麦' : '扬', track }),
-            h('span', { className: 'mw-muted' }, dbText(state.rms))),
-          h('small', { className: 'mw-muted mw-field-hint' }, hint));
+      const locked = !!busy || loading;
+      const dbText = (rms) => Number(rms) > 0 ? Math.max(-100, 20 * Math.log10(Number(rms))).toFixed(0) + ' dB' : '静音';
+      // A test result is one status line with its meter; extra notes only explain a problem.
+      const testResult = (track) => {
+        const result = test?.[track];
+        if (!result) return null;
+        return h('div', { className: 'mw-test-result' + (result.loading ? ' is-loading' : result.ok ? ' ok' : ' err'), role: 'status' },
+          h('div', { className: 'mw-test-line' },
+            h('i', { className: 'mw-test-dot', 'aria-hidden': true }),
+            h('span', null, result.loading ? result.message : result.head),
+            !result.loading && h('span', { className: 'mw-test-meter' },
+              h(VolMeter, { active: true, paused: false, level: Number(result.rms), label: track === 'mic' ? '麦' : '扬', track }),
+              h('span', { className: 'mw-muted' }, dbText(result.rms)))),
+          result.notes.map((note) => h('div', { key: note, className: 'mw-test-note' }, note)));
       };
+      const testButton = (track) => {
+        const running = Boolean(test?.[track]?.loading);
+        const otherRunning = Boolean(test?.[track === 'mic' ? 'sys' : 'mic']?.loading);
+        return h('button', { type: 'button', className: 'mw-test-btn', disabled: !!busy || loading || recordingActive || (!running && otherRunning),
+          onClick: () => (running ? stopTrack(track) : runTrack(track)) },
+          h(Icon, { name: running ? 'stop' : 'play', size: 11 }), running ? '停止' : '测试');
+      };
+      const micMissing = missingPin(captureList, settings.micDeviceId);
+      const sysMissing = missingPin(renderList, settings.systemDeviceId);
       return h('div', null,
-        recordingActive && h('p', { className: 'mw-chip warn', role: 'status' }, '当前正在录音，结束录音后才能测试设备。'),
+        recordingActive && h('p', { className: 'mw-chip warn', role: 'status' }, '正在录音，结束录音后才能测试设备。'),
         loadError && h('p', { className: 'mw-error', role: 'alert' }, '设备列表读取失败：' + loadError),
-        h('section', { className: 'mw-card' },
-          h('h2', null, '麦克风'),
-          h('p', { className: 'mw-muted' }, '录制你自己的声音。默认跟随 Windows 默认麦克风；开会用耳机时建议手动指定耳机麦克风。'),
-          h('label', null, '麦克风设备', h('select', { name: 'micDeviceId', value: text(settings.micDeviceId), disabled: !!busy || loading,
-            onChange: (event) => update({ micDeviceId: event.currentTarget.value }) },
-            h('option', { value: '' }, '跟随 Windows 默认设备' + (inventory?.captureDefaultConsole ? '（' + nameOf(captureList, inventory.captureDefaultConsole) + '）' : '')),
-            missingPin(captureList, settings.micDeviceId) && h('option', { value: settings.micDeviceId }, '已保存的设备（当前不可用）'),
-            captureList.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)))),
-          missingPin(captureList, settings.micDeviceId) && h('p', { className: 'mw-chip warn', role: 'status' }, '已保存的麦克风当前不在线；录音时将自动回退到默认设备。'),
-          trackTest('mic', { idle: '测试麦克风（4 秒）', hint: '对着麦克风说一句话；电平 ≥ -55 dB 即视为可用。测试不写任何录音文件。' })),
-        h('section', { className: 'mw-card' },
-          h('h2', null, '系统声音（对方声音）'),
-          h('p', { className: 'mw-muted' }, '录制电脑正在播放的声音。Teams/Zoom 等会议软件常把通话声音路由到「默认通信设备」（如蓝牙耳机），与默认播放设备不同——这是"录不到对方声音"的最常见原因。'),
-          h('label', null, '采集策略', h('select', { name: 'systemCapturePolicy', value: policy, disabled: !!busy || loading || (sysPinned && policy !== 'process'),
-            onChange: (event) => update({ systemCapturePolicy: event.currentTarget.value }) },
-            h('option', { value: 'default' }, '跟随默认播放设备（适合外放/线上会议扬声器）'),
-            h('option', { value: 'auto-comm' }, '跟随通信设备（推荐戴耳机开会时使用）'),
-            h('option', { value: 'process' }, '进程级采集（自动锁定会议软件，不受设备切换影响）'))),
-          policy === 'process' && h('p', { className: 'mw-chip info', role: 'status' },
-            '进程级采集直接捕获 Teams/Zoom/腾讯会议等软件的音频输出，无需手动选设备。请在开始通话前启动录音；若通话已在进行，需重新加入或等待对方下次发言才能录到声音。'),
-          sysPinned && policy !== 'process' && h('small', { className: 'mw-muted mw-field-hint' }, '已手动指定系统声音设备，采集策略暂不生效；清空下方选择即可恢复策略。'),
-          h('label', null, '手动指定设备（可选）', h('select', { name: 'systemDeviceId', value: text(settings.systemDeviceId), disabled: !!busy || loading,
-            onChange: (event) => update({ systemDeviceId: event.currentTarget.value }) },
-            h('option', { value: '' }, '不指定（按上方策略自动选择）'),
-            missingPin(renderList, settings.systemDeviceId) && h('option', { value: settings.systemDeviceId }, '已保存的设备（当前不可用）'),
-            renderList.map((item) => h('option', { key: item.id, value: item.id },
-              item.name + (item.id === inventory?.renderDefaultCommunications ? '（默认通信设备）' : item.id === inventory?.renderDefaultConsole ? '（默认播放设备）' : ''))))),
-          missingPin(renderList, settings.systemDeviceId) && h('p', { className: 'mw-chip warn', role: 'status' }, '已保存的系统声音设备当前不在线；录音时将自动回退到默认设备。'),
-          inventory && inventory.renderDefaultCommunications && inventory.renderDefaultConsole
-            && inventory.renderDefaultCommunications !== inventory.renderDefaultConsole && h('p', { className: 'mw-chip warn', role: 'status' },
-              '检测到默认通信设备（' + (nameOf(renderList, inventory.renderDefaultCommunications) || '未知') + '）与默认播放设备（' + (nameOf(renderList, inventory.renderDefaultConsole) || '未知') + '）不同：戴耳机开会请选择「跟随通信设备」。')),
-          h('label', { className: 'mw-consent mw-test-tone' },
-            h('input', { type: 'checkbox', checked: playTestTone, disabled: !!busy || recordingActive,
-              onChange: (event) => setPlayTestTone(Boolean(event.currentTarget.checked)) }),
-            '测试时播放内置提示音（无需另行播放音乐）'),
-          trackTest('sys', { idle: policy === 'process' ? '测试进程采集（6 秒）' : playTestTone ? '测试系统声音（6 秒）' : '测试系统声音（4 秒）',
-            hint: policy === 'process'
-              ? '进程级采集测试：请确保会议软件正在运行且在测试期间有音频输出（如对方说话或播放视频）。仅捕获测试开始后新产生的音频流。'
-              : playTestTone
-                ? '内置提示音会从上面所选的系统声音设备出声；能听到并测出电平，说明会议软件的声音同样能录到。'
-                : '请在测试期间自行播放一段音乐或视频；电平 ≥ -55 dB 即视为可用。' }));
+        h('section', { className: 'mw-card mw-device-card' },
+          h('div', { className: 'mw-device-head' }, h('h2', null, '麦克风'), testButton('mic')),
+          h('p', { className: 'mw-muted' }, '录制你的声音。'),
+          h('label', null, '麦克风',
+            h('select', { name: 'micDeviceId', value: text(settings.micDeviceId), disabled: locked,
+              onChange: (event) => update({ micDeviceId: event.currentTarget.value }) },
+              h('option', { value: '' }, '跟随 Windows 默认' + (inventory?.captureDefaultConsole ? '（' + nameOf(captureList, inventory.captureDefaultConsole) + '）' : '')),
+              micMissing && h('option', { value: settings.micDeviceId }, '已保存的设备（当前不可用）'),
+              captureList.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)))),
+          micMissing && h('p', { className: 'mw-chip warn', role: 'status' }, '所选麦克风当前不在线；录音时将自动回退到默认设备。'),
+          testResult('mic')),
+        h('section', { className: 'mw-card mw-device-card' },
+          h('div', { className: 'mw-device-head' }, h('h2', null, '系统声音（对方声音）'), testButton('sys')),
+          h('p', { className: 'mw-muted' }, '录制电脑正在播放的声音。会议软件切换耳机或扬声器时会自动跟上。'),
+          h('div', { className: 'mw-device-source' },
+            h('label', null, '声音来源',
+              h('select', { name: 'systemSource', value: sysPinned ? 'manual' : 'auto', disabled: locked,
+                // Saving always stores the "follow every output" policy; the older
+                // communications / process policies are no longer offered.
+                onChange: (event) => update(event.currentTarget.value === 'manual'
+                  ? { systemCapturePolicy: 'default', systemDeviceId: renderList[0]?.id ?? '' }
+                  : { systemCapturePolicy: 'default', systemDeviceId: '' }) },
+                h('option', { value: 'auto' }, '自动（全部播放设备）'),
+                h('option', { value: 'manual', disabled: !renderList.length }, '仅指定设备')),
+              sysPinned && h('select', { name: 'systemDeviceId', value: text(settings.systemDeviceId), disabled: locked,
+                'aria-label': '系统声音设备',
+                onChange: (event) => update({ systemDeviceId: event.currentTarget.value }) },
+                sysMissing && h('option', { value: settings.systemDeviceId }, '已保存的设备（当前不可用）'),
+                renderList.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id))))),
+          sysMissing && h('p', { className: 'mw-chip warn', role: 'status' }, '所选设备当前不在线；录音时将自动回退到默认设备。'),
+          testResult('sys')));
     }
 
     function Settings({ config, setConfig, close, save, prepare, cancelPrepare, speech, speechError, isPreparingSpeech, teamsStatus, testExternalAsr, listAudioDevices, testAudioDevices, cancelAudioTest, recordingActive, dirty, busy, notice, onDismissNotice, onLocalNotice }) {
@@ -2614,8 +2649,7 @@ window.__ModuleLoader__.load({
         h('section', { className: 'mw-stage mw-settings', 'aria-label': '会议助手设置' },
           h(Toast, { notice, onDismiss: onDismissNotice }),
           h('div', { className: 'mw-scroll' }, h('div', { className: 'mw-settings-inner' },
-            h('header', { className: 'mw-header-row' }, h('div', null, h('h1', null, navItems.find(([id]) => id === stab)?.[1] ?? '转写与模型'),
-              h('p', { className: 'mw-muted' }, SETTINGS_SUBTITLES[stab] || SETTINGS_SUBTITLES.asr)),
+            h('header', { className: 'mw-header-row' }, h('div', null, h('h1', null, navItems.find(([id]) => id === stab)?.[1] ?? '转写与模型')),
               h('div', { className: 'mw-actions' },
                 stab === 'templates' && h('button', { type: 'button', className: 'mw-accent', disabled: !settings || !!busy,
                   onClick: () => setTplModal({ id: null, name: '', trigger: '', prompt: '', builtin: false }) },
@@ -2669,46 +2703,49 @@ window.__ModuleLoader__.load({
                       && settings.asrProvider !== 'sensevoice-local'
                       && consent('allowAudioUpload', '允许向外部转写服务上传原始音频'),
                     (() => {
-                      const isPluginManaged = speech?.source === 'plugin' || speech?.supported === true;
-                      const isDownloading = ['downloading', 'extracting'].includes(speech?.phase);
-                      const btnLabel = isPreparingSpeech
-                        ? (isDownloading ? '正在下载本机模型…' : '正在准备本机模型…')
-                        : ['failed', 'cancelled'].includes(speech?.phase)
-                          ? (isPluginManaged ? '重试下载本机模型' : '重试准备本机模型')
-                          : isPluginManaged
-                            ? (speech?.phase === 'ready' ? '重新下载本机模型' : '下载本机转写模型（~230 MB）')
-                            : '准备本机转写模型';
-                      const mbText = speech?.downloadedBytes > 0 && speech?.totalBytes > 0
-                        ? ` · ${(speech.downloadedBytes / 1048576).toFixed(1)} / ${(speech.totalBytes / 1048576).toFixed(0)} MB`
-                        : '';
-                      return [
-                        h('div', { key: 'asr-row', className: 'mw-actions mw-asr' },
-                          button(btnLabel, { onClick: () => prepare({ mirrorUrl }), disabled: !!busy || isPreparingSpeech }),
-                          isDownloading && typeof cancelPrepare === 'function' && button('取消下载', { className: 'mw-ghost', onClick: cancelPrepare, disabled: !!busy }),
-                          speech?.phase && h('span', { className: 'mw-muted' }, '本机转写状态：'
-                            + (SPEECH_PHASE_LABELS[speech.phase] ?? speech.phase)
-                            + (Number.isFinite(speech.percent) ? ` (${speech.percent}%)` : '')
-                            + mbText
-                            + (speech.reason ? ' · ' + (SPEECH_REASON_LABELS[speech.reason] ?? speech.reason) : ''))),
-                        isPluginManaged && h('details', { key: 'asr-adv', className: 'mw-advanced-asr', style: { marginTop: '8px' } },
-                          h('summary', { className: 'mw-muted', style: { cursor: 'pointer', fontSize: '12px' } }, '离线导入或自定义镜像源（内网/离线 Windows 适用）'),
-                          h('div', { style: { display: 'grid', gap: '8px', marginTop: '8px' } },
-                            h('label', null, '自定义模型镜像 URL（可选）', h('input', { value: mirrorUrl, disabled: !!busy || isPreparingSpeech,
-                              placeholder: 'https://modelscope.cn/...', onChange: (e) => setMirrorUrl(e.currentTarget.value) })),
+                      const pluginManaged = speech?.source === 'plugin' || speech?.supported === true;
+                      const readyNow = ['ready', 'standby'].includes(speech?.phase);
+                      const downloading = isPreparingSpeech || ['preparing', 'downloading', 'extracting'].includes(speech?.phase);
+                      const failed = ['failed', 'cancelled'].includes(speech?.phase);
+                      const percent = Number.isFinite(speech?.percent) ? Math.max(0, Math.min(100, speech.percent)) : null;
+                      const mb = (bytes) => (bytes / 1048576).toFixed(bytes >= 10485760 ? 0 : 1) + ' MB';
+                      // The host reports the exact download size; fall back to the published bundle.
+                      const totalBytes = Number(speech?.totalBytes) > 0 ? Number(speech.totalBytes) : 255748391;
+                      return h('div', { className: 'mw-model' },
+                        // Ready is a one-liner: there is nothing to do until the model goes missing.
+                        readyNow && h('p', { className: 'mw-model-state is-ok', role: 'status' }, h('i', { className: 'mw-test-dot', 'aria-hidden': true }), '本机转写已就绪'),
+                        downloading && h('div', { className: 'mw-model-progress', role: 'status' },
+                          h('div', { className: 'mw-progress-track' + (percent == null ? ' is-indet' : '') },
+                            h('div', { style: percent == null ? undefined : { width: Math.max(6, percent) + '%' } })),
+                          h('span', { className: 'mw-muted' }, (SPEECH_PHASE_LABELS[speech?.phase] ?? '正在准备') + (percent != null ? ' ' + percent + '%' : '')
+                            + (speech?.downloadedBytes > 0 && speech?.totalBytes > 0 ? ' · ' + mb(speech.downloadedBytes) + ' / ' + mb(speech.totalBytes) : '')),
+                          typeof cancelPrepare === 'function' && button('取消', { className: 'mw-ghost', onClick: cancelPrepare, disabled: !!busy })),
+                        !readyNow && !downloading && h('div', { className: 'mw-actions' },
+                          button(failed ? (pluginManaged ? '重试下载' : '重试准备') : pluginManaged ? '下载模型（约 ' + mb(totalBytes) + '）' : '准备本机转写模型',
+                            { className: 'mw-accent', onClick: () => prepare({ mirrorUrl }), disabled: !!busy }),
+                          failed && h('span', { className: 'mw-muted', role: 'status' },
+                            SPEECH_REASON_LABELS[speech.reason] || SPEECH_PHASE_LABELS[speech.phase] || '')),
+                        failed && !speechError && h('p', { className: 'mw-error', role: 'alert' },
+                          '本机转写模型准备未完成，请检查网络或磁盘空间后重试，或切换至「外部 ASR API」。'),
+                        speech?.phase === 'unavailable' && h('p', { className: 'mw-muted', role: 'status' },
+                          '当前宿主未启用本机语音服务，可切换至「外部 ASR API」使用。'),
+                        pluginManaged && h('details', { className: 'mw-more-settings' },
+                          h('summary', null, '更多'),
+                          h('div', { className: 'mw-more-body' },
+                            readyNow && h('div', { className: 'mw-actions' },
+                              button('重新下载', { onClick: () => prepare({ mirrorUrl }), disabled: !!busy }),
+                              h('span', { className: 'mw-muted' }, '模型损坏或版本更新时使用')),
+                            h('label', null, '自定义模型镜像 URL（可选）',
+                              h('input', { value: mirrorUrl, disabled: !!busy || downloading, placeholder: 'https://modelscope.cn/...', onChange: (e) => setMirrorUrl(e.currentTarget.value) })),
                             h('label', null, '本地模型压缩包或目录路径', h('div', { className: 'mw-actions' },
-                              h('input', { value: localModelPath, disabled: !!busy || isPreparingSpeech, style: { flex: 1 },
+                              h('input', { value: localModelPath, disabled: !!busy || downloading, style: { flex: 1 },
                                 placeholder: 'C:\\path\\to\\sensevoice-local', onChange: (e) => setLocalModelPath(e.currentTarget.value) }),
-                              button('从本地路径导入', { disabled: !!busy || isPreparingSpeech || !localModelPath.trim(),
-                                onClick: () => prepare({ localPath: localModelPath }) }))))),
-                      ];
+                              button('从本地路径导入', { disabled: !!busy || downloading || !localModelPath.trim(),
+                                onClick: () => prepare({ localPath: localModelPath }) }))))));
                     })(),
-                    speech?.phase === 'unavailable' && h('p', { className: 'mw-muted', role: 'status' },
-                      '本机 SenseVoice 模型由 DSH 宿主统一托管下载与运行；当前宿主未启用本机语音服务，可先切换至「外部 ASR API」使用。'),
-                    ['failed', 'cancelled'].includes(speech?.phase) && !speechError && h('p', { className: 'mw-error', role: 'alert' },
-                      '本机 SenseVoice 模型准备未完成，请检查网络或磁盘空间后点击重试，或切换至「外部 ASR API」。'),
                     speechError && h('p', { className: 'mw-error', role: 'alert' }, speechError))),
               h('section', { className: 'mw-card' }, h('h2', null, '会后自动总结模型'),
-                h('p', { className: 'mw-muted' }, '从 DSH 已配置的模型中指定。继续对话不会自动发送；在普通对话中点击发送时，内容由该会话所选模型处理。'),
+                h('p', { className: 'mw-muted' }, '会后生成纪要时使用的模型。'),
                 h('label', null, '会后默认总结模型', h('select', { name: 'summaryModel', value: String(modelIndex), disabled: !!busy,
                   onChange: (event) => {
                     const model = options[Number(event.currentTarget.value)];
@@ -2834,40 +2871,61 @@ window.__ModuleLoader__.load({
     }
 
     // Root overlay is in-app only with fixed viewport positioning so route switches never clip controls.
+    // Root overlay is in-app only with fixed viewport positioning so route switches never clip controls.
     const OVERLAY_CSS = String.raw`
       aside.mw-float{position:fixed;right:max(26px,env(safe-area-inset-right));bottom:max(26px,env(safe-area-inset-bottom));z-index:80;
         display:flex;flex-direction:column;align-items:flex-end;gap:10px;max-width:calc(100vw - 24px);pointer-events:none;
         color:#14171f;color-scheme:light;font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
-        --mw-orb-color:#5d6779;--mw-orb-border:#d7dde8;--mw-orb-tint:rgba(255,255,255,.96);-webkit-font-smoothing:antialiased}
-      .mw-float *{box-sizing:border-box}.mw-float .mw-orb,.mw-float .mw-orb-panel,.mw-float .mw-pad-float,.mw-float .mw-orb-bubble,.mw-float .mw-modal-mask{pointer-events:auto}
+        --mw-tone:#5d6779;--mw-line:#d7dde8;--mw-tint:rgba(255,255,255,.97);-webkit-font-smoothing:antialiased}
+      .mw-float *{box-sizing:border-box}
+      .mw-float .mw-orb,.mw-float .mw-bar,.mw-float .mw-pad-float,.mw-float .mw-orb-bubble,.mw-float .mw-modal-mask{pointer-events:auto}
       .mw-float .mw-ico{flex:none;display:inline-block;vertical-align:middle}
-      .mw-orb-dock{display:flex;align-items:flex-end;justify-content:flex-end;gap:10px;max-width:100%}
-      .mw-float button{font:inherit;font-weight:500;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
-      .mw-float button:disabled{opacity:.52;cursor:not-allowed}
+      .mw-orb-dock{display:flex;align-items:center;justify-content:flex-end;gap:8px;max-width:100%}
+      .mw-float button{font:inherit;font-weight:500;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+        transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+      .mw-float button:disabled{opacity:.5;cursor:not-allowed}
       .mw-float button:focus-visible{outline:2px solid #4d6bfe;outline-offset:2px}
-      .mw-float[data-status=recording]{--mw-orb-color:#e11d48;--mw-orb-border:rgba(225,29,72,.38)}
-      .mw-float[data-status=paused]{--mw-orb-color:#b45309;--mw-orb-border:#f3cf84;--mw-orb-tint:#fffbeb}
-      .mw-float[data-status=error]{--mw-orb-color:#e11d48;--mw-orb-border:#fecdd3;--mw-orb-tint:#fff1f2}
-      .mw-float .mw-orb{grid-row:3;border-radius:50%;width:48px;height:48px;border:1px solid var(--mw-orb-border);
-        background:var(--mw-orb-tint);backdrop-filter:blur(14px);box-shadow:0 8px 24px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.05);color:var(--mw-orb-color);position:relative;
-        display:grid;align-content:center;justify-items:center;gap:2px;padding:0;line-height:1}
-      .mw-orb:hover{border-color:#4d6bfe;box-shadow:0 10px 28px rgba(15,23,42,.14)}.mw-orb.is-ping{box-shadow:0 0 0 4px rgba(77,107,254,.18),0 8px 24px rgba(15,23,42,.10);animation:mw-sonar 2s ease-out infinite}
-      .mw-orb.is-live{animation:mw-sonar-live 2s ease-out infinite}
-      .mw-orb-note-dot{position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#4d6bfe;border:1.5px solid #fff}
-      .mw-pip-chip{pointer-events:auto;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;border:1px solid #d7dde8;background:rgba(255,255,255,.97);box-shadow:0 8px 24px rgba(15,23,42,.12);font-size:12px}
-      .mw-pip-chip button{border-radius:999px;border:1px solid #e8ecf2;background:#fff;padding:3px 9px;font-size:11.5px}
+      .mw-float[data-status=recording],.mw-float[data-status=starting]{--mw-tone:#e11d48;--mw-line:rgba(225,29,72,.34)}
+      .mw-float[data-status=paused]{--mw-tone:#b45309;--mw-line:#f3cf84;--mw-tint:#fffdf6}
+      .mw-float[data-status=error]{--mw-tone:#e11d48;--mw-line:#fecdd3;--mw-tint:#fff5f6}
+      .mw-float .mw-orb-dot{width:8px;height:8px;border-radius:50%;background:var(--mw-tone);flex:none}
+      .mw-float .mw-clock{font-family:Consolas,"Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+      .mw-float .mw-orb{flex:none;height:52px;min-width:52px;padding:0;border-radius:999px;border:1px solid var(--mw-line);position:relative;
+        background:var(--mw-tint);backdrop-filter:blur(14px);box-shadow:0 8px 24px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.05);color:#5d6779;line-height:1}
+      .mw-float .mw-orb.is-timer{height:40px;min-width:0;padding:0 14px 0 12px;color:#14171f}
+      .mw-float .mw-orb.is-error{color:#e11d48}
+      .mw-orb strong{font-size:18px;font-weight:600}
+      .mw-float .mw-orb:not(.is-timer):hover{border-color:#4d6bfe;box-shadow:0 10px 28px rgba(15,23,42,.14)}
+      .mw-float .mw-orb.is-timer:hover{box-shadow:0 10px 28px rgba(15,23,42,.16)}
+      .mw-orb.is-live .mw-orb-dot{animation:mw-breathe 1.6s ease-in-out infinite}
+      .mw-orb.is-busy .mw-orb-dot{animation:mw-blink 1s ease-in-out infinite}
+      .mw-orb-time{font-family:Consolas,"Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,monospace;font-size:13.5px;font-weight:600;font-variant-numeric:tabular-nums}
+      .mw-orb.is-ping{animation:mw-sonar 2s ease-out infinite}
+      .mw-orb-badge{position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;background:#e11d48;border:2px solid #fff}
+      .mw-orb-badge.is-warn{background:#d97706}
+      .mw-orb-note-dot{position:absolute;top:-2px;right:-2px;width:11px;height:11px;border-radius:50%;background:#4d6bfe;border:2px solid #fff}
+      @keyframes mw-sonar{0%{box-shadow:0 0 0 0 rgba(77,107,254,.3),0 8px 24px rgba(15,23,42,.10)}70%{box-shadow:0 0 0 10px rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}}
+      @keyframes mw-breathe{0%,100%{box-shadow:0 0 0 0 rgba(225,29,72,.30)}55%{box-shadow:0 0 0 5px rgba(225,29,72,0)}}
+      @keyframes mw-blink{50%{opacity:.25}}
+      @keyframes mw-pop{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+      .mw-float .mw-bar{width:max-content;max-width:100%;border:1px solid #e2e7f0;border-radius:999px;background:var(--mw-tint);backdrop-filter:blur(16px);
+        box-shadow:0 12px 32px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.04);overflow:hidden;animation:mw-pop .18s ease}
+      .mw-float .mw-bar.has-notice{border-radius:22px}
+      .mw-bar[hidden]{display:none}
+      .mw-bar-row{display:flex;align-items:center;gap:2px;min-height:44px;padding:0 6px 0 14px;white-space:nowrap}
+      .mw-bar-status,.mw-bar-label{display:inline-flex;align-items:center;gap:8px;margin-right:6px;color:var(--mw-tone);font-weight:600;font-size:12.5px}
+      .mw-bar-sep{width:1px;height:18px;background:#e8ecf2;margin:0 8px 0 4px;flex:none}
+      .mw-float .mw-orb-btn{width:30px;height:30px;padding:0;border-radius:50%;border:1px solid transparent;background:transparent;color:#4b5563;flex:none}
+      .mw-float .mw-orb-btn:not(:disabled):hover{background:#f1f4f9;color:#14171f}
+      .mw-float .mw-orb-btn.mw-stop{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
+      .mw-float .mw-orb-btn.mw-stop:not(:disabled):hover{background:#ffe4e6;border-color:#fda4af}
+      .mw-float .mw-orb-primary{height:32px;padding:0 14px 0 12px;border-radius:999px;border:1px solid #14171f;background:#14171f;color:#fff;font-size:12.5px;flex:none}
+      .mw-float .mw-orb-primary:not(:disabled):hover{background:#272c38;border-color:#272c38}
+      .mw-bar-notice{display:grid;gap:4px;padding:8px 14px;border-top:1px solid #fecdd3;background:#fff1f2;color:#be123c;font-size:12px;line-height:1.5}
+      .mw-bar-notice.is-warn{border-top-color:#fde68a;background:#fffbeb;color:#b45309}
+      .mw-bar-notice button{justify-self:start;padding:2px 9px;border-radius:999px;border:1px solid currentColor;background:transparent;color:inherit;font-size:11.5px}
       .mw-telemetry{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
       .mw-vol-wrap{display:inline-flex;align-items:center;gap:3px}.mw-vol-label{font-size:10.5px;color:#5d6779}
-      .mw-disk-badge{font-size:10.5px;padding:1px 5px;border-radius:5px;background:#f4f6fa;color:#5d6779;border:1px solid #e8ecf2}
-      .mw-disk-badge.is-warn{background:#fffbeb;color:#b45309;border-color:#fde68a}
-      .mw-disk-badge.is-crit{background:#fff1f2;color:#e11d48;border-color:#fecdd3}
-      @keyframes mw-sonar{0%{box-shadow:0 0 0 0 rgba(77,107,254,.3),0 8px 24px rgba(15,23,42,.10)}70%{box-shadow:0 0 0 10px rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}100%{box-shadow:0 0 0 0 rgba(77,107,254,0),0 8px 24px rgba(15,23,42,.10)}}
-      @keyframes mw-sonar-live{0%{box-shadow:0 0 0 0 rgba(225,29,72,.3),0 8px 24px rgba(15,23,42,.10)}70%{box-shadow:0 0 0 10px rgba(225,29,72,0),0 8px 24px rgba(15,23,42,.10)}100%{box-shadow:0 0 0 0 rgba(225,29,72,0),0 8px 24px rgba(15,23,42,.10)}}
-      .mw-orb .mw-clock{font-size:9px;font-weight:600}
-      .mw-orb strong{font-size:18px;font-weight:600}.mw-orb-pause{width:10px;height:12px;border-inline:3px solid currentColor}
-      .mw-orb-wave{display:flex;align-items:center;gap:2px;height:13px}.mw-orb-wave i{width:3px;height:8px;border-radius:2px;
-        background:currentColor;animation:mw-wave .9s ease-in-out infinite alternate}.mw-orb-wave i:nth-child(2){height:13px;animation-delay:.18s}
-      .mw-orb-wave i:nth-child(3){animation-delay:.34s}
       .mw-vol-meter{display:inline-flex;align-items:center;gap:2px;height:14px;padding:0 2px}
       .mw-vol-meter i{width:2.5px;height:4px;border-radius:2px;background:currentColor;opacity:.45}
       .mw-vol-meter.is-live i{opacity:1;animation:mw-wave .75s ease-in-out infinite alternate}
@@ -2878,56 +2936,36 @@ window.__ModuleLoader__.load({
       .mw-vol-meter.is-live i:nth-child(4){height:9px;animation-delay:.36s}
       .mw-vol-meter.is-live i:nth-child(5){height:6px;animation-delay:.48s}
       @keyframes mw-wave{from{transform:scaleY(.5)}to{transform:scaleY(1)}}
-      @media(prefers-reduced-motion:reduce){.mw-orb-wave i,.mw-vol-meter.is-live i,.mw-orb.is-ping,.mw-orb.is-live{animation:none}}
-      .mw-orb-bubble{display:grid;gap:8px;padding:11px 13px;border-radius:14px;min-width:250px;max-width:min(340px,calc(100vw - 32px));
-        border:1px solid #e2e7f0;background:rgba(255,255,255,.98);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.11),0 2px 6px rgba(15,23,42,.04);font-size:12.5px}
+      .mw-disk-badge{font-size:10.5px;padding:1px 5px;border-radius:5px;background:#f4f6fa;color:#5d6779;border:1px solid #e8ecf2}
+      .mw-disk-badge.is-warn{background:#fffbeb;color:#b45309;border-color:#fde68a}
+      .mw-disk-badge.is-crit{background:#fff1f2;color:#e11d48;border-color:#fecdd3}
+      .mw-float .mw-chip{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;font-size:11px;font-weight:500;border:1px solid #e8ecf2;background:#f4f6fa;color:#5d6779}
+      .mw-float .mw-chip.warn{color:#b45309;border-color:#fde68a;background:#fffbeb}
+      .mw-orb-bubble{display:grid;gap:8px;padding:11px 13px;border-radius:16px;min-width:250px;max-width:min(340px,calc(100vw - 32px));
+        border:1px solid #e2e7f0;background:rgba(255,255,255,.98);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.11),0 2px 6px rgba(15,23,42,.04);font-size:12.5px;animation:mw-pop .18s ease}
       .mw-bubble-head{display:flex;align-items:center;gap:7px}.mw-bubble-title{flex:1;min-width:0;font-weight:500;color:#14171f;line-height:1.4}
       .mw-bubble-dot{width:7px;height:7px;border-radius:50%;background:#4d6bfe;flex:none}.mw-bubble-dot.is-ready{background:#15803d}
       .mw-bubble-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
       .mw-orb-bubble button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;padding:4px 10px;font-size:12px}
       .mw-orb-bubble .mw-ghost{border-color:transparent;background:transparent;color:#4b5563;padding:4px 7px}.mw-orb-bubble .mw-ghost:hover{background:#f4f6fa;color:#14171f}
-      .mw-orb-bubble .mw-bubble-close{border-color:transparent;background:transparent;color:#8b94a5;width:24px;height:24px;padding:0;border-radius:6px}.mw-orb-bubble .mw-bubble-close:hover{background:#f4f6fa;color:#14171f}
-      .mw-orb-panel{width:max-content;max-width:100%;overflow-x:auto;overflow-y:hidden;
-        border:1px solid #e2e7f0;border-radius:999px;background:rgba(255,255,255,.98);backdrop-filter:blur(16px);box-shadow:0 12px 32px rgba(15,23,42,.12),0 2px 6px rgba(15,23,42,.04);padding:5px 7px 5px 13px}
-      .mw-orb-panel[hidden]{display:none}.mw-orb-capsule-row,.mw-orb-cap-status,.mw-float .mw-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.mw-orb-capsule-row,.mw-orb-cap-status{flex-wrap:nowrap}
-      .mw-cap-sep{width:1px;height:16px;background:#e8ecf2;margin:0 2px;flex:none}
-      @media(max-width:560px){.mw-orb-panel{border-radius:16px;padding:8px 10px}.mw-orb-capsule-row{flex-wrap:wrap}}
-      .mw-orb-cap-label{color:var(--mw-orb-color);white-space:nowrap;font-size:12.5px;font-weight:500}
-      .mw-orb-cap-status{color:var(--mw-orb-color);font-weight:600;white-space:nowrap}
-      .mw-orb-dot{width:8px;height:8px;border-radius:50%;background:var(--mw-orb-color);flex:none}
-      .mw-orb-panel button,.mw-pad-float button,.mw-modal-box button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;color:#14171f;padding:5px 10px;white-space:nowrap;font-size:12px}
-      .mw-orb-panel button{border-radius:999px;height:28px;padding:0 10px;font-size:12px}
-      .mw-orb-panel button.mw-cap-ghost{border-color:transparent;background:transparent;color:#4b5563;padding:0 8px}
-      .mw-orb-panel button.mw-cap-ghost:not(:disabled):hover{background:#f4f6fa;color:#14171f}
-      .mw-orb-panel button.mw-orb-collapse{width:28px;padding:0;background:#f4f6fa;border-color:transparent;color:#4b5563}
-      .mw-orb-panel button:not(:disabled):hover,.mw-pad-float button:not(:disabled):hover,.mw-modal-box button:not(:disabled):hover{background:#f4f6fa;border-color:#d7dde8}
-      .mw-float .mw-primary{background:#14171f;color:#fff;border-color:#14171f}
-      .mw-float .mw-primary:not(:disabled):hover{background:#272c38;border-color:#272c38}
       .mw-float .mw-accent{background:#4d6bfe;color:#fff;border-color:#4d6bfe}
       .mw-float .mw-accent:not(:disabled):hover{background:#3b58ee;border-color:#3b58ee}
-      .mw-float .mw-danger{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
-      .mw-float .mw-danger:not(:disabled):hover{background:#ffe4e6;border-color:#fda4af}
-      .mw-float .mw-modal-actions .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
-      .mw-float .mw-modal-actions .mw-danger:not(:disabled):hover{background:#be123c;border-color:#be123c}
-      .mw-orb-warning{max-width:340px;margin-top:6px;padding:7px 11px;color:#e11d48;background:#fff1f2;border:1px solid #fecdd3;border-radius:10px;font-size:12px}
-      .mw-orb-warning.is-warn{color:#b45309;background:#fffbeb;border-color:#fde68a}
-      .mw-float .mw-clock{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+      .mw-float .mw-ico-btn{width:24px;height:24px;padding:0;border-radius:6px;border-color:transparent;background:transparent;color:#8b94a5}
+      .mw-float .mw-ico-btn:not(:disabled):hover{background:#f4f6fa;color:#14171f}
       .mw-pad-float{position:relative;width:368px;height:388px;min-width:300px;min-height:240px;max-width:min(580px,calc(100vw - 24px));max-height:min(78vh,calc(100dvh - 100px));
-        overflow:hidden;border:1px solid #e2e7f0;border-radius:16px;background:rgba(255,255,255,.98);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.05);padding:0;display:flex;flex-direction:column}
+        overflow:hidden;border:1px solid #e2e7f0;border-radius:18px;background:var(--mw-tint);backdrop-filter:blur(18px);box-shadow:0 16px 40px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.05);padding:0;display:flex;flex-direction:column;animation:mw-pop .18s ease}
       .mw-pad-float.is-detached{position:fixed;z-index:86;max-height:min(78vh,calc(100dvh - 24px))}
       .mw-pad-resize{position:absolute;z-index:2}
       .mw-pad-resize-n{top:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-s{bottom:0;left:14px;right:14px;height:5px;cursor:ns-resize}
       .mw-pad-resize-w{top:14px;bottom:14px;left:0;width:5px;cursor:ew-resize}
       .mw-pad-resize-se{right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize}
-      .mw-pad-head{flex:none;display:flex;align-items:center;flex-wrap:nowrap;gap:8px;cursor:grab;user-select:none;padding:8px 10px 8px 12px;background:#fafbfd;border-bottom:1px solid #e8ecf2}
-      .mw-pad-title{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font-size:12.5px}
-      .mw-pad-title strong{font-weight:600;white-space:nowrap}
-      .mw-pad-head-actions{margin-inline-start:auto;display:flex;align-items:center;gap:4px;flex:none}
-      .mw-float .mw-ico-btn{width:26px;height:26px;padding:0;border-radius:7px;border-color:transparent;background:transparent;color:#4b5563}
-      .mw-float .mw-ico-btn:not(:disabled):hover{background:#eef1f6;border-color:transparent;color:#14171f}
-      .mw-float .mw-ico-btn.mw-danger{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
-      .mw-float .mw-ico-btn.mw-danger:not(:disabled):hover{background:#ffe4e6}
+      .mw-pad-head{flex:none;display:flex;align-items:center;gap:8px;cursor:grab;user-select:none;padding:7px 7px 7px 14px;border-bottom:1px solid #e8ecf2}
+      .mw-pad-title{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+      .mw-pad-title .mw-clock{color:var(--mw-tone);font-weight:600}
+      .mw-pad-head-actions{display:flex;align-items:center;gap:2px;flex:none}
+      .mw-pad-float .mw-bar-notice{border-top:0;border-bottom:1px solid #fecdd3;max-width:none}
+      .mw-pad-float .mw-bar-notice.is-warn{border-bottom-color:#fde68a}
       .mw-pad-float .mw-notes{flex:1;min-height:0;display:flex;flex-direction:column;border:0;background:transparent;margin:0;border-radius:0}
       .mw-pad-float .mw-notes ul{flex:1;min-height:0;list-style:none;margin:0;padding:6px 12px;overflow-y:auto}
       .mw-pad-float .mw-notes li{display:flex;align-items:flex-start;gap:8px;padding:8px 0;border-bottom:1px solid #f1f4f9}
@@ -2949,8 +2987,19 @@ window.__ModuleLoader__.load({
       .mw-modal-mask{position:fixed;inset:0;z-index:90;background:rgba(15,23,42,.24);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
       .mw-modal-box{width:min(440px,100%);background:#fff;border:1px solid #e8ecf2;border-radius:14px;padding:20px 22px;box-shadow:0 18px 44px rgba(15,23,42,.16);display:grid;gap:12px}
       .mw-modal-box strong{font-size:15px;font-weight:600;color:#14171f}.mw-modal-box p{margin:0;color:#4b5563;line-height:1.6}
+      .mw-pad-float button,.mw-modal-box button{border-radius:8px;border:1px solid #e8ecf2;background:#fff;color:#14171f;padding:5px 10px;white-space:nowrap;font-size:12px}
+      .mw-pad-float button:not(:disabled):hover,.mw-modal-box button:not(:disabled):hover{background:#f4f6fa;border-color:#d7dde8}
       .mw-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
+      .mw-float .mw-primary{background:#14171f;color:#fff;border-color:#14171f}
+      .mw-float .mw-primary:not(:disabled):hover{background:#272c38;border-color:#272c38}
+      .mw-float .mw-danger{color:#e11d48;background:#fff1f2;border-color:#fecdd3}
+      .mw-float .mw-danger:not(:disabled):hover{background:#ffe4e6;border-color:#fda4af}
+      .mw-float .mw-modal-actions .mw-danger{color:#fff;background:#e11d48;border-color:#e11d48}
+      .mw-float .mw-modal-actions .mw-danger:not(:disabled):hover{background:#be123c;border-color:#be123c}
       .mw-consent{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#4b5563}
+      .mw-float.is-pip .mw-bar{border-radius:22px}
+      .mw-float.is-pip .mw-bar-row{justify-content:center;min-height:100%}
+      @media(prefers-reduced-motion:reduce){.mw-orb.is-live .mw-orb-dot,.mw-orb.is-busy .mw-orb-dot,.mw-orb.is-ping,.mw-bar,.mw-pad-float,.mw-orb-bubble,.mw-vol-meter.is-live i{animation:none}}
     `;
 
     // Scope the prototype's light palette and size rules to the global main panel.
@@ -2992,7 +3041,7 @@ window.__ModuleLoader__.load({
       .mw-rec-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
       .mw-rec-note-btn{padding:2px 7px!important;font-size:11.5px!important;border-radius:6px!important}
       .mw-recording .mw-actions button{flex:1;padding:4px 8px;font-size:12px}
-      .mw-clock,.mw-stamp{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+      .mw-clock,.mw-stamp{font-family:Consolas,"Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
       .mw-search-wrap{position:relative;display:flex;align-items:center}
       .mw-search-wrap .mw-ico{position:absolute;left:9px;color:var(--muted);pointer-events:none}
       .mw-search-wrap .mw-search{width:100%;min-width:0;padding-left:28px;background:#fff;font-size:12.5px;height:32px}
@@ -3101,7 +3150,7 @@ window.__ModuleLoader__.load({
       .mw-settings-nav{width:232px;padding:16px 12px;gap:6px}.mw-settings-nav h2{margin:8px 8px 4px;font-size:12px;color:var(--muted);font-weight:600}
       .mw-back-btn{width:fit-content;padding:5px 8px!important;font-size:12.5px!important}
       .mw-settings-tab{width:100%!important;justify-content:flex-start!important;text-align:left;background:transparent;border-color:transparent!important;padding:8px 10px!important;font-size:13px!important;color:var(--ink-secondary)}
-      .mw-settings-tab[aria-current=page]{background:#fff!important;border-color:var(--border)!important;color:var(--ink);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+      .mw-settings-tab[aria-current=page]{background:var(--hover)!important;border-color:transparent!important;color:var(--ink);font-weight:600}
       .mw-dirty-dot{width:6px;height:6px;border-radius:50%;background:#fde047;margin-left:2px}
       .mw-split{width:clamp(260px,34%,396px);min-height:0;flex:none;display:flex;flex-direction:column;background:var(--rail);border-left:1px solid var(--border)}
       .mw-split-head{padding:12px 14px;background:#fff;border-bottom:1px solid var(--border);font-size:13.5px}.mw-split-body{padding:0 14px 20px}
@@ -3132,9 +3181,35 @@ window.__ModuleLoader__.load({
       .mw-chip{display:inline-flex;align-items:center;gap:4px;height:24px;font-size:11.5px;font-weight:500;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:var(--soft);color:var(--ink-secondary)}
       .mw-chip.warn{color:var(--amber);border-color:var(--amber-border);background:var(--amber-soft)}
       .mw-chip-del{border:0!important;background:transparent!important;padding:1px!important;color:var(--muted)!important}.mw-chip-del:hover{color:var(--crimson)!important}
-      .mw-track-test{margin-top:12px;display:flex;flex-direction:column;gap:8px}
-.mw-track-test .mw-actions{margin-bottom:0}
-.mw-test-tone{margin:8px 0}
+      .mw-device-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+      .mw-device-head h2{margin:0}
+      .mw-root .mw-test-btn{height:28px;padding:0 11px 0 9px;border-radius:999px;font-size:12px;color:var(--ink-secondary);background:var(--soft);border-color:transparent}
+      .mw-root .mw-test-btn:hover:not(:disabled){color:var(--accent);background:var(--accent-soft)}
+      .mw-device-card p{margin:6px 0 12px}
+      .mw-device-source{display:flex;gap:12px;flex-wrap:wrap}.mw-device-source label{flex:1;min-width:min(240px,100%)}
+      .mw-device-card select{width:100%;min-width:0}
+      .mw-test-result{display:grid;gap:4px;margin-top:14px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--rail)}
+      .mw-test-result.ok{background:var(--emerald-soft);border-color:var(--emerald-border);color:var(--emerald)}
+      .mw-test-result.err{background:var(--crimson-soft);border-color:var(--crimson-border);color:var(--crimson)}
+      .mw-test-line{display:flex;align-items:center;gap:8px;min-width:0;font-weight:500}
+      .mw-test-dot{flex:none;width:8px;height:8px;border-radius:50%;background:currentColor}
+      .mw-test-result.is-loading .mw-test-dot{animation:mw-pulse 1s ease-in-out infinite}
+      @keyframes mw-pulse{50%{opacity:.3}}
+      .mw-test-result .mw-test-dot{box-shadow:0 0 0 3px color-mix(in srgb,currentColor 18%,transparent)}
+      .mw-test-meter{display:inline-flex;align-items:center;gap:8px;margin-inline-start:auto;color:var(--ink-secondary);font-weight:400}
+      .mw-test-result.err .mw-muted,.mw-test-result.ok .mw-muted{color:inherit;opacity:.75}
+      .mw-test-note{font-size:12px;font-weight:400;opacity:.9}
+      .mw-model{display:grid;gap:10px;margin-top:12px}
+      .mw-model-state{display:inline-flex;align-items:center;gap:8px;width:fit-content;margin:0;padding:6px 11px;border-radius:999px;font-size:12.5px;font-weight:500}
+      .mw-model-state.is-ok{color:var(--emerald);background:var(--emerald-soft);border:1px solid var(--emerald-border)}
+      .mw-model-progress{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+      .mw-model-progress .mw-progress-track{flex:1;min-width:120px;max-width:260px;margin-top:0}
+      .mw-more-settings{font-size:12.5px}
+      .mw-more-settings summary{width:fit-content;color:var(--muted);cursor:pointer;user-select:none}
+      .mw-more-settings summary:hover{color:var(--ink)}
+      .mw-more-body{display:grid;gap:10px;margin-top:10px;padding:12px 14px;border-radius:10px;background:var(--rail);border:1px solid var(--border)}
+      .mw-root .mw-more-body label{display:grid;gap:4px;font-size:12px;color:var(--ink-secondary)}
+      .mw-root .mw-more-body input{flex:1;min-width:0}
 .mw-val-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:8px 11px;border-radius:8px;font-size:12px;border:1px solid var(--border)}
       .mw-val-bar.ok{background:var(--emerald-soft);border-color:var(--emerald-border);color:var(--emerald)}
       .mw-val-bar.err{background:var(--crimson-soft);border-color:var(--crimson-border);color:var(--crimson)}
@@ -3161,8 +3236,6 @@ window.__ModuleLoader__.load({
       .mw-tx-ts{display:flex;align-items:center}
       .mw-tx-body{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--ink)}
       .mw-transcript .mw-highlight{background:var(--accent-soft);box-shadow:inset 2.5px 0 0 var(--accent)}
-      .mw-pad{position:absolute;z-index:4;right:18px;bottom:82px;max-width:calc(100% - 36px);width:370px;max-height:85%;overflow:auto;padding:10px;
-        border:1px solid #d7dde8;border-radius:14px;background:#fff;box-shadow:0 12px 34px #14171f2c}.mw-pad>.mw-row{margin-bottom:9px}.mw-pad .mw-notes ul{max-height:210px}
       .mw-settings-nav strong{display:block;border-radius:8px;background:#fff;border:1px solid var(--border);padding:8px}
       .mw-settings .mw-header-row{padding-bottom:14px;border-bottom:1px solid var(--border)}.mw-settings p{margin:3px 0 10px}
       .mw-settings-cards{padding-top:16px}.mw-settings-cards select{display:block;max-width:100%;min-width:min(220px,100%);margin:4px 0 10px}

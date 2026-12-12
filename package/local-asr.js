@@ -262,7 +262,7 @@ export function createLocalAsrManager({
   let active;
   let queued;
   const listeners = new Set();
-  let state = { phase: supported ? 'unprepared' : 'unavailable' };
+  let state = supported ? { phase: 'unprepared', totalBytes: ESTIMATED_TOTAL_BYTES } : { phase: 'unavailable' };
 
   function snapshot() {
     return { ...state, supported, source: supported ? 'plugin' : 'host', ready: currentId !== null, ...(currentId ? { assetId: currentId } : {}) };
@@ -614,7 +614,7 @@ export function createLocalAsrManager({
     catch (err) {
       if (currentId === id) {
         currentId = null;
-        if (state.phase === 'ready') state = { phase: 'unprepared' };
+        if (state.phase === 'ready') state = { phase: 'unprepared', totalBytes: ESTIMATED_TOTAL_BYTES };
         emit();
       }
       if (err.reason || isAbort(err)) throw err;
