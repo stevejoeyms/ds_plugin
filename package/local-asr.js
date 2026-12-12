@@ -74,7 +74,7 @@ function withAbort(promise, signal) {
   });
 }
 
-function totalBytes(asset) { return asset.model.size + asset.tokens.size + asset.archive.size; }
+function totalBytes(asset) { return asset.model.size + asset.tokens.size + (asset.exe.url ? asset.exe.size : asset.archive.size); }
 function assetIdentity(asset) {
   return createHash('sha256').update(JSON.stringify(['windows-x64', ...FILE_KEYS.map((key) => [NAMES[key], asset[key].size, asset[key].sha256])])).digest('hex');
 }
@@ -540,22 +540,30 @@ export function createLocalAsrManager({
         emit();
       };
       found = { model: join(staging, NAMES.model), tokens: join(staging, NAMES.tokens) };
+      const releaseBase = asset.exe.url ? asset.exe.url.slice(0, asset.exe.url.lastIndexOf('/') + 1) : '';
       for (const key of ['model', 'tokens']) {
         const spec = asset[key];
-        const urls = [mirror ? `${mirror}/${NAMES[key]}` : null, `${DEFAULT_MODELSCOPE_BASE}/${NAMES[key]}`, spec.url];
+        const urls = [mirror ? `${mirror}/${NAMES[key]}` : null, releaseBase ? `${releaseBase}${NAMES[key]}` : null, `${DEFAULT_MODELSCOPE_BASE}/${NAMES[key]}`, spec.url];
         await downloadCandidates(urls, found[key], spec, signal, progress);
       }
-      const archive = join(staging, asset.archive.name);
       const isModelScopeMirror = mirror && /^https:\/\/modelscope\.cn\//i.test(mirror);
-      const cliUrls = [
-        mirror && !isModelScopeMirror ? `${mirror}/${asset.archive.name}` : null,
-        asset.archive.url,
-        `https://ghfast.top/${asset.archive.url}`,
-      ];
-      await downloadCandidates(cliUrls, archive, asset.archive, signal, progress);
-      checkAbort(signal);
-      extracting(95);
-      found.exe = await extract(archive, join(staging, 'extract'), asset, signal);
+      if (asset.exe.url) {
+        // The CLI comes straight from its direct link: no 197 MB archive and nothing to extract.
+        const cliUrls = [mirror && !isModelScopeMirror ? `${mirror}/${NAMES.exe}` : null, asset.exe.url];
+        found.exe = join(staging, NAMES.exe);
+        await downloadCandidates(cliUrls, found.exe, asset.exe, signal, progress);
+      } else {
+        const archive = join(staging, asset.archive.name);
+        const cliUrls = [
+          mirror && !isModelScopeMirror ? `${mirror}/${asset.archive.name}` : null,
+          asset.archive.url,
+          `https://ghfast.top/${asset.archive.url}`,
+        ];
+        await downloadCandidates(cliUrls, archive, asset.archive, signal, progress);
+        checkAbort(signal);
+        extracting(95);
+        found.exe = await extract(archive, join(staging, 'extract'), asset, signal);
+      }
     }
     const version = await verifyAndCopy(found, stage, signal, candidates);
     return { version, stage };

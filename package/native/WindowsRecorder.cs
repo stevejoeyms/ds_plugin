@@ -365,16 +365,23 @@ namespace MeetingWorkspace {
         [ComVisible(true)]
         [ClassInterface(ClassInterfaceType.None)]
         internal sealed class DeviceWatcher : IMMNotificationClient {
-            private int captureChanged, renderChanged;
+            private int captureChanged, renderChanged, renderTopology;
             internal bool TakeCapture() { return Interlocked.Exchange(ref captureChanged, 0) != 0; }
             internal bool TakeRender() { return Interlocked.Exchange(ref renderChanged, 0) != 0; }
+            internal bool TakeRenderTopology() { return Interlocked.Exchange(ref renderTopology, 0) != 0; }
             private void Changed(int flow) {
                 if (flow == CaptureFlow) Interlocked.Exchange(ref captureChanged, 1);
                 else if (flow == RenderFlow) Interlocked.Exchange(ref renderChanged, 1);
             }
-            public int OnDeviceStateChanged(string deviceId, uint newState) { return 0; }
-            public int OnDeviceAdded(string deviceId) { return 0; }
-            public int OnDeviceRemoved(string deviceId) { return 0; }
+            // A render endpoint appearing, disappearing or changing state (a headset plugged in,
+            // Bluetooth switching profile) changes which outputs exist, not just the default.
+            private void Topology(string deviceId) {
+                if (deviceId != null && deviceId.StartsWith("{0.0.0.", StringComparison.OrdinalIgnoreCase))
+                    Interlocked.Exchange(ref renderTopology, 1);
+            }
+            public int OnDeviceStateChanged(string deviceId, uint newState) { Topology(deviceId); return 0; }
+            public int OnDeviceAdded(string deviceId) { Topology(deviceId); return 0; }
+            public int OnDeviceRemoved(string deviceId) { Topology(deviceId); return 0; }
             public int OnDefaultDeviceChanged(int flow, int role, string deviceId) {
                 // Only the console-role default matters: it is the endpoint the recorder follows.
                 if (role == ConsoleRole) Changed(flow);
@@ -740,12 +747,76 @@ namespace MeetingWorkspace {
             }
         }
 
+        // What the capture loop and the probe need from a system track. Track keeps its proven
+        // single-endpoint surface and is exposed through TrackStream; OutputFollow implements it
+        // with every active render endpoint at once.
+        private interface IStream : IDisposable {
+            Format Target { get; }
+            string DeviceId { get; }
+            string DeviceName { get; }
+            bool IsCommunications { get; }
+            int SessionCount { get; }
+            bool OnlySilence { get; }
+            bool Lost { get; }
+            bool Degraded { get; }
+            bool UsedFallback { get; }
+            bool CommEndpointDiffers { get; }
+            bool Resampled { get; }
+            int Switches { get; }
+            long LostSince { get; }
+            long NextAttempt { get; set; }
+            Func<string> MetadataExtra { get; }
+            bool TryReopen();
+            void MarkLost(long at);
+            void MarkDegraded();
+            bool Start();
+            void Stop();
+            bool Drain(Action<byte[], int, uint, ulong> append);
+            double TakeRms();
+            void RefreshSessions();
+            string TelemetryState();
+        }
+
+        private sealed class TrackStream : IStream {
+            private readonly Track track;
+            internal TrackStream(Track track) { this.track = track; }
+            public Format Target { get { return track.Target; } }
+            public string DeviceId { get { return track.DeviceId; } }
+            public string DeviceName { get { return track.DeviceName; } }
+            public bool IsCommunications { get { return track.IsCommunications; } }
+            public int SessionCount { get { return track.SessionCount; } }
+            public bool OnlySilence { get { return track.OnlySilence; } }
+            public bool Lost { get { return track.Lost; } }
+            public bool Degraded { get { return track.Degraded; } }
+            public bool UsedFallback { get { return track.UsedFallback; } }
+            public bool CommEndpointDiffers { get { return track.CommEndpointDiffers; } }
+            public bool Resampled { get { return track.Resampled; } }
+            public int Switches { get { return track.Switches; } }
+            public long LostSince { get { return track.LostSince; } }
+            public long NextAttempt { get { return track.NextAttempt; } set { track.NextAttempt = value; } }
+            public Func<string> MetadataExtra { get { return track.MetadataExtra; } }
+            public bool TryReopen() { return track.TryReopen(); }
+            public void MarkLost(long at) { track.MarkLost(at); }
+            public void MarkDegraded() { track.MarkDegraded(); }
+            public bool Start() { return track.Start(); }
+            public void Stop() { track.Stop(); }
+            public bool Drain(Action<byte[], int, uint, ulong> append) { return track.Drain(append); }
+            public double TakeRms() { return track.TakeRms(); }
+            public void RefreshSessions() { track.RefreshSessions(); }
+            public string TelemetryState() { return track.TelemetryState(); }
+            public void Dispose() { track.Dispose(); }
+        }
+
         private sealed class Track : IDisposable {
             private readonly string name;
             private readonly bool loopback;
             private readonly string preferredId;
             private readonly bool followCommunications;
             private readonly uint processPid; // >0 = process-loopback mode instead of endpoint capture
+            // forced locks the file format so several outputs can share one track; strict never
+            // falls back to the console default (an output that cannot be captured is simply absent).
+            private readonly Format forced;
+            private readonly bool strict;
             private IntPtr processEvent = IntPtr.Zero;
             private IDevices enumerator;
             private IAudioClient audio;
@@ -766,12 +837,17 @@ namespace MeetingWorkspace {
             internal Track(IDevices enumerator, bool loopback, string preferredId, bool followCommunications)
                 : this(enumerator, loopback, preferredId, followCommunications, 0) { }
 
-            internal Track(IDevices enumerator, bool loopback, string preferredId, bool followCommunications, uint processPid) {
+            internal Track(IDevices enumerator, bool loopback, string preferredId, bool followCommunications, uint processPid)
+                : this(enumerator, loopback, preferredId, followCommunications, processPid, null, false) { }
+
+            internal Track(IDevices enumerator, bool loopback, string preferredId, bool followCommunications, uint processPid, Format forced, bool strict) {
                 this.enumerator = enumerator;
                 this.loopback = loopback;
                 this.preferredId = string.IsNullOrEmpty(preferredId) ? null : preferredId;
                 this.followCommunications = followCommunications;
                 this.processPid = processPid;
+                this.forced = forced;
+                this.strict = strict;
                 name = loopback ? "system-playback" : "microphone";
                 Open(true);
             }
@@ -854,6 +930,7 @@ namespace MeetingWorkspace {
                         return pinned;
                     }
                     Release(pinned);
+                    if (strict) throw new RecorderFault(Faults.NoDevice, name + ": endpoint is no longer active");
                     usedFallback = true;
                 } else if (loopback && followCommunications) {
                     IDevice comm;
@@ -878,7 +955,7 @@ namespace MeetingWorkspace {
                     audio = client;
                     Check(audio.GetMixFormat(out mix), name + ": get mix format");
                     source = Format.FromMixFormat(mix);
-                    if (first) Target = Format.Cap(source);
+                    if (first) Target = forced ?? Format.Cap(source);
                     resampler = Target.Equals(source) ? null : new Resampler(source, Target);
                     Check(audio.Initialize(0 /* shared */, loopback ? Loopback : 0u, 2000000 /* 200ms */, 0, mix, IntPtr.Zero),
                         name + ": initialize shared capture");
@@ -933,6 +1010,7 @@ namespace MeetingWorkspace {
                     } catch (RecorderFault fault) {
                         // A pinned/auto endpoint may exist but refuse activation (exclusive-mode
                         // driver, disconnected virtual cable). Retry once on the console default.
+                        if (strict) throw;
                         if (preferredId == null && !(loopback && followCommunications)) throw;
                         if (fault.Code == Faults.PermissionDenied || fault.Code == Faults.DiskFull) throw;
                         Close();
@@ -1112,6 +1190,330 @@ namespace MeetingWorkspace {
             }
 
             public void Dispose() { Close(); }
+        }
+
+        // The system track when no device is pinned: every active render endpoint is captured
+        // at once and their audio is summed onto one timeline. Which output a meeting app picks,
+        // or a headset being plugged in mid-call, then no longer decides whether the other side
+        // is recorded. Track and Wave are untouched: this class only hands Wave one ordered
+        // packet stream that trails wall time by a short delay, so a slower endpoint still lands
+        // before its range is written. Pause and stop flush the remainder.
+        private sealed class OutputFollow : IStream {
+            private const int MaxOutputs = 8;
+            private const int BlockFrames = 2048;
+            // Consecutive packets of one output snap together instead of drifting by rounding.
+            private const int SnapFrames = 8;
+            private sealed class Chunk { internal byte[] Data; internal int Offset, Frames; internal long Start; internal bool Silent; }
+            private sealed class Output {
+                internal Track Track;
+                internal string Id;
+                // Frames received but not yet summed, oldest first, in the locked file format.
+                internal List<Chunk> Pending = new List<Chunk>();
+                internal long End;
+                internal bool Anchored;
+            }
+            private readonly IDevices enumerator;
+            private readonly List<Output> outputs = new List<Output>();
+            private readonly byte[] block;
+            private Action<byte[], int, uint, ulong> sink;
+            private Format target;
+            private long origin, mixed = -1;
+            private bool lost, degraded, running;
+            private long lostSince, nextAttempt;
+            private int switches;
+
+            internal OutputFollow(IDevices enumerator) {
+                this.enumerator = enumerator;
+                origin = Now();
+                bool changed = false;
+                if (!Refresh(ref changed))
+                    throw new RecorderFault(Faults.NoDevice, "system-playback: no active render endpoint can be captured");
+                block = new byte[BlockFrames * target.Align];
+            }
+
+            public Format Target { get { return target; } }
+            public string DeviceId { get { return outputs.Count == 0 ? null : outputs[0].Track.DeviceId; } }
+            public string DeviceName { get { return outputs.Count == 0 ? string.Empty : outputs[0].Track.DeviceName; } }
+            public bool IsCommunications { get { return outputs.Count != 0 && outputs[0].Track.IsCommunications; } }
+            public int SessionCount { get { int count = 0; foreach (Output output in outputs) count += output.Track.SessionCount; return count; } }
+            public bool OnlySilence {
+                get { foreach (Output output in outputs) if (!output.Track.OnlySilence) return false; return outputs.Count != 0; }
+            }
+            public bool Lost { get { return lost; } }
+            public bool Degraded { get { return degraded; } }
+            public bool UsedFallback { get { return false; } }
+            // Every output is captured, so a console/communications split cannot hide call audio.
+            public bool CommEndpointDiffers { get { return false; } }
+            public bool Resampled { get { foreach (Output output in outputs) if (output.Track.Resampled) return true; return false; } }
+            public int Switches { get { return switches; } }
+            public long LostSince { get { return lostSince; } }
+            public long NextAttempt { get { return nextAttempt; } set { nextAttempt = value; } }
+            public Func<string> MetadataExtra { get { return Metadata; } }
+
+            internal int Count { get { return outputs.Count; } }
+            internal List<string> Names() {
+                var names = new List<string>();
+                foreach (Output output in outputs) names.Add(output.Track.DeviceName ?? string.Empty);
+                return names;
+            }
+
+            private static bool Same(string left, string right) {
+                return !string.IsNullOrEmpty(right) && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+            }
+
+            private void Drop(int index) { outputs[index].Track.Dispose(); outputs.RemoveAt(index); }
+
+            private static bool Start(Track track) {
+                try { return track.Start(); }
+                catch (Exception fault) { if (!(fault is RecorderFault) && !(fault is COMException)) throw; return false; }
+            }
+
+            // Reconcile the followed set with the endpoints Windows reports as active. The console
+            // default opens first and fixes the file format; every other output is converted to it.
+            private bool Refresh(ref bool changed) {
+                var active = new List<string>();
+                IntPtr collectionPtr;
+                if (enumerator.EnumAudioEndpoints(RenderFlow, 1 /* DEVICE_STATE_ACTIVE */, out collectionPtr) >= 0 && collectionPtr != IntPtr.Zero) {
+                    IDeviceCollection collection = null;
+                    try {
+                        collection = (IDeviceCollection)Marshal.GetObjectForIUnknown(collectionPtr);
+                        uint count;
+                        if (collection.GetCount(out count) >= 0)
+                            for (uint i = 0; i < count && i < 32; i++) {
+                                IDevice device;
+                                if (collection.Item(i, out device) < 0 || device == null) continue;
+                                try { string id; if (device.GetId(out id) >= 0 && !string.IsNullOrEmpty(id)) active.Add(id); }
+                                finally { Release(device); }
+                            }
+                    } finally { if (collection != null) Release(collection); Marshal.Release(collectionPtr); }
+                }
+                string console = DefaultEndpointId(enumerator, RenderFlow, ConsoleRole);
+                string comm = DefaultEndpointId(enumerator, RenderFlow, CommunicationsRole);
+                var ordered = new List<string>();
+                foreach (string id in active) if (Same(id, console)) ordered.Add(id);
+                foreach (string id in active) if (!Same(id, console) && Same(id, comm)) ordered.Add(id);
+                foreach (string id in active) if (!Same(id, console) && !Same(id, comm)) ordered.Add(id);
+                for (int i = outputs.Count - 1; i >= 0; i--)
+                    if (!ordered.Exists(id => Same(id, outputs[i].Id))) { Drop(i); changed = true; }
+                foreach (string id in ordered) {
+                    if (outputs.Count >= MaxOutputs) break;
+                    if (outputs.Exists(output => Same(output.Id, id))) continue;
+                    Track track = null;
+                    try {
+                        track = new Track(enumerator, true, id, false, 0, target, true);
+                        if (running && !Start(track)) { track.Dispose(); track = null; }
+                    } catch (Exception fault) {
+                        if (!(fault is RecorderFault) && !(fault is COMException)) throw;
+                        if (track != null) track.Dispose();
+                        track = null;
+                    }
+                    // An endpoint that refuses loopback is simply not followed; the next rescan retries.
+                    if (track == null) continue;
+                    if (target == null) target = track.Target;
+                    outputs.Add(new Output { Track = track, Id = id });
+                    changed = true;
+                }
+                outputs.Sort((left, right) => ordered.FindIndex(id => Same(id, left.Id)).CompareTo(ordered.FindIndex(id => Same(id, right.Id))));
+                return outputs.Count != 0;
+            }
+
+            // The endpoint set moved under us (default changed, headset plugged in, profile switch).
+            // Reconcile in place: healthy outputs keep streaming, so there is no gap to pad.
+            internal void Rescan() {
+                try {
+                    bool changed = false;
+                    if (Refresh(ref changed)) { lost = false; if (changed) switches++; return; }
+                } catch (Exception fault) { if (!(fault is RecorderFault) && !(fault is COMException)) throw; }
+                MarkLost(Now());
+            }
+
+            public bool TryReopen() {
+                bool changed = false;
+                if (!Refresh(ref changed)) return false;
+                lost = degraded = false;
+                lostSince = 0;
+                if (changed) switches++;
+                return true;
+            }
+
+            public void MarkLost(long at) {
+                if (lost) return;
+                lost = true;
+                lostSince = at;
+                nextAttempt = at + ReconnectRetryTicks;
+            }
+
+            public void MarkDegraded() { degraded = true; }
+
+            public bool Start() {
+                running = true;
+                bool any = false;
+                for (int i = outputs.Count - 1; i >= 0; i--) {
+                    if (Start(outputs[i].Track)) any = true;
+                    else Drop(i);
+                }
+                return any;
+            }
+
+            public void Stop() {
+                running = false;
+                // Called right after the final drain: emit what the delay still holds so the
+                // last words before a pause or stop are kept.
+                if (sink != null) { Mix(sink, long.MaxValue); sink = null; }
+                foreach (Output output in outputs) output.Track.Stop();
+            }
+
+            // Returns false only when nothing is left to capture; an output that died is replaced
+            // or dropped here without interrupting the outputs that keep streaming.
+            public bool Drain(Action<byte[], int, uint, ulong> append) {
+                sink = append;
+                bool died = false;
+                for (int i = outputs.Count - 1; i >= 0; i--) {
+                    Output output = outputs[i];
+                    if (!output.Track.Drain((data, count, flags, qpc) => Offer(output, data, count, flags, qpc))) { Drop(i); died = true; }
+                }
+                if (died) Rescan();
+                if (outputs.Count != 0) Mix(append, Grid(Now()) - target.Rate * 12 / 100);
+                return outputs.Count != 0;
+            }
+
+            public double TakeRms() {
+                // The meter shows the loudest output, which is the one being heard.
+                double loudest = 0;
+                foreach (Output output in outputs) loudest = Math.Max(loudest, output.Track.TakeRms());
+                return loudest;
+            }
+
+            public void RefreshSessions() { foreach (Output output in outputs) output.Track.RefreshSessions(); }
+            public string TelemetryState() { return degraded ? "degraded" : lost ? "reconnecting" : "ok"; }
+
+            private string Metadata() {
+                var text = new StringBuilder("{\"targetFormat\":").Append(Quote(target.ToString()));
+                text.Append(",\"sourceFormat\":").Append(Quote(target.ToString()));
+                text.Append(",\"resampled\":").Append(Resampled ? "true" : "false");
+                text.Append(",\"deviceSwitches\":").Append(switches.ToString(CultureInfo.InvariantCulture));
+                text.Append(",\"commEndpointDiffers\":false,\"usedFallback\":false,\"degraded\":").Append(degraded ? "true" : "false");
+                text.Append(",\"captureMode\":\"all-outputs\",\"outputs\":[");
+                for (int i = 0; i < outputs.Count; i++) {
+                    if (i != 0) text.Append(',');
+                    text.Append("{\"id\":").Append(Quote(outputs[i].Track.DeviceId ?? string.Empty));
+                    text.Append(",\"name\":").Append(Quote(outputs[i].Track.DeviceName ?? string.Empty));
+                    text.Append(",\"packets\":").Append(outputs[i].Track.TotalPackets.ToString(CultureInfo.InvariantCulture));
+                    text.Append(",\"resampled\":").Append(outputs[i].Track.Resampled ? "true" : "false").Append('}');
+                }
+                return text.Append("]}").ToString();
+            }
+
+            public void Dispose() { foreach (Output output in outputs) output.Track.Dispose(); outputs.Clear(); }
+
+            private long Grid(long ticks) {
+                return (long)Math.Round((double)(ticks - origin) * target.Rate / TicksPerSecond);
+            }
+            private ulong Stamp(long frame) {
+                return (ulong)Math.Max(0, origin + (long)Math.Round((double)frame * TicksPerSecond / target.Rate));
+            }
+
+            private void Offer(Output output, byte[] data, int count, uint flags, ulong qpc) {
+                long start = Grid((long)qpc);
+                // One output stays continuous on the shared grid: consecutive packets snap together
+                // and never step backwards (a packet overlap is trimmed, as Wave would do).
+                if (output.Anchored && Math.Abs(start - output.End) <= SnapFrames) start = output.End;
+                else if (output.Anchored && start < output.End) start = output.End;
+                output.Anchored = true;
+                output.End = start + count;
+                // Track reuses its packet buffer for the next packet, so hold a private copy.
+                byte[] copy = new byte[checked(count * target.Align)];
+                Buffer.BlockCopy(data, 0, copy, 0, copy.Length);
+                output.Pending.Add(new Chunk { Data = copy, Offset = 0, Frames = count, Start = start, Silent = (flags & Silent) != 0 });
+            }
+
+            // Sum what the outputs hold, in grid order, up to the limit (exclusive). Silence between
+            // chunks is left for the writer to pad, exactly like an idle single endpoint. One
+            // output alone passes through bit-exact; a second live output is summed into it.
+            private void Mix(Action<byte[], int, uint, ulong> append, long limit) {
+                int align = target.Align;
+                for (;;) {
+                    foreach (Output output in outputs)
+                        while (output.Pending.Count != 0) {
+                            Chunk head = output.Pending[0];
+                            if (head.Start + head.Frames - head.Offset <= mixed) { output.Pending.RemoveAt(0); continue; }
+                            if (head.Start < mixed) {
+                                int trim = (int)Math.Min(head.Frames - head.Offset, mixed - head.Start);
+                                head.Offset += trim;
+                                head.Start += trim;
+                            }
+                            break;
+                        }
+                    long first = long.MaxValue;
+                    foreach (Output output in outputs)
+                        if (output.Pending.Count != 0) first = Math.Min(first, output.Pending[0].Start);
+                    if (first == long.MaxValue) { mixed = -1; return; }
+                    if (mixed < 0 || first > mixed) mixed = first;
+                    if (mixed >= limit) return;
+                    long end = limit;
+                    foreach (Output output in outputs) {
+                        if (output.Pending.Count == 0) continue;
+                        long cursor = mixed;
+                        foreach (Chunk chunk in output.Pending) {
+                            if (chunk.Start > cursor) break;
+                            cursor = chunk.Start + chunk.Frames - chunk.Offset;
+                            if (cursor >= limit) { cursor = limit; break; }
+                        }
+                        end = Math.Min(end, cursor);
+                    }
+                    end = Math.Min(end, mixed + BlockFrames);
+                    int contributors = 0;
+                    bool allSilent = true;
+                    foreach (Output output in outputs)
+                        foreach (Chunk chunk in output.Pending) {
+                            if (chunk.Start >= end || chunk.Start + chunk.Frames - chunk.Offset <= mixed) continue;
+                            int at = (int)(chunk.Start - mixed), frames = chunk.Frames - chunk.Offset;
+                            if (at < 0) { frames += at; at = 0; }
+                            frames = (int)Math.Min(frames, end - mixed - at);
+                            if (frames <= 0) continue;
+                            int from = chunk.Offset + (int)(Math.Max(chunk.Start, mixed) - chunk.Start);
+                            if (contributors++ == 0) Buffer.BlockCopy(chunk.Data, from * align, block, at * align, frames * align);
+                            else Add(chunk.Data, from, at, frames);
+                            if (!chunk.Silent) allSilent = false;
+                        }
+                    long fromFrame = mixed;
+                    mixed = end;
+                    foreach (Output output in outputs)
+                        foreach (Chunk chunk in output.Pending) {
+                            if (chunk.Start >= end) continue;
+                            int used = (int)Math.Min(end, chunk.Start + chunk.Frames - chunk.Offset) - (int)chunk.Start;
+                            chunk.Offset += used;
+                            chunk.Start += used;
+                        }
+                    append(block, (int)(end - fromFrame), allSilent ? Silent : 0, Stamp(fromFrame));
+                }
+            }
+
+            private void Add(byte[] data, int from, int at, int frames) {
+                int width = target.Bits / 8;
+                for (int frame = 0; frame < frames; frame++)
+                    for (int channel = 0; channel < target.Channels; channel++) {
+                        int source = (from + frame) * target.Align + channel * width;
+                        int dest = (at + frame) * target.Align + channel * width;
+                        Write(block, dest, Format.ReadSample(block, dest, target) + Format.ReadSample(data, source, target));
+                    }
+            }
+
+            // Integer targets saturate at full scale; float targets keep the summed value.
+            private void Write(byte[] buffer, int offset, float value) {
+                if (target.IsFloat) {
+                    if (target.Bits == 64) BitConverter.GetBytes((double)value).CopyTo(buffer, offset);
+                    else BitConverter.GetBytes(value).CopyTo(buffer, offset);
+                    return;
+                }
+                value = Math.Max(-1f, Math.Min(0.999f, value));
+                if (target.Bits == 8) buffer[offset] = (byte)(Math.Round(value * 128f) + 128);
+                else if (target.Bits == 16) BitConverter.GetBytes((short)Math.Round(value * 32768f)).CopyTo(buffer, offset);
+                else if (target.Bits == 24) {
+                    int scaled = (int)Math.Round(value * 8388608f);
+                    buffer[offset] = (byte)scaled; buffer[offset + 1] = (byte)(scaled >> 8); buffer[offset + 2] = (byte)(scaled >> 16);
+                } else BitConverter.GetBytes((int)Math.Round(value * 2147483648f)).CopyTo(buffer, offset);
+            }
         }
 
         private sealed class Packet {
@@ -1583,16 +1985,26 @@ namespace MeetingWorkspace {
             IDevices enumerator = (IDevices)new DeviceEnumerator();
             try {
                 bool autoComm = systemPolicy == "auto-comm";
+                // The probe opens exactly what a recording opens: every output unless a device is
+                // pinned or process loopback was chosen.
+                bool follow = systemPolicy != "process" && string.IsNullOrEmpty(systemDeviceId);
                 using (var mic = new Track(enumerator, false, micDeviceId, false))
-                using (var playback = new Track(enumerator, true, systemDeviceId, autoComm)) {
+                using (IStream playback = follow ? (IStream)new OutputFollow(enumerator)
+                    : new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm))) {
                     playback.RefreshSessions();
+                    var followed = playback as OutputFollow;
+                    var names = new StringBuilder("[");
+                    if (followed != null)
+                        for (int i = 0; i < followed.Count; i++) { if (i != 0) names.Append(','); names.Append(Quote(followed.Names()[i])); }
+                    names.Append(']');
                     Console.WriteLine("event {\"type\":\"probe-open\",\"micFallback\":" + (mic.UsedFallback ? "true" : "false") +
                         ",\"sysFallback\":" + (playback.UsedFallback ? "true" : "false") +
                         ",\"commEndpointDiffers\":" + (playback.CommEndpointDiffers ? "true" : "false") +
                         ",\"sysEndpointId\":" + Quote(playback.DeviceId ?? string.Empty) +
-                        ",\"sysEndpointName\":" + Quote(playback.DeviceName ?? string.Empty) +
+                        ",\"sysEndpointName\":" + Quote(followed != null ? "" : playback.DeviceName ?? string.Empty) +
                         ",\"sysIsComm\":" + (playback.IsCommunications ? "true" : "false") +
-                        ",\"sysSessionCount\":" + playback.SessionCount.ToString(CultureInfo.InvariantCulture) + "}");
+                        ",\"sysSessionCount\":" + playback.SessionCount.ToString(CultureInfo.InvariantCulture) +
+                        (followed != null ? ",\"sysFollow\":true,\"sysFollowedNames\":" + names : "") + "}");
                     mic.Start();
                     playback.Start();
                     long deadline = Now() + durationMs * 10000L;
@@ -1680,7 +2092,25 @@ namespace MeetingWorkspace {
                         Console.WriteLine("event {\"type\":\"process-target\",\"pid\":" + processPid + ",\"name\":" + Quote(foundName) + "}");
                         MFStartup(0x00020070 /* MF_VERSION */, 1 /* MFSTARTUP_LITE */);
                     }
-                    using (var playback = new Track(enumerator, true, systemDeviceId, autoComm, processPid))
+                    // Without a usable pin the system track follows every output: meeting apps pick
+                    // their own endpoint and move to a headset plugged in mid-call.
+                    IStream playback;
+                    if (processMode) playback = new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm, processPid));
+                    else if (string.IsNullOrEmpty(systemDeviceId)) playback = new OutputFollow(enumerator);
+                    else {
+                        try { playback = new TrackStream(new Track(enumerator, true, systemDeviceId, false, 0, null, true)); }
+                        catch (Exception fault) {
+                            if (!(fault is RecorderFault) && !(fault is COMException)) throw;
+                            // A stale pin must never silence a meeting: follow every output instead.
+                            Console.WriteLine("warn RECORDER_DEVICE_FALLBACK pinned playback endpoint unavailable; following every output");
+                            Console.WriteLine("event {\"type\":\"device-fallback\",\"mic\":false,\"system\":true}");
+                            playback = new OutputFollow(enumerator);
+                        }
+                    }
+                    var followedFromStart = playback as OutputFollow;
+                    if (followedFromStart != null)
+                        Console.WriteLine("event {\"type\":\"capture-mode\",\"mode\":\"all-outputs\",\"outputs\":" + followedFromStart.Count + "}");
+                    using (playback)
                     using (var mic = new Track(enumerator, false, micDeviceId, false))
                     using (var micWave = new Wave(directory, "microphone.wav", mic.Target))
                     using (var playbackWave = new Wave(directory, "system-playback.wav", playback.Target)) {
@@ -1709,7 +2139,7 @@ namespace MeetingWorkspace {
         }
 
         private static void Capture(string directory, ConcurrentQueue<string> commands, IDevices enumerator,
-            DeviceWatcher watcher, Track mic, Track playback, Wave micWave, Wave playbackWave) {
+            DeviceWatcher watcher, Track mic, IStream playback, Wave micWave, Wave playbackWave) {
             var segments = new List<Segment>();
             long wallOrigin = Now(), cursor = 0, lastHeartbeat = wallOrigin;
             long lastTelemetry = 0, checkpoints = 0, lastDriftWarn = 0, lastDiskWarn = 0;
@@ -1725,7 +2155,9 @@ namespace MeetingWorkspace {
             bool skewChecked = false;
             Segment segment = null;
             bool running = false, limitReached = false, deviceLost = false;
-            Action<Track, string> markLost = (track, label) => {
+            // The loop addresses both tracks through IStream; the adapter forwards to the same Track.
+            var micStream = new TrackStream(mic);
+            Action<IStream, string> markLost = (track, label) => {
                 if (track.Lost) return;
                 track.MarkLost(Now());
                 Console.WriteLine("event {\"type\":\"device-reconnecting\",\"track\":\"" + label + "\"}");
@@ -1733,23 +2165,30 @@ namespace MeetingWorkspace {
             Action drain = () => {
                 if (!mic.Lost &&
                     !mic.Drain((data, count, flags, qpc) => micWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset)))
-                    markLost(mic, "mic");
+                    markLost(micStream, "mic");
                 if (!playback.Lost &&
                     !playback.Drain((data, count, flags, qpc) => playbackWave.Receive(data, count, flags, qpc, segment.Start, segment.Offset)))
                     markLost(playback, "system");
             };
+            // A followed system track reconciles its outputs without always counting a switch,
+            // so "device switched" is reported only when the followed set really moved.
+            int[] seenSwitches = { 0, 0 };
             Action reconnect = () => {
                 long now = Now();
                 for (int pass = 0; pass < 2; pass++) {
-                    Track track = pass == 0 ? mic : playback;
+                    IStream track = pass == 0 ? micStream : playback;
                     if (!track.Lost || now < track.NextAttempt) continue;
-                    if (track.TryReopen()) {
+                    bool reopened = track.TryReopen();
+                    if (reopened && track.Switches != seenSwitches[pass]) {
+                        seenSwitches[pass] = track.Switches;
                         Console.WriteLine("event {\"type\":\"device-switched\",\"track\":\"" + (pass == 0 ? "mic" : "system") +
                             "\",\"resampled\":" + (track.Resampled ? "true" : "false") + ",\"switches\":" + track.Switches + "}");
                         if (pass == 1 && track.CommEndpointDiffers) {
                             Console.WriteLine("warn RECORDER_ENDPOINT_MISMATCH communications render endpoint differs from captured playback");
                             Console.WriteLine("event {\"type\":\"endpoint-mismatch\",\"track\":\"system\"}");
                         }
+                    }
+                    if (reopened) {
                         if (running) track.Start();
                     } else if (now - track.LostSince > ReconnectWindowTicks && !track.Degraded) {
                         track.MarkDegraded();
@@ -1766,7 +2205,7 @@ namespace MeetingWorkspace {
                 reconnect();
                 bool micStarted = mic.Start();
                 bool playbackStarted = playback.Start();
-                if (!micStarted) markLost(mic, "mic");
+                if (!micStarted) markLost(micStream, "mic");
                 if (!playbackStarted) markLost(playback, "system");
                 segment = new Segment { Start = start, End = start, Offset = cursor };
                 segments.Add(segment);
@@ -1887,8 +2326,12 @@ namespace MeetingWorkspace {
                     } else throw new RecorderFault(Faults.Internal, "Invalid recorder command/state.");
                 }
                 if (running) {
-                    if (watcher.TakeCapture()) markLost(mic, "mic");
-                    if (watcher.TakeRender()) markLost(playback, "system");
+                    if (watcher.TakeCapture()) markLost(micStream, "mic");
+                    // A followed system track already captures every output, so a new default or a
+                    // newly arrived endpoint only means "follow this too": no outage, no gap.
+                    var follow = playback as OutputFollow;
+                    if (follow != null) { if (watcher.TakeRender() || watcher.TakeRenderTopology()) follow.Rescan(); }
+                    else if (watcher.TakeRender()) markLost(playback, "system");
                     drain();
                     reconnect();
                     if (deviceLost) {
@@ -1927,8 +2370,10 @@ namespace MeetingWorkspace {
                             sysSilentWarned = true;
                             Console.WriteLine("warn RECORDER_SYSTEM_SILENT system playback endpoint only delivered silent packets for 20 seconds");
                             Console.WriteLine("event {\"type\":\"system-silent\",\"track\":\"system\"}");
-                        } else if (!sysSilentWarned && sysNoSessionSince != 0 && now - sysNoSessionSince >= 20 * TicksPerSecond &&
-                            playback.SessionCount == 0 && playback.OnlySilence) {
+                        } else if (!sysSilentWarned && !(playback is OutputFollow) && sysNoSessionSince != 0 &&
+                            now - sysNoSessionSince >= 20 * TicksPerSecond && playback.SessionCount == 0 && playback.OnlySilence) {
+                            // Only meaningful for a single pinned endpoint: with every output followed
+                            // there is no "wrong device" left to switch away from.
                             sysSilentWarned = true;
                             Console.WriteLine("warn RECORDER_SYSTEM_ENDPOINT_UNUSED no application is playing on the captured system endpoint");
                             Console.WriteLine("event {\"type\":\"endpoint-unused\",\"track\":\"system\"}");

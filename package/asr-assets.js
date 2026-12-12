@@ -14,7 +14,10 @@ const tokens = Object.freeze({
   sha256: 'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc',
 });
 const releaseBase = 'https://github.com/k2-fsa/sherpa-onnx';
-function release(tag, githubAsset, archiveSize, archiveHash, exeSize, exeHash) {
+// Plugin-owned prerelease hosting the same three assets as direct downloads (no 197 MB archive).
+export const DEFAULT_RELEASE_BASE = 'https://github.com/stevejoeyms/dsh_package/releases/download/asr-sensevoice-int8-v1';
+// An empty exeUrl marks a version with no direct CLI link; it is only obtainable through its archive.
+function release(tag, githubAsset, archiveSize, archiveHash, exeSize, exeHash, exeUrl = '') {
   const stem = `sherpa-onnx-${tag}-win-x64-static`;
   const name = `${stem}.tar.bz2`;
   return Object.freeze({
@@ -25,12 +28,12 @@ function release(tag, githubAsset, archiveSize, archiveHash, exeSize, exeHash) {
       size: archiveSize, sha256: archiveHash, member: `${stem}/bin/sherpa-onnx-offline.exe`,
     }),
     // SHA-256 computed on this member after verifying the official archive.
-    exe: Object.freeze({ size: exeSize, sha256: exeHash }),
+    exe: Object.freeze({ size: exeSize, sha256: exeHash, url: exeUrl }),
   });
 }
 export const TRUSTED_ASR_ASSETS = Object.freeze([
   release('v1.12.23', 340922037, 197526119, 'e9d3d9b097495b7a79ec8cbbc8c089a60069e318602fc11b276b6cb622227408',
-    16198656, '9802051bf5d83ec7867105e105252989d06d08ed9666a8825bc829440fa7eb96'),
+    16198656, '9802051bf5d83ec7867105e105252989d06d08ed9666a8825bc829440fa7eb96', `${DEFAULT_RELEASE_BASE}/sherpa-onnx-offline.exe`),
   release('v1.12.21', 339455181, 197520320, '9b612520430ab8af243a0d9e4e633c157db74a72d08c8abb6af85209abba35ec',
     16198144, 'af804f8a272dca1af3ec48f9213ab77d46f8fc82ec0c0e198d13ee0812f18b40'),
 ]);
