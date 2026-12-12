@@ -17,21 +17,23 @@ namespace MeetingWorkspace.Native
 {
     internal sealed partial class Capsule
     {
+        // Same palette and metrics as the in-app overlay (client.js OVERLAY_CSS), so the two
+        // floating controls read as one component.
         private static readonly Brush Ink = ColorBrush("#14171f"), Quiet = ColorBrush("#5d6779"), Secondary = ColorBrush("#4b5563"),
             Line = ColorBrush("#e2e7f0"), Faint = ColorBrush("#e8ecf2"), Wash = ColorBrush("#f4f6fa"),
-            White = Brushes.White, WhiteTint = ColorBrush("#FAFFFFFF"), Accent = ColorBrush("#4d6bfe"),
-            Red = ColorBrush("#e11d48"), RedTint = ColorBrush("#fff1f2"), RedLine = ColorBrush("#fecdd3"),
-            Amber = ColorBrush("#b45309"), AmberTint = ColorBrush("#fffbeb"), AmberLine = ColorBrush("#fde68a");
+            White = Brushes.White, WhiteTint = ColorBrush("#F7FFFFFF"), Accent = ColorBrush("#4d6bfe"),
+            Red = ColorBrush("#e11d48"), RedTint = ColorBrush("#fff1f2"), RedLine = ColorBrush("#fecdd3"), RedWash = ColorBrush("#fff5f6"),
+            Amber = ColorBrush("#b45309"), AmberTint = ColorBrush("#fffbeb"), AmberLine = ColorBrush("#fde68a"),
+            IdleLine = ColorBrush("#d7dde8"), RecordLine = ColorBrush("#59E11D48"), PauseLine = ColorBrush("#f3cf84"), PauseTint = ColorBrush("#fffdf6");
         private static SolidColorBrush ColorBrush(string hex)
         { var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); b.Freeze(); return b; }
         private static readonly FontFamily Mono = new FontFamily("Consolas");
-        private Border orb, capPanel, padPanel, warningPanel, promptPanel, orbNote, diskBadge, editorBorder;
-        private TextBlock orbClock, capClock, padClock, capStatus, warningText, diskText, promptText, editorHint, editorPlaceholder;
-        private FrameworkElement orbFigure;
+        private Border orb, capPanel, padPanel, warningPanel, padNotice, promptPanel, orbNote, orbBadge, diskBadge, editorBorder, capHead;
+        private TextBlock orbClock, capClock, padClock, capStatus, warningText, padWarningText, diskText, promptText, editorHint, editorPlaceholder;
         private Ellipse capDot, padDot;
         private StackPanel root, capMeters, padMeters, notesList, orbFace;
         private Rectangle[] capMic, capSys, padMic, padSys;
-        private Button capStart, capPause, capStop, capNote, capOpen, padPause, padStop, send, primary, cancel, returnSave;
+        private Button capStart, capPause, capStop, capNote, capOpen, capBack, capCollapse, padPause, padStop, padCollapse, send, primary, cancel, returnSave;
         private TextBox editor;
         private ScrollViewer notesScroll;
         private string orbVisual;
@@ -85,19 +87,21 @@ namespace MeetingWorkspace.Native
             SetAccessibleName(button, accessibility);
             button.ToolTip = accessibility;
             var r = Row();
-            if (icon != null) r.Children.Add(VectorIcon(icon, button.Foreground, 13));
+            if (icon != null) r.Children.Add(VectorIcon(icon, button.Foreground, 14));
             if (label != null)
             {
-                var l = Label(label, 12, button.Foreground);
-                if (icon != null) l.Margin = new Thickness(4, 0, 0, 0);
+                var l = Label(label, 12.5, button.Foreground);
+                if (icon != null) l.Margin = new Thickness(6, 0, 0, 0);
                 r.Children.Add(l);
             }
             button.Content = r;
         }
+        // `compact` builds a 30 px round icon button whose name lives in the tooltip; otherwise
+        // the control is a labelled pill.
         private Button Control(string accessibility, string label, string icon, Action hit, Brush bg, Brush stroke, Brush text, int radius, bool compact = false, bool keepFocus = false)
         {
-            var b = new Button { Focusable = false, IsTabStop = false, Cursor = Cursors.Hand, Height = compact ? 26 : 28, MinWidth = compact ? 26 : 0,
-                Padding = new Thickness(compact ? 0 : 9, 0, compact ? 0 : 9, 0), Background = bg, BorderBrush = stroke, BorderThickness = new Thickness(1),
+            var b = new Button { Focusable = false, IsTabStop = false, Cursor = Cursors.Hand, Height = compact ? 30 : 32, MinWidth = compact ? 30 : 0,
+                Padding = new Thickness(compact ? 0 : 12, 0, compact ? 0 : 14, 0), Background = bg, BorderBrush = stroke, BorderThickness = new Thickness(1),
                 Foreground = text, FontWeight = FontWeights.Medium,
                 HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
             var factory = new FrameworkElementFactory(typeof(Border));
@@ -124,6 +128,7 @@ namespace MeetingWorkspace.Native
             hoverRedTint.Conditions.Add(new Condition(IsMouseOverProperty, true));
             hoverRedTint.Conditions.Add(new Condition(BackgroundProperty, RedTint));
             hoverRedTint.Setters.Add(new Setter(Border.BackgroundProperty, ColorBrush("#ffe4e6"), "chrome"));
+            hoverRedTint.Setters.Add(new Setter(Border.BorderBrushProperty, ColorBrush("#fda4af"), "chrome"));
             var hoverAccent = new MultiTrigger();
             hoverAccent.Conditions.Add(new Condition(IsMouseOverProperty, true));
             hoverAccent.Conditions.Add(new Condition(BackgroundProperty, Accent));
@@ -136,15 +141,15 @@ namespace MeetingWorkspace.Native
             template.Triggers.Add(hoverInk);
             template.Triggers.Add(hoverRed);
             var disabled = new Trigger { Property = IsEnabledProperty, Value = false };
-            disabled.Setters.Add(new Setter(OpacityProperty, .52)); template.Triggers.Add(disabled);
+            disabled.Setters.Add(new Setter(OpacityProperty, .5)); template.Triggers.Add(disabled);
             b.Template = template;
             ButtonContent(b, accessibility, label, icon);
-            b.Click += delegate { if (!keepFocus) LeaveEditor(true); hit(); };
+            b.Click += delegate { if (!keepFocus) LeaveEditor(true); Touched(); hit(); };
             return b;
         }
         private static System.Windows.Data.Binding TemplateBinding(DependencyProperty property)
         { return new System.Windows.Data.Binding(property.Name) { RelativeSource = new System.Windows.Data.RelativeSource(System.Windows.Data.RelativeSourceMode.TemplatedParent) }; }
-        private static void Add(Panel row, FrameworkElement element, double left = 5)
+        private static void Add(Panel row, FrameworkElement element, double left = 2)
         { element.Margin = new Thickness(left, 0, 0, 0); row.Children.Add(element); }
 
         private void BuildContent()
@@ -160,10 +165,6 @@ namespace MeetingWorkspace.Native
             BuildOrb();
             BuildCapsule();
             BuildPad();
-            warningText = Label("", 12, Amber); warningText.TextWrapping = TextWrapping.Wrap;
-            warningPanel = Box(10, AmberTint, AmberLine, new Thickness(11, 6, 11, 6));
-            warningPanel.Child = warningText; warningPanel.MaxWidth = 360; warningPanel.Margin = new Thickness(0, 5, 0, 0);
-            root.Children.Add(warningPanel);
         }
 
         private void BuildPrompt()
@@ -183,14 +184,16 @@ namespace MeetingWorkspace.Native
 
         private void BuildOrb()
         {
-            orb = Box(24, WhiteTint, Line, new Thickness(0)); orb.Width = orb.Height = 48;
-            orb.HorizontalAlignment = HorizontalAlignment.Right; orb.Effect = Shadow(14, 4, .17); orb.Cursor = Cursors.Hand;
+            orb = Box(26, WhiteTint, IdleLine, new Thickness(0)); orb.Width = orb.Height = 52;
+            orb.HorizontalAlignment = HorizontalAlignment.Right; orb.Effect = Shadow(14, 4, .15); orb.Cursor = Cursors.Hand;
             var g = new Grid(); orb.Child = g;
-            orbFace = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            orbClock = ClockLabel(9); orbClock.HorizontalAlignment = HorizontalAlignment.Center;
+            orbFace = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            orbClock = ClockLabel(13.5);
             orbFace.Children.Add(orbClock); g.Children.Add(orbFace);
-            orbNote = Box(4, Accent, White, new Thickness(0)); orbNote.Width = orbNote.Height = 8; orbNote.Margin = new Thickness(0, 2, 2, 0);
+            orbNote = Box(5.5, Accent, White, new Thickness(0)); orbNote.Width = orbNote.Height = 11; orbNote.Margin = new Thickness(0, -2, -2, 0);
             orbNote.HorizontalAlignment = HorizontalAlignment.Right; orbNote.VerticalAlignment = VerticalAlignment.Top; g.Children.Add(orbNote);
+            orbBadge = Box(6, Amber, White, new Thickness(0)); orbBadge.Width = orbBadge.Height = 12; orbBadge.Margin = new Thickness(0, -3, -3, 0);
+            orbBadge.HorizontalAlignment = HorizontalAlignment.Right; orbBadge.VerticalAlignment = VerticalAlignment.Top; g.Children.Add(orbBadge);
             root.Children.Add(orb);
             DragFrom(orb, delegate { SetMode(Mode.Capsule); });
         }
@@ -199,30 +202,42 @@ namespace MeetingWorkspace.Native
         {
             // A horizontal stack measures to the sum of its children; a WrapPanel can report a
             // narrower DesiredSize while still arranging children past the window edge.
-            var row = Row();
+            var row = Row(); row.MinHeight = 32;
             var signal = Row(); capDot = new Ellipse { Width = 8, Height = 8 }; signal.Children.Add(capDot);
-            capStatus = Label("待命", 12.5, Quiet); Add(signal, capStatus);
-            capClock = ClockLabel(12); Add(signal, capClock);
+            capStatus = Label("", 12.5, Quiet); Add(signal, capStatus, 8);
+            capClock = ClockLabel(13.5); Add(signal, capClock, 8);
             capMeters = Row(); capMic = Meter(capMeters, "麦"); capSys = Meter(capMeters, "扬");
             diskText = Label("", 10.5, Quiet);
             diskBadge = Box(5, Wash, Faint, new Thickness(4, 0, 4, 0)); diskBadge.Child = diskText; Add(capMeters, diskBadge);
-            Add(signal, capMeters); Add(signal, new Border { Width = 1, Height = 16, Background = Faint }, 7);
-            signal.MinHeight = 28;
+            Add(signal, capMeters, 10);
+            Add(signal, new Border { Width = 1, Height = 18, Background = Faint }, 12);
+            signal.MinHeight = 30;
             signal.Cursor = Cursors.Hand;
             DragFrom(signal, null);
             row.Children.Add(signal);
-            capStart = Control("开始录音", "开始录音", "mic", delegate { OpenPrompt(Prompt.Start); }, Ink, Ink, White, 8);
-            capPause = Control("暂停录音", "暂停", "pause", TogglePause, White, Faint, Ink, 8);
-            capStop = Control("结束录音", "结束录音", "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 8);
-            capNote = Control("记手记", "记手记", "note", delegate { SetMode(Mode.Pad); }, White, Faint, Ink, 8);
-            capOpen = Control("打开会议", "打开会议", "open", delegate { Action("open_meeting"); }, Brushes.Transparent, Brushes.Transparent, Secondary, 8);
+            capStart = Control("开始录音", "开始录音", "mic", delegate { OpenPrompt(Prompt.Start); }, Ink, Ink, White, 16);
+            capPause = Control("暂停录音", null, "pause", TogglePause, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
+            capStop = Control("结束录音", null, "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 15, true);
+            capNote = Control("记手记", null, "note", delegate { SetMode(Mode.Pad); }, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
+            capOpen = Control("打开会议", null, "open", delegate { Action("open_meeting"); }, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
             Visible(capOpen, false); // stock Desktop exposes no safe window-activation bridge yet
-            var collapse = Control("收起为微球", null, "collapse", delegate { SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 8, true);
-            var back = Control("收回应用内", "收回", null, RequestClose, White, Faint, Secondary, 8);
-            foreach (var b in new[] { capStart, capPause, capStop, capNote, capOpen, collapse, back }) Add(row, b);
-            var rowScroll = new ScrollViewer { Content = row, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
-            capPanel = Box(16, WhiteTint, Line, new Thickness(12, 8, 8, 8)); capPanel.Child = rowScroll; capPanel.Effect = Shadow(14, 4, .18);
+            // Mirrors the in-app bar: … · 速记 · (打开会议) · 置顶/收回 · 收起. On the desktop the
+            // window is already pinned, so that slot returns the controls to the app instead.
+            capBack = Control("收回应用内", null, "close", RequestClose, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true, true);
+            capCollapse = Control("收起", null, "collapse", delegate { dismissedNotice = NoticeText(); SetMode(Mode.Orb); }, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
+            foreach (var b in new[] { capStart, capPause, capStop, capNote, capOpen, capBack, capCollapse }) Add(row, b);
+            capHead = new Border { Child = row, CornerRadius = new CornerRadius(22, 22, 0, 0), Background = WhiteTint,
+                BorderThickness = new Thickness(0), Padding = new Thickness(14, 6, 6, 6) };
+            // The notice is the second row of the same container: it shares the bar's width and
+            // radius instead of floating below it as a box that never lines up.
+            warningText = Label("", 12, Amber); warningText.TextWrapping = TextWrapping.Wrap;
+            warningPanel = new Border { Child = warningText, Padding = new Thickness(14, 8, 14, 8), MaxWidth = 364 };
+            var stack = new StackPanel(); stack.Children.Add(capHead); stack.Children.Add(warningPanel);
+            capPanel = Box(22, WhiteTint, Line, new Thickness(0)); capPanel.Child = stack; capPanel.Effect = Shadow(14, 4, .16);
             SetAccessibleName(capPanel, "录音操作"); root.Children.Add(capPanel);
+            // Hovering keeps the bar open, exactly like the in-app overlay.
+            capPanel.MouseEnter += delegate { pointerInside = true; };
+            capPanel.MouseLeave += delegate { pointerInside = false; };
         }
 
         private Rectangle[] Meter(Panel parent, string title)
@@ -244,20 +259,23 @@ namespace MeetingWorkspace.Native
             var panel = new DockPanel { LastChildFill = true };
             var header = new DockPanel { LastChildFill = true };
             var controls = Row();
-            padPause = Control("暂停录音", null, "pause", TogglePause, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true);
-            padStop = Control("结束录音", null, "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 7, true, true);
-            var padCollapse = Control("收回到悬浮控制条", null, "collapse", delegate { SetMode(Mode.Capsule); }, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true);
-            var padReturn = Control("收回应用内", null, "close", RequestClose, Brushes.Transparent, Brushes.Transparent, Secondary, 7, true, true);
-            foreach (var b in new[] { padPause, padStop, padCollapse, padReturn }) Add(controls, b, 4);
+            padPause = Control("暂停录音", null, "pause", TogglePause, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
+            padStop = Control("结束录音", null, "stop", delegate { OpenPrompt(Prompt.Stop); }, RedTint, RedLine, Red, 15, true, true);
+            padCollapse = Control("收回到悬浮控制条", null, "collapse", delegate { SetMode(Mode.Capsule); }, Brushes.Transparent, Brushes.Transparent, Secondary, 15, true);
+            foreach (var b in new[] { padPause, padStop, padCollapse }) Add(controls, b, 2);
             DockPanel.SetDock(controls, Dock.Right); header.Children.Add(controls);
             var title = Row(); title.Cursor = Cursors.Hand;
             padDot = new Ellipse { Width = 8, Height = 8 }; title.Children.Add(padDot);
-            Add(title, Label("速记", 12.5, Ink)); padClock = ClockLabel(12); Add(title, padClock);
-            padMeters = Row(); padMic = Meter(padMeters, "麦"); padSys = Meter(padMeters, "扬"); Add(title, padMeters);
+            padClock = ClockLabel(13.5); Add(title, padClock, 8);
+            padMeters = Row(); padMic = Meter(padMeters, "麦"); padSys = Meter(padMeters, "扬"); Add(title, padMeters, 10);
             header.Children.Add(title); DragFrom(title, null);
-            var head = new Border { Child = header, CornerRadius = new CornerRadius(15, 15, 0, 0), BorderBrush = Faint,
-                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(11, 6, 8, 6), Background = ColorBrush("#fafbfd") };
+            var head = new Border { Child = header, CornerRadius = new CornerRadius(17, 17, 0, 0), BorderBrush = Faint,
+                BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(14, 7, 7, 7) };
             DockPanel.SetDock(head, Dock.Top); panel.Children.Add(head);
+            padWarningText = Label("", 12, Amber); padWarningText.TextWrapping = TextWrapping.Wrap;
+            padNotice = new Border { Child = padWarningText, Padding = new Thickness(14, 8, 14, 8), BorderBrush = Faint,
+                BorderThickness = new Thickness(0, 0, 0, 1) };
+            DockPanel.SetDock(padNotice, Dock.Top); panel.Children.Add(padNotice);
 
             var footer = new StackPanel(); var inputRow = new DockPanel { LastChildFill = true };
             send = Control("保存手记", null, "send", delegate { Action("note"); }, Accent, Accent, White, 7, true);
@@ -306,38 +324,66 @@ namespace MeetingWorkspace.Native
             footer.Children.Add(editorBorder);
             editorHint = Label("Enter 保存 · Shift+Enter 换行", 11, Quiet); editorHint.Margin = new Thickness(0, 5, 0, 0); editorHint.HorizontalAlignment = HorizontalAlignment.Right;
             footer.Children.Add(editorHint);
-            var foot = new Border { Child = footer, CornerRadius = new CornerRadius(0, 0, 15, 15), BorderBrush = Faint,
+            var foot = new Border { Child = footer, CornerRadius = new CornerRadius(0, 0, 17, 17), BorderBrush = Faint,
                 BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(10, 7, 10, 7), Background = ColorBrush("#fafbfd") };
             DockPanel.SetDock(foot, Dock.Bottom); panel.Children.Add(foot);
             notesList = new StackPanel { Margin = new Thickness(11, 5, 11, 5) };
             notesScroll = new ScrollViewer { Content = notesList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false,
                 MinHeight = 48, MaxHeight = 216 };
             SetAccessibleName(notesScroll, "本场手记"); panel.Children.Add(notesScroll);
-            padPanel = Box(16, WhiteTint, Line, new Thickness(0)); padPanel.Width = 360;
-            padPanel.Child = panel; padPanel.Effect = Shadow(16, 5, .20); SetAccessibleName(padPanel, "会中速记"); root.Children.Add(padPanel);
+            padPanel = Box(18, WhiteTint, Line, new Thickness(0)); padPanel.Width = 360;
+            padPanel.Child = panel; padPanel.Effect = Shadow(16, 5, .18); SetAccessibleName(padPanel, "会中速记"); root.Children.Add(padPanel);
             UpdateNotes(null);
         }
 
         private void TogglePause() { Action(status == "paused" ? "resume" : "pause"); }
+        // Any use of the bar restarts the countdown that folds it back into the orb.
+        private void Touched() { expandedAt = clock.ElapsedMilliseconds; }
+
+        // Fades and settles a surface that just appeared, growing out of the corner the window is
+        // anchored to. Honors the system "animate windows" setting like the rest of the capsule.
+        private void PopIn(FrameworkElement element)
+        {
+            if (!SystemParameters.ClientAreaAnimation) return;
+            var scale = new ScaleTransform(1, 1);
+            element.RenderTransform = scale;
+            element.RenderTransformOrigin = new Point(leftAligned ? 0 : 1, topAligned ? 0 : 1);
+            var settle = TimeSpan.FromMilliseconds(160);
+            element.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, settle) { FillBehavior = FillBehavior.Stop });
+            var grow = new DoubleAnimation(.94, 1, settle) { FillBehavior = FillBehavior.Stop };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        }
+
+        private string NoticeText()
+        { return String.IsNullOrEmpty(lastError) ? warning : String.IsNullOrEmpty(warning) ? lastError : lastError + "\n" + warning; }
+
         private void SetMode(Mode next)
         {
             if (mode == next) return;
             LeaveEditor(true);
             mode = next; prompt = Prompt.None;
+            Touched();
             UpdateSurface();
+            if (next == Mode.Orb) PopIn(orb); else if (next == Mode.Capsule) PopIn(capPanel); else PopIn(padPanel);
         }
         private void UpdateSurface()
         {
             bool connected = sessionId != null, waiting = pending != null, active = meetingId != null;
             bool fault = IsFault, recording = status == "recording", paused = status == "paused";
             bool activeTransition = status == "pausing" || status == "resuming";
-            string msg = String.IsNullOrEmpty(lastError) ? warning : String.IsNullOrEmpty(warning) ? lastError : lastError + "\n" + warning;
+            string msg = NoticeText();
+            bool bad = fault || lastError.Length != 0;
             Brush tone = fault || recording || status == "pausing" ? Red : paused || status == "resuming" ? Amber : Quiet;
+            Brush noticeTint = bad ? RedTint : AmberTint, noticeLine = bad ? RedLine : AmberLine;
             Visible(orb, mode == Mode.Orb); Visible(capPanel, mode == Mode.Capsule); Visible(padPanel, mode == Mode.Pad);
-            Visible(warningPanel, mode != Mode.Orb && msg.Length != 0);
-            warningPanel.Background = fault || lastError.Length != 0 ? RedTint : AmberTint;
-            warningPanel.BorderBrush = fault || lastError.Length != 0 ? RedLine : AmberLine;
-            warningText.Foreground = fault || lastError.Length != 0 ? Red : Amber; warningText.Text = msg;
+            // The notice is the second row of the bar (or the pad); folded into the orb it is a badge.
+            Visible(warningPanel, msg.Length != 0);
+            capPanel.Background = warningPanel.Background = noticeTint;
+            capHead.BorderBrush = noticeLine; capHead.BorderThickness = new Thickness(0, 0, 0, msg.Length != 0 ? 1 : 0);
+            warningText.Foreground = padWarningText.Foreground = bad ? Red : Amber; warningText.Text = padWarningText.Text = msg;
+            padNotice.Visibility = msg.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            padNotice.Background = noticeTint; padNotice.BorderBrush = noticeLine;
             Visible(promptPanel, prompt != Prompt.None);
             if (prompt != Prompt.None)
             {
@@ -355,9 +401,11 @@ namespace MeetingWorkspace.Native
             capDot.Fill = padDot.Fill = tone;
             capClock.Foreground = padClock.Foreground = orbClock.Foreground = tone;
             capStatus.Foreground = tone;
-            capStatus.Text = !connected ? "正在连接" : status == "starting" ? "正在开录" : status == "pausing" ? "正在暂停…" : status == "resuming" ? "正在恢复…" : status == "stopping" ? "正在结束" : fault ? "录音异常" : "待命";
-            Visible(capStatus, !recording && !paused); Visible(capClock, recording || paused || activeTransition || fault);
-            Visible(capMeters, recording || paused || activeTransition || fault); Visible(padMeters, active);
+            // 待命 says nothing next to the 开始录音 button, so idle shows the button alone.
+            capStatus.Text = !connected ? "正在连接" : status == "starting" ? "正在开录" : status == "pausing" ? "正在暂停…" : status == "resuming" ? "正在恢复…" : status == "stopping" ? "正在结束" : fault ? "录音异常" : "";
+            Visible(capStatus, capStatus.Text.Length != 0); Visible(capClock, active && status != "starting");
+            Visible(capDot, active || capStatus.Text.Length != 0);
+            Visible(capMeters, active && status != "starting"); Visible(padMeters, active && status != "starting");
             Visible(diskBadge, diskMb >= 0 && diskMb < 500);
             diskText.Text = diskMb < 1024 ? Math.Max(0, diskMb).ToString("0", CultureInfo.InvariantCulture) + " MB" : (diskMb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
             diskBadge.Background = diskMb < 150 ? RedTint : diskMb < 500 ? AmberTint : Wash;
@@ -370,7 +418,7 @@ namespace MeetingWorkspace.Native
             visControls(padPause, recording || paused || activeTransition, CanPause && !waiting);
             if ((string)capPause.ToolTip != (paused ? "继续录音" : "暂停录音"))
             {
-                ButtonContent(capPause, paused ? "继续录音" : "暂停录音", paused ? "继续" : "暂停", paused ? "play" : "pause");
+                ButtonContent(capPause, paused ? "继续录音" : "暂停录音", null, paused ? "play" : "pause");
                 ButtonContent(padPause, paused ? "继续录音" : "暂停录音", null, paused ? "play" : "pause");
             }
             bool allowStopPreempt = CanStop && (!waiting || (pending != null && (pending.Action == "pause" || pending.Action == "resume")));
@@ -382,6 +430,14 @@ namespace MeetingWorkspace.Native
             UpdateEditor();
             UpdateOrb(tone, msg);
             UpdateClock();
+            // A new notice opens the bar once so it is actually seen; folding it by hand keeps
+            // that notice from opening it again.
+            if (msg.Length != 0 && msg != seenNotice)
+            {
+                seenNotice = msg;
+                if (mode == Mode.Orb && msg != dismissedNotice) SetMode(Mode.Capsule);
+                return; // SetMode re-ran this method with the new layout
+            }
             QueueClamp();
         }
         private static void visControls(Button b, bool show, bool enabled) { Visible(b, show); b.IsEnabled = enabled; }
@@ -409,38 +465,40 @@ namespace MeetingWorkspace.Native
 
         private void UpdateOrb(Brush tone, string msg)
         {
-            string visual = IsFault || lastError.Length != 0 ? "alert" : (status == "recording" || status == "pausing") ? "wave" : (status == "paused" || status == "resuming") ? "pause" : "mic";
+            bool fault = IsFault || lastError.Length != 0;
+            bool timing = meetingId != null && status != "starting";
+            // orb → timer pill → error disc. "timer-live" breathes; a paused or transitioning
+            // recording shows the same pill with a still dot.
+            string visual = fault ? "alert" : !timing ? "mic" : status == "recording" ? "timer-live" : "timer";
             if (orbVisual != visual)
             {
                 orbVisual = visual;
-                orb.Effect = Shadow(14, 4, .17);
-                if (orbFigure != null) orbFace.Children.Remove(orbFigure);
-                if (visual == "alert") { var alert = Label("!", 18, Red); alert.FontWeight = FontWeights.SemiBold; orbFigure = alert; }
-                else if (visual == "wave")
+                orbFace.Children.Clear();
+                orb.CornerRadius = new CornerRadius(26); orb.Width = orb.Height = 52; orb.Padding = new Thickness(0);
+                orbFace.Orientation = Orientation.Vertical;
+                FrameworkElement figure = null;
+                if (visual == "alert") { var alert = Label("!", 18, Red); alert.FontWeight = FontWeights.SemiBold; figure = alert; }
+                else if (visual.StartsWith("timer", StringComparison.Ordinal))
                 {
-                    var wave = Row(); wave.Height = 13;
-                    for (int i = 0; i < 3; i++)
-                    {
-                        var s = new ScaleTransform(1, 1);
-                        var bar = new Rectangle { Width = 3, Height = i == 1 ? 13 : 8, RadiusX = 1.5, RadiusY = 1.5, Fill = Red,
-                            VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(.5, .5), RenderTransform = s };
-                        Add(wave, bar, i == 0 ? 0 : 2);
-                        if (SystemParameters.ClientAreaAnimation)
-                            s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(.5, 1, TimeSpan.FromMilliseconds(450))
-                            { BeginTime = TimeSpan.FromMilliseconds(i * 130), AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
-                    }
-                    orbFigure = wave;
-                    if (SystemParameters.ClientAreaAnimation)
-                        ((DropShadowEffect)orb.Effect).BeginAnimation(DropShadowEffect.OpacityProperty,
-                            new DoubleAnimation(.10, .28, TimeSpan.FromMilliseconds(1000)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+                    // The ball is the timer while a recording exists, as on EV录屏's floating ball.
+                    orb.CornerRadius = new CornerRadius(20); orb.Width = double.NaN; orb.Height = 40; orb.Padding = new Thickness(12, 0, 14, 0);
+                    orbFace.Orientation = Orientation.Horizontal;
+                    var dot = new Ellipse { Width = 8, Height = 8, Fill = tone, VerticalAlignment = VerticalAlignment.Center };
+                    if (visual == "timer-live" && SystemParameters.ClientAreaAnimation)
+                        dot.BeginAnimation(OpacityProperty, new DoubleAnimation(1, .3, TimeSpan.FromMilliseconds(800)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+                    orbFace.Children.Add(dot);
+                    orbClock.Margin = new Thickness(8, 0, 0, 0);
+                    figure = dot;
                 }
-                else orbFigure = VectorIcon(visual, tone, visual == "pause" ? 16 : 20);
-                orbFigure.HorizontalAlignment = HorizontalAlignment.Center;
-                orbFace.Children.Insert(0, orbFigure);
+                else figure = VectorIcon("mic", tone, 20);
+                if (figure != null && visual != "timer" && visual != "timer-live") orbFace.Children.Add(figure);
+                orbFace.Children.Add(orbClock);
             }
-            orb.Background = IsFault ? RedTint : status == "paused" ? AmberTint : WhiteTint;
-            orb.BorderBrush = IsFault || status == "recording" ? RedLine : status == "paused" ? ColorBrush("#f3cf84") : ColorBrush("#d7dde8");
-            Visible(orbClock, meetingId != null); Visible(orbNote, notesList.Children.Count != 0 && notesSignature != "");
+            orb.Background = fault ? RedWash : status == "paused" || status == "resuming" ? PauseTint : WhiteTint;
+            orb.BorderBrush = fault ? RedLine : status == "recording" || status == "pausing" ? RecordLine : status == "paused" || status == "resuming" ? PauseLine : IdleLine;
+            bool hasNotes = notesList.Children.Count != 0 && notesSignature != "";
+            Visible(orbClock, timing); Visible(orbNote, hasNotes && msg.Length == 0);
+            Visible(orbBadge, msg.Length != 0); orbBadge.Background = fault ? Red : Amber;
             SetAccessibleName(orb, "展开录音控制"); orb.ToolTip = msg.Length == 0 ? "展开录音控制" : msg;
         }
 

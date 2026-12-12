@@ -206,6 +206,9 @@ namespace MeetingWorkspace.Native
         private enum Mode { Orb, Capsule, Pad }
         private enum Prompt { None, Start, Stop, Return }
         private const int NoteLimit = 2000;
+        // The bar folds back into the orb after this long without pointer attention; the in-app
+        // overlay (client.js COLLAPSE_MS) uses the same value so both controls feel identical.
+        private const int CollapseMs = 5000;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly DispatcherTimer ticker;
         private readonly string placeFile;
@@ -221,6 +224,9 @@ namespace MeetingWorkspace.Native
         private IntPtr promptForeground;
         private bool escDown, mouseDown;
         private Pending pending;
+        private long expandedAt;
+        private bool pointerInside;
+        private string seenNotice = "", dismissedNotice = "";
         internal Wire Wire;
 
         private sealed class Pending
@@ -427,6 +433,9 @@ namespace MeetingWorkspace.Native
         private void Tick()
         {
             UpdateClock();
+            // The notepad, an open confirmation, an active editor and a drag all keep the bar.
+            if (mode == Mode.Capsule && prompt == Prompt.None && !editorActive && !pointerInside && !dragging &&
+                clock.ElapsedMilliseconds - expandedAt >= CollapseMs) SetMode(Mode.Orb);
             if (prompt != Prompt.None)
             {
                 // Read only Escape and left-button state while the confirmation exists. Do not
