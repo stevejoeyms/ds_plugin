@@ -1,0 +1,13 @@
+# DSH 会议术语映射表（SSOT）
+# 语法规范: 规范词 => 别名1, 别名2
+# 说明: 仅使用 "=>" 作为唯一分隔符，避免与 C++、AI-Agent、HTTP/2 等技术符号冲突。
+
+DSH => DeepSeek Harness, dsh, D.S.H
+BRD => 商业需求文档, Business Requirements Document, brd
+UAT => 用户验收测试, User Acceptance Testing, uat
+AI-Agent => AI智能体, 智能体, ai agent
+HTTP/2 => http2, HTTP2
+C++ => cpp, C plus plus
+OpenSpec => open spec, openspec
+WASAPI => Windows音频会话API, wasapi
+Diarization => 说话人区分, 声纹聚类
