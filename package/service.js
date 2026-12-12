@@ -549,8 +549,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const playTone = Boolean(payload.playTestTone);
       if (playTone && deps.probeWithTone === undefined && deps.probeDevices !== undefined) throw userError('该环境不支持内置测试音。');
       const durationMs = Number.isFinite(payload.durationMs)
-        ? (playTone ? Math.min(15000, Math.max(1000, payload.durationMs)) : payload.durationMs)
-        : (playTone ? 6000 : 4000);
+        ? (playTone ? Math.min(15000, Math.max(2000, payload.durationMs)) : payload.durationMs)
+        : 4000;
       const probe = systemPolicy === 'process'
         ? (deps.probeProcess ?? probeProcessLoopback)
         : playTone ? (deps.probeWithTone ?? probeWithTestTone) : (deps.probeDevices ?? probeAudioDevices);

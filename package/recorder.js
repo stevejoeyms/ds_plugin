@@ -249,36 +249,39 @@ export async function listAudioDevices({ signal, timeoutMs = 15000 } = {}) {
   });
 }
 
-// Built-in test tone for the settings page. The probe can only meter what the
-// selected render endpoint actually plays, so the panel synthesises a short,
-// deterministic jingle locally instead of asking the user to start music. The WAV is
-// written into the OS temp directory, never into the meeting store, and is removed
-// when the probe finishes.
+// Built-in test chime for the settings page. The probe can only meter what the outputs
+// actually play, so the panel synthesises a short, soft chime locally instead of asking the
+// user to start music. The WAV is written into the OS temp directory, never into the meeting
+// store, and is removed when the probe finishes.
 const TONE_SAMPLE_RATE = 48000;
-const TONE_TEMPO_MS = 260;
-// A rising call-and-response figure: the later notes climb while the first two repeat,
-// which makes "is this really my system audio?" audible at a glance.
-const TONE_SCORE = [523.25, 659.25, 783.99, 659.25, 523.25, 659.25, 880.0, 1046.5, 880.0, 783.99, 659.25, 523.25];
+// Three rising bell notes (G5 · C6 · E6). Each note is a few decaying partials, which is what a
+// struck glass sounds like: pleasant at any volume, and over in under two seconds.
+const CHIME_NOTES = [[783.99, 0], [1046.5, 180], [1318.51, 360]];
+// [frequency ratio, gain, decay time constant in seconds]; higher partials fade faster.
+const CHIME_PARTIALS = [[1, 1, 0.42], [2, 0.4, 0.24], [3.01, 0.16, 0.14], [4.2, 0.07, 0.08]];
+const CHIME_DURATION_MS = 1800;
+const CHIME_PEAK = 0.6;
 
-export function testToneWave({ durationMs = 6000, sampleRate = TONE_SAMPLE_RATE } = {}) {
-  const total = Math.max(500, Math.min(15000, Math.round(durationMs) || 6000));
+export function testToneWave({ durationMs = CHIME_DURATION_MS, sampleRate = TONE_SAMPLE_RATE } = {}) {
+  const total = Math.max(500, Math.min(15000, Math.round(durationMs) || CHIME_DURATION_MS));
   const frames = Math.round(total * sampleRate / 1000);
+  const mix = new Float64Array(frames);
+  let loudest = 0;
+  for (const [frequency, startMs] of CHIME_NOTES) {
+    const start = Math.round(startMs * sampleRate / 1000);
+    for (let i = start; i < frames; i++) {
+      const t = (i - start) / sampleRate;
+      let value = 0;
+      for (const [ratio, gain, tau] of CHIME_PARTIALS) value += gain * Math.exp(-t / tau) * Math.sin(2 * Math.PI * frequency * ratio * t);
+      // A 4 ms attack removes the click without softening the strike.
+      value *= Math.min(1, t / 0.004);
+      mix[i] += value;
+      if (Math.abs(mix[i]) > loudest) loudest = Math.abs(mix[i]);
+    }
+  }
   const data = Buffer.alloc(frames * 4); // 16-bit stereo
-  const noteFrames = Math.round(TONE_TEMPO_MS * sampleRate / 1000);
-  const beatFrames = Math.round(120 * sampleRate / 1000);
   for (let i = 0; i < frames; i++) {
-    const position = i % noteFrames;
-    const note = TONE_SCORE[Math.floor(i / noteFrames) % TONE_SCORE.length];
-    const t = position / sampleRate;
-    // Attack/release envelope keeps every note click-free and leaves a tiny gap between notes.
-    const env = Math.min(1, position / (0.008 * sampleRate)) * Math.min(1, (noteFrames - position) / (0.02 * sampleRate));
-    const fundamental = Math.sin(2 * Math.PI * note * t) * 0.55;
-    const harmonic = Math.sin(4 * Math.PI * note * t) * 0.18;
-    // A soft two-beat pulse under the melody makes an obviously "musical" signal, not a beep test.
-    const beatPos = i % Math.round(beatFrames * 2);
-    const pulse = beatPos < beatFrames ? Math.sin(2 * Math.PI * 98 * t) * 0.22 * Math.min(1, (beatFrames - beatPos) / (0.05 * sampleRate)) : 0;
-    const value = Math.max(-1, Math.min(1, (fundamental + harmonic) * env + pulse));
-    const sample = Math.round(value * 32767);
+    const sample = Math.round(mix[i] / loudest * CHIME_PEAK * 32767);
     data.writeInt16LE(sample, i * 4);
     data.writeInt16LE(sample, i * 4 + 2);
   }
@@ -340,10 +343,11 @@ async function playToneFile(file, endpointId, signal, timeoutMs) {
 // PowerShell + Add-Type can take longer than a fixed delay. A tone that never reaches the
 // endpoint is reported as a warning plus testTone.matchesCapture = false; it is never
 // silently upgraded to a passing test.
-export async function probeWithTestTone({ devices = {}, durationMs = 6000, signal, onTelemetry } = {}) {
-  const ms = Math.max(1000, Math.min(15000, Math.round(durationMs) || 6000));
+// The chime lasts under two seconds; four is enough to hear it and see the meter settle.
+export async function probeWithTestTone({ devices = {}, durationMs = 4000, signal, onTelemetry } = {}) {
+  const ms = Math.max(2000, Math.min(15000, Math.round(durationMs) || 4000));
   const wav = path.join(process.env.TEMP || process.env.TMP || '.', 'dsh-meeting-tone-' + process.pid + '-' + Date.now() + '.wav');
-  await fs.writeFile(wav, testToneWave({ durationMs: ms }));
+  await fs.writeFile(wav, testToneWave());
   const openWait = () => new Promise(resolve => {
     const started = Date.now();
     const poll = () => { if (openSeen || signal?.aborted || Date.now() - started > 3000) resolve(openSeen); else setTimeout(poll, 50); };
