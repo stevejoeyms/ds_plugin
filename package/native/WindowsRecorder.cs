@@ -1387,8 +1387,11 @@ namespace MeetingWorkspace {
             public void RefreshSessions() { foreach (Output output in outputs) output.Track.RefreshSessions(); }
             public string TelemetryState() { return degraded ? "degraded" : lost ? "reconnecting" : "ok"; }
 
+            // Wave.Metadata appends "," + extra + "}": like Track.MetadataExtra this is a bare
+            // field list. Wrapping it in braces produced an unparseable checkpoint, which made
+            // every stop fail in finalization.
             private string Metadata() {
-                var text = new StringBuilder("{\"targetFormat\":").Append(Quote(target.ToString()));
+                var text = new StringBuilder("\"targetFormat\":").Append(Quote(target.ToString()));
                 text.Append(",\"sourceFormat\":").Append(Quote(target.ToString()));
                 text.Append(",\"resampled\":").Append(Resampled ? "true" : "false");
                 text.Append(",\"deviceSwitches\":").Append(switches.ToString(CultureInfo.InvariantCulture));
@@ -1401,7 +1404,7 @@ namespace MeetingWorkspace {
                     text.Append(",\"packets\":").Append(outputs[i].Track.TotalPackets.ToString(CultureInfo.InvariantCulture));
                     text.Append(",\"resampled\":").Append(outputs[i].Track.Resampled ? "true" : "false").Append('}');
                 }
-                return text.Append("]}").ToString();
+                return text.Append(']').ToString();
             }
 
             public void Dispose() { foreach (Output output in outputs) output.Track.Dispose(); outputs.Clear(); }
@@ -1830,35 +1833,36 @@ namespace MeetingWorkspace {
             }
         }
 
+        // Fills the endpoint from the source in small input chunks and carries whatever the
+        // converter produced but the endpoint had no room for yet. The output frame count only
+        // equals the input count when both formats share a rate: asking the endpoint for N frames
+        // and then writing a resampled N overran the buffer on upsampling and truncated the tone.
         private static long Render(WavSource wave, IAudioClient client, IRenderClient render,
             uint bufferFrames, Resampler converter, Format mixFormat) {
+            const int inputChunk = 1024;
             long total = 0;
-            int frameBytes = mixFormat.Align;
-            int position = 0;
-            while (position < wave.Frames) {
+            int frameBytes = mixFormat.Align, position = 0, pending = 0, offset = 0;
+            byte[] carry = null;
+            while (position < wave.Frames || pending > 0) {
+                if (pending == 0) {
+                    int left = Math.Min(inputChunk, wave.Frames - position);
+                    byte[] slice = wave.Slice(position, left);
+                    int frames;
+                    if (converter == null) { carry = slice; frames = left; }
+                    else carry = converter.Convert(slice, left, out frames);
+                    position += left; offset = 0; pending = frames;
+                }
                 uint padding;
                 if (client.GetCurrentPadding(out padding) < 0) break;
                 uint free = padding >= bufferFrames ? 0 : bufferFrames - padding;
                 if (free == 0) { Thread.Sleep(5); continue; }
-                uint want = Math.Min(free, 2048);
+                uint want = Math.Min(free, (uint)pending);
                 IntPtr data;
                 if (render.GetBuffer(want, out data) < 0 || data == IntPtr.Zero) break;
-                uint produced = 0;
-                int left = Math.Min((int)want, wave.Frames - position);
-                try {
-                    byte[] slice = wave.Slice(position, left);
-                    byte[] payload;
-                    uint frames;
-                    if (converter == null) { payload = slice; frames = (uint)left; }
-                    else { int converted; payload = converter.Convert(slice, left, out converted); frames = (uint)converted; }
-                    int bytes = Math.Min(payload.Length, (int)frames * frameBytes);
-                    Marshal.Copy(payload, 0, data, bytes);
-                    produced = frames;
-                } finally {
-                    render.ReleaseBuffer(produced, 0);
-                }
-                position += left;
-                total += produced;
+                int bytes = (int)want * frameBytes;
+                try { Marshal.Copy(carry, offset, data, bytes); }
+                finally { render.ReleaseBuffer(want, 0); }
+                offset += bytes; pending -= (int)want; total += want;
                 // Keep roughly 20 ms of audio queued without spinning the CPU.
                 Thread.Sleep(5);
             }
