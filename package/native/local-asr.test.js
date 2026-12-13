@@ -66,7 +66,7 @@ test('online prepare takes the model and the CLI from the release and never touc
     return new Response(served(String(url)), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
   };
   try {
-    const manager = createLocalAsrManager({ root, fetchFn, assets: FIXTURE,
+    const manager = createLocalAsrManager({ root, platform: 'win32', arch: 'x64', fetchFn, assets: FIXTURE,
       execFileFn: async () => { extracted++; return { stdout: '', stderr: '' }; } });
     manager.startDownload({});
     assert.equal(await settle(manager), 'ready');
@@ -88,7 +88,7 @@ test('a custom mirror is tried before the release and remains optional', async (
     return new Response(served(String(url)), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
   };
   try {
-    const manager = createLocalAsrManager({ root, fetchFn, assets: FIXTURE, execFileFn: async () => ({ stdout: '', stderr: '' }) });
+    const manager = createLocalAsrManager({ root, platform: 'win32', arch: 'x64', fetchFn, assets: FIXTURE, execFileFn: async () => ({ stdout: '', stderr: '' }) });
     manager.startDownload({ mirrorUrl: 'https://mirror.internal/models' });
     assert.equal(await settle(manager), 'ready');
     assert.equal(requested[0], 'https://mirror.internal/models/model.int8.onnx');
@@ -102,6 +102,6 @@ test('mirror and local-path validation stays strict', () => {
   assert.equal(validateMirrorUrl('http://mirror.internal/models'), null, 'plain HTTP is only for loopback');
   assert.equal(validateMirrorUrl('http://127.0.0.1:8080/models'), 'http://127.0.0.1:8080/models');
   assert.equal(validateMirrorUrl('https://user:pass@mirror.internal/models'), null);
-  assert.ok(validateLocalPath('C:\x5cmodels\x5csensevoice'));
+  assert.ok(validateLocalPath(process.platform === 'win32' ? 'C:\x5cmodels\x5csensevoice' : '/models/sensevoice'));
   assert.equal(validateLocalPath('relative\x5cpath'), null);
 });

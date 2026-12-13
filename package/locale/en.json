@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Meeting assistant",
+    "description": "Record or import audio and transcribe locally. Allow transcript sharing to generate minutes and action items."
+  }
+}
