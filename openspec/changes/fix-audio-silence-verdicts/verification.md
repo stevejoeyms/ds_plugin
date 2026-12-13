@@ -60,3 +60,7 @@ node scripts\verify-audio-verdict.mjs record --yes-record %TEMP%\av-verify 8
 
 测试页与录音界面的安静判定现在都基于跨窗口证据；悬浮窗没有判定，20 s 录音告警本来就是持续时长判据，
 三类表面口径一致。剩下的是打包与合入流程（见 `tasks.md` 待办）。
+
+## 0.3.2 合并复核（macOS arm64）
+
+复核发现告警解除时先改写 sysLastNonSilent，可能漏掉唯一的恢复包。现先更新计时再解除告警并向界面发布同轮遥测。PowerShell 7 的 recorder.ps1 -CompileOnly 编译通过。node --test package/native/audio-verdict.test.js 两项通过，覆盖上表 11 窗回放、独立峰值、无数据、旧遥测、暂停、跟随输出、10 秒与 25 秒边界和声音恢复。未传 --yes-record 时验证脚本退出 2。此处未用 Windows 音频设备，前述手补版本的真机记录仅作基线。

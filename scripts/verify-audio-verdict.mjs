@@ -50,9 +50,10 @@ if (mode === 'probe') {
   const wav = path.join(os.tmpdir(), 'dsh-audio-verdict-tone-' + process.pid + '.wav');
   await fs.writeFile(wav, testToneWave());
   const recorder = createRecorder({});
-  let summary = null;
+  let summary = null, startedRecording = false;
   try {
     await recorder.start(directory, {});
+    startedRecording = true;
     const started = Date.now();
     const samples = [];
     for (let i = 0; i < seconds; i++) {
@@ -66,12 +67,16 @@ if (mode === 'probe') {
       });
       if (i === 4) {
         spawn('powershell.exe', ['-NoProfile', '-Command',
-          "(New-Object Media.SoundPlayer '" + wav + "').PlaySync()"], { windowsHide: true, stdio: 'ignore' });
+          '(New-Object Media.SoundPlayer $env:MEETING_VERDICT_WAV).PlaySync()'],
+          { windowsHide: true, stdio: 'ignore', env: { ...process.env, MEETING_VERDICT_WAV: wav } })
+          .on('error', () => { console.error('提示音启动失败'); process.exitCode = 1; })
+          .on('exit', code => { if (code !== 0) process.exitCode = 1; });
       }
     }
     summary = await recorder.stop();
     console.log(JSON.stringify({ directory, samples, status: summary.status, warnings: summary.warnings }, null, 1));
   } finally {
+    if (startedRecording && !summary) await recorder.stop().catch(() => {});
     await fs.rm(wav, { force: true });
   }
 } else {

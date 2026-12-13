@@ -16,8 +16,10 @@
 - [x] 装车副本与仓库逐字节一致（recorder.js / client.js / WindowsRecorder.cs 的 sha256 前缀 e1f4a2b2d7f8 / 052259300300 / 5eb7e4d3d2f4）
 
 ## 待办
-- [ ] 评审合并 `review/audio-verdicts` → `main`（含 `f279195`、`5a4f794`）
+- [x] 评审合并 `review/audio-verdicts` → `main`（含 `f279195`、`5a4f794`）
 - [ ] 合并后删除被包含的旧分支 `fix/recorder-peak-level-verdict`
-- [ ] 按 `main` 重打 `dsh-meeting-workspace-0.3.2.tgz` 并安装：`~/.dsh` 里现在是手工补丁，重装会回退到 0.3.1
+- [x] 构建 dsh-meeting-workspace-0.3.2.tgz 并在 Mac 隔离目录解包测试
+- [ ] 在 Windows 使用新包替换原来的 0.3.1 手工补丁
 - [ ] 装车后按 `verification.md` 复跑一次（设置页测试 + 钉错设备场景）
 - [ ] 部署验证通过后归档本变更，把新增需求合入 `openspec/specs/audio-capture/spec.md`
+- [x] 复核同一帧恢复与告警解除，回放探针和界面阈值，编译原生代码

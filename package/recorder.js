@@ -403,11 +403,11 @@ export async function probeWithTestTone({ devices = {}, durationMs = 4000, track
 
 // Settings-page level probe: opens the same endpoints a recording would open and
 // meters them for a bounded window. The caller must refuse it during a live meeting.
-export async function probeAudioDevices({ devices = {}, durationMs = 4000, track = 'both', signal, onTelemetry, onOpen } = {}) {
-  if (process.platform !== 'win32') throw recorderError('RECORDER_PLATFORM', 'Windows is required for WASAPI recording');
+export async function probeAudioDevices({ devices = {}, durationMs = 4000, track = 'both', signal, onTelemetry, onOpen, spawnProbe } = {}) {
+  if (!spawnProbe && process.platform !== 'win32') throw recorderError('RECORDER_PLATFORM', 'Windows is required for WASAPI recording');
   const ms = Math.max(500, Math.min(15000, Math.round(durationMs) || 4000));
   const probeTrack = ['mic', 'system', 'both'].includes(track) ? track : 'both';
-  const child = spawn(powershellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', script, '-Probe', '-ProbeMs', String(ms), '-ProbeTrack', probeTrack], {
+  const child = spawnProbe ? spawnProbe() : spawn(powershellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', script, '-Probe', '-ProbeMs', String(ms), '-ProbeTrack', probeTrack], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...deviceEnv(devices) },
   });
   return await new Promise((resolve, reject) => {

@@ -2403,13 +2403,13 @@ namespace MeetingWorkspace {
                     if (running) save("recording", "checkpoint", now - 2500000, false);
                     // While paused the committed cursor is unchanged, but the loop is responsive.
                     heartbeat();
-                    telemetry();
                     // No audible sound for 20 seconds raises a brief warning that clears on recovery.
                     // ENDPOINT_UNUSED remains pinned-device-only; follow mode has no single endpoint.
                     if (running) {
                         long sysPackets = playbackWave.Packets;
                         long nonSilent = playback.NonSilentPackets;
-                        if (sysLastSound == 0) sysLastSound = now;
+                        // Update before recovery changes sysLastNonSilent and before publishing this frame.
+                        if (sysLastSound == 0 || nonSilent != sysLastNonSilent) sysLastSound = now;
                         bool isFollow = playback is OutputFollow;
                         if (sysSilentWarned && nonSilent > sysWarnedNonSilent) {
                             sysSilentWarned = false;
@@ -2423,7 +2423,6 @@ namespace MeetingWorkspace {
                             sysLastNonSilent = nonSilent;
                             sysSilentWindowPackets = sysPackets;
                             sysSilentSince = 0;
-                            sysLastSound = now;
                         } else if (sysPackets > sysSilentWindowPackets && sysNoPacketsSince == 0) {
                             if (sysSilentSince == 0) sysSilentSince = now;
                         } else if (sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 2 * TicksPerSecond) {
@@ -2450,6 +2449,7 @@ namespace MeetingWorkspace {
                             Console.WriteLine("event {\"type\":\"endpoint-unused\",\"track\":\"system\"}");
                         }
                     }
+                    telemetry();
                     if (running && !skewChecked) {
                         long? skew = micWave.FirstSkew ?? playbackWave.FirstSkew;
                         if (skew.HasValue) {
