@@ -582,6 +582,9 @@ window.__ModuleLoader__.load({
     // Five bars driven by the recorder's real RMS telemetry. Until the sidecar reports a
     // level the CSS animation stays in charge, so nothing regresses on older builds.
     const SILENCE_RMS = 10 ** (-55 / 20);
+    // A pinned endpoint has to be quiet this long before the chip calls it muted. One 1.5 s
+    // window is an ordinary gap in a conversation.
+    const SILENT_SUSTAINED_MS = 10000;
     function VolMeter({ active, paused, level, label, track }) {
       const live = Boolean(active && !paused);
       const metered = live && Number.isFinite(level);
@@ -612,7 +615,10 @@ window.__ModuleLoader__.load({
       const micDegraded = tel.micState && tel.micState !== 'ok';
       // The banner carries a concise warning in either mode and auto-clears on sound.
       // Keep the meter chip pinned-only to avoid repeating it in orb/notes surfaces.
-      const sysSilent = active && tel.sysFollow === false && Number.isFinite(Number(tel.sysRms)) && Number(tel.sysRms) < SILENCE_RMS
+      // The recorder reports how long the endpoint has been continuously silent, so a momentary
+      // gap never paints "系统无声"; the chip clears as soon as sound resumes.
+      const silentMs = Number(tel.sysSilentMs);
+      const sysSilent = active && tel.sysFollow === false && Number.isFinite(silentMs) && silentMs >= SILENT_SUSTAINED_MS
         && Number(meeting.recordingElapsedMs) > 25000;
       return h('span', { className: 'mw-telemetry' },
         h(VolMeter, { active, paused, level: tel.micRms, label: '麦', track: 'mic' }),

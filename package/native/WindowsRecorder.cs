@@ -2195,6 +2195,9 @@ namespace MeetingWorkspace {
             // 20 s of continuous recording raises the user-facing warning.
             long sysNoPacketsSince = 0, sysLastPackets = 0; bool sysSilentWarned = false;
             long sysSilentSince = 0, sysLastNonSilent = 0, sysSilentWindowPackets = 0, sysWarnedNonSilent = 0, sysNoSessionSince = 0;
+            // Last moment this endpoint carried non-silent audio. Covers both kinds of quiet: no
+            // packets at all (nothing renders on it) and packets that were flagged silent.
+            long sysLastSound = 0;
             long dualBytesPerSec = (long)mic.Target.Rate * mic.Target.Align + (long)playback.Target.Rate * playback.Target.Align;
             long earlyWarnBytes = Math.Max(512L * 1024 * 1024, MinFreeBytesToContinue + dualBytesPerSec * 300);
             bool skewChecked = false;
@@ -2291,7 +2294,10 @@ namespace MeetingWorkspace {
                 catch (Exception) { }
                 double riffPct = bytes * 100.0 / RiffLimitBytes;
                 Console.WriteLine("telemetry {\"ms\":" + Ms(cursor) + ",\"micRms\":" + micRms.ToString("F4", CultureInfo.InvariantCulture) +
-                    ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) + ",\"diskFreeMb\":" + freeMb +
+                    ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) +
+                    // Milliseconds since this endpoint last carried non-silent audio. One quiet window
+                    // is a gap in a conversation; the UI only calls it "muted" after seconds of this.
+                    ",\"sysSilentMs\":" + (sysLastSound == 0 ? 0L : (Now() - sysLastSound) / 10000L) + ",\"diskFreeMb\":" + freeMb +
                     ",\"riffPct\":" + riffPct.ToString("F2", CultureInfo.InvariantCulture) +
                     ",\"micState\":\"" + mic.TelemetryState() + "\",\"sysState\":\"" + playback.TelemetryState() +
                     "\",\"sysFollow\":" + (playback is OutputFollow ? "true" : "false") + "}");
@@ -2365,6 +2371,7 @@ namespace MeetingWorkspace {
                             continue;
                         }
                         sysNoPacketsSince = 0; sysSilentSince = 0; sysNoSessionSince = 0; sysLastNonSilent = playback.NonSilentPackets; sysSilentWindowPackets = playbackWave.Packets;
+                        sysLastSound = Now();
                         Console.WriteLine("resuming " + Ms(cursor));
                         Console.Out.Flush();
                         begin();
@@ -2402,6 +2409,7 @@ namespace MeetingWorkspace {
                     if (running) {
                         long sysPackets = playbackWave.Packets;
                         long nonSilent = playback.NonSilentPackets;
+                        if (sysLastSound == 0) sysLastSound = now;
                         bool isFollow = playback is OutputFollow;
                         if (sysSilentWarned && nonSilent > sysWarnedNonSilent) {
                             sysSilentWarned = false;
@@ -2415,6 +2423,7 @@ namespace MeetingWorkspace {
                             sysLastNonSilent = nonSilent;
                             sysSilentWindowPackets = sysPackets;
                             sysSilentSince = 0;
+                            sysLastSound = now;
                         } else if (sysPackets > sysSilentWindowPackets && sysNoPacketsSince == 0) {
                             if (sysSilentSince == 0) sysSilentSince = now;
                         } else if (sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 2 * TicksPerSecond) {
