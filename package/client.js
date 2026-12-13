@@ -95,7 +95,6 @@ window.__ModuleLoader__.load({
     const text = (value) => typeof value === 'string' ? value : '';
     const button = (label, props = {}) => h('button', { type: 'button', ...props }, label);
     const message = (error) => error?.message || '操作失败，请重试。';
-    const cleanEmptyReason = (value) => text(value).replace(/^ERR_NO_EXTRACTABLE_ITEMS\s*[：:]\s*/i, '').trim();
     const DAY_GROUP_LABELS = { today: '今天', yesterday: '昨天', earlier: '更早' };
     const SPEECH_PHASE_LABELS = { ready: '就绪', standby: '就绪', preparing: '正在准备', downloading: '正在下载', extracting: '正在解压校验', unprepared: '未准备', unavailable: '宿主未启用', failed: '准备失败', cancelled: '已取消' };
     const SPEECH_REASON_LABELS = { http: '模型下载 HTTP 请求失败', network: '网络连接失败', timeout: '下载超时', integrity: '文件校验失败', execution: '执行受阻', storage: '本地存储写入失败', unknown: '未知错误' };
@@ -2124,11 +2123,13 @@ window.__ModuleLoader__.load({
       const [custom, setCustom] = useState('');
       const popRef = useRef(null);
       usePopoverDismiss(pop ? JSON.stringify(pop) : '', popRef, useCallback(() => setPop(null), []));
+      const { summaries, decisions, actions, questions, review } = minuteView(artifact);
       const sections = [
-        ['摘要', rows(artifact.executive_summary), null, 'mw-sec-summary'],
-        ['决策', rows(artifact.decisions), 'd', 'mw-sec-decisions'],
-        ['行动项', rows(artifact.action_items), 'a', 'mw-sec-actions'],
-        ['未决问题', rows(artifact.open_questions), null, 'mw-sec-questions'],
+        ['会议要点', summaries, null, 'mw-sec-summary'],
+        ['决策', decisions, 'd', 'mw-sec-decisions'],
+        ['行动项', actions, 'a', 'mw-sec-actions'],
+        ['未决问题', questions, null, 'mw-sec-questions'],
+        ['待核对（复制时不包含）', review, null, 'mw-sec-questions'],
       ];
       const allIds = [
         ...sections[1][1].map((_, i) => 'd:' + i),
@@ -2145,17 +2146,17 @@ window.__ModuleLoader__.load({
       }
       const dueOpts = ['今天下班前', '明天', '本周五', '下周一', '待确认'];
       return h('div', { className: 'mw-minutes' },
-        h('div', { className: 'mw-review-bar' },
+        totalReviewable > 0 && h('div', { className: 'mw-review-bar' },
           h('div', { className: 'mw-review-stat' },
             h('span', { className: 'mw-clock mw-review-count' }, '已审核 ' + approved.length + ' / ' + totalReviewable),
             version != null && h('span', { className: 'mw-muted mw-clock' }, 'v' + version),
             h('span', { className: 'mw-muted mw-review-hint' }, '勾选确认事实后，点右上角「继续对话」带入新会话')),
-          totalReviewable > 0 && onToggleAll && button(allSelected ? '清空已选' : '全选事实', {
+          onToggleAll && button(allSelected ? '清空已选' : '全选事实', {
             className: 'mw-ghost mw-review-toggle', disabled: locked,
             onClick: () => onToggleAll(allSelected ? [] : allIds),
           })),
-        sections.map(([name, items, prefix, secClass]) => h('section', { key: name, className: secClass }, h('h2', null, name),
-          items.length ? h('ul', null, items.map((item, idx) => {
+        sections.filter(([, items]) => items.length).map(([name, items, prefix, secClass]) => h('section', { key: name, className: secClass }, h('h2', null, name),
+          h('ul', null, items.map((item, idx) => {
             if (typeof item === 'string') return h('li', { key: idx }, item);
             const id = prefix && prefix + ':' + idx;
             const isApproved = Boolean(id && approved.includes(id));
@@ -2196,7 +2197,7 @@ window.__ModuleLoader__.load({
                 stamp && (secondsOf(start) !== null || item.evidence_source === 'user_note'
                   ? button(stamp, { className: 'mw-stamp mw-stamp-end', title: '查看证据', onClick: (event) => evidence(event, start, item.evidence_source) })
                   : h('span', { className: 'mw-muted mw-stamp-end' }, stamp))));
-          })) : h('p', { className: 'mw-muted mw-sec-empty' }, (prefix === 'd' && cleanEmptyReason(artifact.explicit_empty_reason)) || '暂无'))));
+          })))));
     }
     function Notes({ notes, submit, busy, jump, onSync, dirtySync = true, draftKey = '', footerHint = '', emptyText = '暂无会中手记。', editableStamp = false }) {
       const [draft, setDraft] = useState(() => (draftKey ? NOTE_DRAFTS.get(draftKey) || '' : ''));
@@ -2904,30 +2905,51 @@ window.__ModuleLoader__.load({
     function escHtml(value) {
       return text(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
+    // Preserve clock times in the body. Only remove recording cues at line boundaries.
+    function minuteLine(value) {
+      return text(value).trim().replace(/^\s*(?:[-•*]\s+|\d+[.)、]\s+)/, '')
+        .replace(/^\s*(?:[\[【（(](?:\d+:)?\d+:[0-5]\d(?:\s*[-–—~至]\s*(?:\d+:)?\d+:[0-5]\d)?[\]】）)]|(?:00|2[4-9]|[3-9]\d|\d+:[0-5]\d):[0-5]\d(?=\s))\s*/, '')
+        .replace(/[\[【（(](?:\d+:)?\d+:[0-5]\d(?:\s*[-–—~至]\s*(?:\d+:)?\d+:[0-5]\d)?[\]】）)]$/, '')
+        .replace(/\*\*([^*\n]+)\*\*/g, '$1').trim();
+    }
+    function minuteView(artifact) {
+      const questions = [], review = [];
+      for (const q of rows(artifact.open_questions)) {
+        if (q.question === '会议类型待确认' && q.context === '暂使用通用纪要。') continue;
+        const question = minuteLine(q.question);
+        const context = minuteLine(q.context);
+        if (q.review_only || /^(?:决策证据待核|待办证据待核|未明确确认的候选决策|手记中的疑问或待确认内容不能升格|原文含未确认或建议性表述)/.test(context)) {
+          review.push({ question, context: /证据待核/.test(context) ? '请核对原文。' : '尚未明确确认。' });
+        } else if (question) questions.push({ ...q, question, context });
+      }
+      const decisions = rows(artifact.decisions).map(d => ({ ...d, statement: minuteLine(d.statement) }));
+      const actions = rows(artifact.action_items).map(a => ({ ...a, task: minuteLine(a.task) }));
+      const key = s => s.replace(/[。.!！\s]+$/, '');
+      const alreadyListed = new Set([...review.map(q => q.question), ...decisions.map(d => d.statement), ...actions.map(a => a.task)].map(key));
+      const summaries = [...new Set(rows(artifact.executive_summary).map(minuteLine)
+        .filter(s => s && !alreadyListed.has(key(s))))];
+      return { summaries, decisions, actions, questions, review };
+    }
+    function shareSections(view) {
+      return [
+        ['会议要点', view.summaries],
+        ['决策', view.decisions.map(d => d.statement)],
+        ['行动项', view.actions.map(a => a.task + '（负责人：' + (a.owner || '待确认') + '；截止：' + (a.due_date || '待确认') + '）')],
+        ['未决问题', view.questions.map(q => q.context ? q.question + ' — ' + q.context : q.question)],
+      ].filter(([, values]) => values.length);
+    }
     function buildCleanOutputs(artifact) {
-      const summaries = rows(artifact?.executive_summary);
-      const decisions = rows(artifact?.decisions);
-      const actions = rows(artifact?.action_items);
-      const questions = rows(artifact?.open_questions);
+      const view = minuteView(artifact);
       const html = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#14171f;line-height:1.65;">`
-        + `<h2 style="margin:0 0 12px;font-size:17px;">会议纪要：${escHtml(artifact?.title || '未命名会议')}</h2>`
-        + `<h3 style="margin:12px 0 6px;font-size:14px;">一、核心摘要</h3>`
-        + (summaries.length ? `<ul style="margin:0 0 10px;padding-left:20px;">${summaries.map((s) => `<li>${escHtml(s)}</li>`).join('')}</ul>` : `<p style="color:#6b7280;">暂无</p>`)
-        + `<h3 style="margin:12px 0 6px;font-size:14px;">二、已确认决策</h3>`
-        + (decisions.length ? `<ul style="margin:0 0 10px;padding-left:20px;">${decisions.map((d) => `<li><strong>[已确认]</strong> ${escHtml(d.statement)}</li>`).join('')}</ul>` : `<p style="color:#6b7280;">暂无</p>`)
-        + `<h3 style="margin:12px 0 6px;font-size:14px;">三、行动事项（Todo）</h3>`
-        + (actions.length ? `<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:10px;"><thead><tr style="background:#f4f6fa;text-align:left;"><th style="padding:6px 9px;border:1px solid #e2e8f0;">事项</th><th style="padding:6px 9px;border:1px solid #e2e8f0;">负责人</th><th style="padding:6px 9px;border:1px solid #e2e8f0;">截止日期</th></tr></thead><tbody>${actions.map((a) => `<tr><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.task)}</td><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.owner || '待确认')}</td><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.due_date || '待确认')}</td></tr>`).join('')}</tbody></table></div>` : `<p style="color:#6b7280;">暂无</p>`)
-        + (questions.length ? `<h3 style="margin:12px 0 6px;font-size:14px;">四、未决问题</h3><ul style="margin:0;padding-left:20px;">${questions.map((q) => `<li>${escHtml(q.context ? `${q.question} — ${q.context}` : q.question)}</li>`).join('')}</ul>` : '')
-        + `</div>`;
+        + `<h2 style="margin:0 0 12px;font-size:17px;">${escHtml(artifact.title || '会议纪要')}</h2>`
+        + shareSections(view).map(([name, values]) => `<h3 style="margin:12px 0 6px;font-size:14px;">${name}</h3>`
+          + (name === '行动项' ? `<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:10px;"><thead><tr style="background:#f4f6fa;text-align:left;"><th style="padding:6px 9px;border:1px solid #e2e8f0;">事项</th><th style="padding:6px 9px;border:1px solid #e2e8f0;">负责人</th><th style="padding:6px 9px;border:1px solid #e2e8f0;">截止日期</th></tr></thead><tbody>${view.actions.map((a) => `<tr><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.task)}</td><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.owner || '待确认')}</td><td style="padding:6px 9px;border:1px solid #e2e8f0;">${escHtml(a.due_date || '待确认')}</td></tr>`).join('')}</tbody></table></div>`
+            : `<ul style="margin:0 0 10px;padding-left:20px;">${values.map(s => `<li>${escHtml(s)}</li>`).join('')}</ul>`)).join('')
+        + '</div>';
       return { html, plain: cleanMinutes(artifact) };
     }
     function cleanMinutes(artifact) {
-      const sections = [
-        ['摘要', rows(artifact.executive_summary)], ['决策', rows(artifact.decisions).map((item) => item.statement)],
-        ['行动项', rows(artifact.action_items).map((item) => item.task + '（负责人：' + (item.owner || '待确认') + '；截止：' + (item.due_date || '待确认') + '）')],
-        ['未决问题', rows(artifact.open_questions).map((item) => item.context ? item.question + ' — ' + item.context : item.question)],
-      ];
-      return [artifact.title, ...sections.filter(([, values]) => values.length).map(([name, values]) =>
+      return [artifact.title, ...shareSections(minuteView(artifact)).map(([name, values]) =>
         name + '\n' + values.map((value) => '• ' + value).join('\n'))].filter(Boolean).join('\n\n');
     }
     function download(content, title) {

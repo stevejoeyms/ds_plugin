@@ -108,6 +108,7 @@
         "required": ["question", "context"],
         "properties": {
           "question": { "type": "string", "minLength": 1 },
+          "review_only": { "type": "boolean" },
           "context": { "type": "string" },
           "evidence_timestamp": { "type": "string" }
         }
