@@ -23,17 +23,22 @@ DSH 桌面端会议助手插件：双轨录音（麦克风 + 系统声音回环�
 
 ### Testing Strategy
 - 原生：`recorder.ps1 -CompileOnly` + checkpoint/resampler/meter PS 测试
-- 宿主：`node --test native/*.test.js`（fake sidecar，无硬件依赖）
-- 真机闭环：播放已知测试音 → 录制 → 校验系统轨 RMS（见 changes 内验证记录）
+- 宿主：`node run-tests.mjs`（自动发现 `native/*.test.js`；多数用 fake sidecar，`recorder-roundtrip.test.js` 在 Windows 上跑真实 sidecar，可用 `MEETING_TEST_HARDWARE=0` 跳过）
+- 桌面浮窗：`node _tools/compile-capsule.mjs`（与随包选项一致的 csc 编译 + 离屏渲染各状态）
+- 界面：`_tools/harness`（假 RPC 渲染插件真实 React 代码，无头 Chrome 截图回归）
+- 真机闭环：播放已知语音 → 录制 → 转写 → 纪要（`_tools/e2e-service.mjs`），结束后删除测试录音
 
 ### Git Workflow
 - 插件以 tgz 发布（plugins/dsh-meeting-workspace-x.y.z.tgz），profile 经 pnpm file: 依赖安装
-- 语义化版本：行为新增 → minor/patch 递增（本次 0.2.8 → 0.2.9）
+- 语义化版本：行为新增 → minor/patch 递增（0.2.20 → 0.3.0：监听全部输出、Release 直链下载、悬浮窗与设置页重设计）
 
 ## Domain Context
-- "系统声音录不到"的头号根因：Windows 默认**通信**播放设备（蓝牙耳机通话模式）≠ 默认**控制台**播放设备；旧版只录 eConsole
+- "系统声音录不到"的根因：会议声音落在哪台播放设备上不可预测（通信设备 ≠ 控制台设备、开会才插的耳机、软件自选端点）。
+  0.3.0 起系统轨默认**监听全部播放输出并混为一条**，不再押注单台设备
 - WASAPI loopback 绑定的是"渲染端点"，选错端点 = 0 包 = 全静音填充
-- 企业机器常见虚拟声卡（ToDesk Virtual Audio 等）干扰设备选择
+- 空闲的渲染端点不产生任何数据包，"影子端点听别处的声音"的方案不成立（已证伪）
+- 本机（Windows 26300）进程级回环激活失败（0x80070057）；代码保留兼容入口并自动降级
+- 本机转写模型经 GitHub Release 分发（`stevejoeyms/dsh_package@asr-sensevoice-int8-v1`），模型站不可达时仍可下载
 
 ## Important Constraints
 - 录音必须用户显式确认；sidecar 不得在 start 命令前初始化 WASAPI

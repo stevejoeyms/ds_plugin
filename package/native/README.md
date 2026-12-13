@@ -5,7 +5,7 @@ The host owns the recorder; a browser neither opens capture devices nor controls
 ## Files and timeline
 
 - `microphone.wav`: default console microphone, shared-mode WASAPI capture.
-- `system-playback.wav`: default console render endpoint, WASAPI loopback (system playback, not application-isolated).
+- `system-playback.wav`: every active render endpoint captured by WASAPI loopback and summed onto one timeline (since 0.3.0; a pinned device limits it to that endpoint). It is system playback, not application-isolated.
 - `recorder-checkpoint.json`: relative file names, checkpoint status and reason, shared duration and segments, per-track target/source format, device switch count, whether the console and communications render endpoints differed, first-packet QPC skew, degraded flag, packet counters and padding/trimming counts. The marker `.recorder-lock` also reserves the directory against reuse.
 
 Each track locks its file format at the first successful open. That format is capped at **48 kHz / 2 channels** (encoding preserved) so a 7.1 32-bit endpoint cannot reach the 4 GiB RIFF ceiling inside a 90-minute meeting; capped 48 kHz/2ch/32-bit float is about 2.0 GB per track for 90 minutes. WASAPI QPC timestamps place packets on one monotonic active timeline (fallback placement and discontinuities are counted). Uncovered positions are written as format-correct silence, and overlapping positions are trimmed. Both tracks have the same active duration to within their sample rounding. Segment metadata maps active timeline offsets to relative wall-time offsets: paused time is removed from the WAVs. Both clients are stopped and reset during pause.
@@ -61,9 +61,9 @@ The recorder accepts device selection through environment variables (never argv)
 
 - `MEETING_RECORDER_MIC_DEVICE` — capture endpoint ID for the microphone track (empty = console default).
 - `MEETING_RECORDER_SYSTEM_DEVICE` — render endpoint ID for the system loopback track (empty = policy resolution).
-- `MEETING_RECORDER_SYSTEM_POLICY` — `default` (console render default) or `auto-comm` (communications render default, falls back to console on open failure).
+- `MEETING_RECORDER_SYSTEM_POLICY` — `default` follows every playback output. The historical `auto-comm` value is accepted and behaves like `default`; `process` tries process loopback first and falls back to following every output when the build does not support it (`warn RECORDER_PROCESS_UNSUPPORTED`).
 
-Resolution order per track: explicit pin > auto-comm (system only) > console default. A failed open of a pinned/policy endpoint retries once against the console default and emits `warn RECORDER_DEVICE_FALLBACK`; checkpoint metadata records `usedFallback`.
+Resolution order: microphone = explicit pin > console default. System = explicit pin > every playback output. A pinned endpoint that cannot be opened no longer silently degrades to one default device: the microphone falls back to the console default, the system track falls back to following every output, and both emit `warn RECORDER_DEVICE_FALLBACK`; checkpoint metadata records `usedFallback`.
 
 Additional modes (exit before any directory/lock handling):
 
@@ -73,3 +73,22 @@ Additional modes (exit before any directory/lock handling):
 During recording, a system track that receives zero packets (including silence packets) for 20 continuous seconds emits `warn RECORDER_SYSTEM_SILENT`; any received packet resets the watchdog. Silence packets alone never trigger it — only a dead/wrong endpoint does.
 
 Device names appear only in the explicit `devices` inventory line; capture stdout remains protocol-only.
+
+## Following every playback output (0.3.0)
+
+Without a pinned system device the recorder no longer bets on one render endpoint. `OutputFollow` opens a loopback capture on **every active render endpoint** (up to 8, ordered console default → communications default → the rest), resamples each to the first endpoint's format and aligns them on the WASAPI QPC timeline into the single `system-playback.wav`. Whichever output a meeting app picks — or a headset plugged in mid-call — is therefore recorded.
+
+- **Trail**: the mix commits up to 120 ms behind wall time so a slower endpoint lands before its range is written. `stop` and `pause` flush the remainder; nothing said in the last moment is lost.
+- **Hot-swap**: endpoint notifications re-scan the set; a lost endpoint is retried with backoff while the others keep going.
+- **Pinned device**: opens strictly. If it cannot be opened, the recorder switches to following every output and emits `warn RECORDER_DEVICE_FALLBACK` instead of silently recording only the console default.
+- **Process loopback**: kept as a compatibility mode for the stored `process` policy. Where `ActivateAudioInterfaceAsync(PROCESS_LOOPBACK)` is unavailable (verified on Windows 26300: `0x80070057`) the recorder follows every output and emits `warn RECORDER_PROCESS_UNSUPPORTED`; the recording never fails over it.
+- **Silence watchdog**: a single endpoint without audio sessions is normal while following outputs and no longer raises `RECORDER_SYSTEM_ENDPOINT_UNUSED`. Only "every followed endpoint delivered silence for 20 s" warns (`RECORDER_SYSTEM_SILENT`).
+- **Checkpoint metadata**: the system track carries `"captureMode":"all-outputs"` and `outputs:[{…,"resampled":…}]`. The extra is a bare field list — `Wave.Metadata` adds the surrounding braces.
+- **Probe**: `recorder.ps1 -Probe` follows the same endpoints, and the `probe-open` event reports `sysFollow:true` with `sysFollowedNames`, so a passing test means the recording will hear the same devices.
+
+`PlayTone` converts the tone in input chunks and carries the remainder, so it is correct for any endpoint mix format: the output frame count only equals the input count when both share a rate.
+
+```powershell
+# real sidecar round trip on Windows (start → stop → finalize); MEETING_TEST_HARDWARE=0 skips it
+node --test package/native/recorder-roundtrip.test.js
+```
