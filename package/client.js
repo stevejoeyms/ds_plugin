@@ -581,9 +581,8 @@ window.__ModuleLoader__.load({
       const critDisk = hasDisk && freeMb < 150;
       const sysDegraded = tel.sysState && tel.sysState !== 'ok';
       const micDegraded = tel.micState && tel.micState !== 'ok';
-      // While following every output a quiet meeting is normal (tel.sysFollow), so the
-      // pinned-device silence chip must not appear there; the native side no longer
-      // warns either. The chip flags the meter itself for a pinned device.
+      // The banner carries a concise warning in either mode and auto-clears on sound.
+      // Keep the meter chip pinned-only to avoid repeating it in orb/notes surfaces.
       const sysSilent = active && tel.sysFollow === false && Number.isFinite(Number(tel.sysRms)) && Number(tel.sysRms) < SILENCE_RMS
         && Number(meeting.recordingElapsedMs) > 25000;
       return h('span', { className: 'mw-telemetry' },

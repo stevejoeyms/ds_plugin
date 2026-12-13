@@ -71,42 +71,45 @@
 - **WHEN** 已保存策略为 process 且当前系统支持进程级回环
 - **THEN** 系统轨 SHALL 按既有进程级语义采集，元数据保持 `processPid / processName / mode:"process"`
 
-### Requirement: 系统静音主动告警（仅指定设备）
-三条系统静音告警 SHALL 只在「仅指定设备」模式下触发。监听全部输出时会议静默是正常状态、
-没有"录错设备"可提示，SHALL NOT 因静音或无数据产生任何系统告警。遥测 SHALL 携带
-`sysFollow` 字段，客户端用其区分模式（电平表旁的静音徽标同样只在指定设备时出现）。
-「仅指定设备」时 MUST 区分以下互斥状态并给出短句告警：
+### Requirement: 系统静音主动告警
+系统声音轨 MUST 区分互斥静音状态并给出短句、单行、可操作告警；无可听声音连续 20 s 时提示，声音恢复后 MUST 自动解除，MUST NOT 要求手动关闭。监听全部输出与指定设备模式都 SHALL 提示；监听全部输出时使用横幅。告警解除后 MUST 复位看门狗，允许再次触发。录音 MUST 继续不中断。遥测 SHALL 携带 sysFollow，电平表旁静音徽标仅指定设备模式显示。
 
 | 状态 | 判据 | 编码 |
 |---|---|---|
-| 端点无数据 | 连续 20 s 包数不增长 | `RECORDER_SYSTEM_NO_PACKETS` |
-| 端点只交付静音包 | 包数增长但 20 s 内非静音帧数为 0 | `RECORDER_SYSTEM_SILENT` |
-| 端点没有音频会话 | 采集端点上活跃会话数为 0 且持续 20 s | `RECORDER_SYSTEM_ENDPOINT_UNUSED` |
-| 安静但正常 | 至少出现 1 个非静音帧 | 不告警 |
+| 无数据 | 连续 20 s 包数不增长 | RECORDER_SYSTEM_NO_PACKETS |
+| 只交付静音包 | 包数增长但 20 s 内非静音帧数为 0 | RECORDER_SYSTEM_SILENT |
+| 指定端点无会话 | 仅指定设备模式，端点会话数为 0 且持续 20 s | RECORDER_SYSTEM_ENDPOINT_UNUSED |
+| 安静但正常 | 已出现过非静音帧 | 不告警 |
 
-包流存在 MUST NOT 被视为端点健康的充分条件。录音 MUST 继续而不中断。
+包流存在 MUST NOT 被视为健康的充分条件；只交付静音包时仍须告警。
+
+#### Scenario: 会议静默时提示但不打断
+- **WHEN** 监听全部输出时所有端点连续 20 s 没有输出音频
+- **THEN** 会中 SHALL 显示短句告警，录音 SHALL 继续不中断
+
+#### Scenario: 声音恢复后自动解除
+- **WHEN** 系统静音告警存在且系统重新有声音
+- **THEN** 告警 SHALL 自动消失并复位看门狗；MUST NOT 需要手动关闭
+
+#### Scenario: 再次静默可再次提示
+- **WHEN** 告警解除后系统再次连续 20 s 无声
+- **THEN** SHALL 再次显示短句告警
 
 #### Scenario: 录错设备被及时发现（仅指定设备）
 - **WHEN** 指定的端点 20 s 无包，麦克风轨正常
-- **THEN** 会中 SHALL 出现 `RECORDER_SYSTEM_NO_PACKETS` 指引，录音 SHALL 继续而不中断
+- **THEN** 会中 SHALL 显示 RECORDER_SYSTEM_NO_PACKETS，录音 SHALL 继续不中断
 
-#### Scenario: 端点只交付静音包（仅指定设备）
-- **WHEN** 指定的端点持续交付静音包且 20 s 内非静音帧数为 0
-- **THEN** MUST 触发 `RECORDER_SYSTEM_SILENT` 并说明"已连上但读不到声音"，
-  MUST NOT 因"包仍在增长"而视为正常
+#### Scenario: 指定设备连续静音
+- **WHEN** 指定端点连续 20 s 只交付静音包
+- **THEN** MUST 触发 RECORDER_SYSTEM_SILENT 并说明端点已连上但读不到声音
 
-#### Scenario: 监听全部输出时会议静默
-- **WHEN** 监听全部输出时所有端点连续 20 s 没有任何输出音频（没人说话、没放声音）
-- **THEN** SHALL NOT 触发任何系统静音告警，录音 SHALL 继续而不中断
+#### Scenario: 指定端点无会话
+- **WHEN** 仅指定设备模式下端点连续 20 s 没有活跃音频会话
+- **THEN** SHALL 触发 RECORDER_SYSTEM_ENDPOINT_UNUSED，建议改回「自动」
 
-#### Scenario: 监听全部输出时部分端点没有会话
-- **WHEN** 其中一台被监听端点连续 20 s 没有活跃音频会话，其余端点正常出声
-- **THEN** SHALL NOT 触发 `RECORDER_SYSTEM_ENDPOINT_UNUSED`
-
-#### Scenario: 安静但正常的端点（仅指定设备）
-- **WHEN** 指定的端点持续交付静音包，但 20 s 内出现过非静音帧
-- **THEN** SHALL NOT 触发任何系统静音告警
-
+#### Scenario: 安静但正常
+- **WHEN** 端点曾出现过非静音帧
+- **THEN** SHALL NOT 触发 SILENT 类告警
 ### Requirement: 设备电平测试
 宿主 SHALL 提供 RPC `audio_test`，按传入（草稿）设备选择打开与真实录音**相同的端点集合**，
 采集有界时长（默认 4 s，钳制 0.5–15 s）的真实 RMS 电平；测试 SHALL NOT 写入任何文件、SHALL NOT 占用 .recorder-lock。

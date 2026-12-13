@@ -574,6 +574,11 @@ function sidecar(child, onHeartbeat, options = {}) {
         if (value && typeof value === 'object') {
           state.events.push(value);
           if (state.events.length > 20) state.events.shift();
+          if (value.type === 'system-sound-resumed') {
+            state.warnings = state.warnings.filter(item => item.code !== 'RECORDER_SYSTEM_NO_PACKETS' &&
+              item.code !== 'RECORDER_SYSTEM_SILENT' && item.code !== 'RECORDER_SYSTEM_ENDPOINT_UNUSED');
+            state.events = state.events.filter(event => !['system-no-packets', 'system-silent', 'endpoint-unused'].includes(event.type));
+          }
           // Structured events become user-facing warnings; the native side also prints a
           // "warn RECORDER_*" line, so the duplicate check keeps the banner single-source.
           const eventCode = { 'endpoint-mismatch': 'RECORDER_ENDPOINT_MISMATCH',

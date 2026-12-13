@@ -69,38 +69,44 @@
 - **THEN** 结果 SHALL 携带 open.micFallback / open.sysFallback / open.commEndpointDiffers，客户端 SHALL 明示提示
 
 ### Requirement: 系统静音主动告警
-系统声音轨 MUST 区分四种互斥状态并给出对应告警：
+系统声音轨 MUST 区分互斥静音状态并给出短句、单行、可操作告警；无可听声音连续 20 s 时提示，声音恢复后 MUST 自动解除，MUST NOT 要求手动关闭。监听全部输出与指定设备模式都 SHALL 提示；监听全部输出时使用横幅。告警解除后 MUST 复位看门狗，允许再次触发。录音 MUST 继续不中断。遥测 SHALL 携带 sysFollow，电平表旁静音徽标仅指定设备模式显示。
 
 | 状态 | 判据 | 编码 |
 |---|---|---|
-| 端点无数据 | 连续 20 s 包数不增长 | `RECORDER_SYSTEM_NO_PACKETS` |
-| 端点只交付静音包 | 包数增长但 20 s 内非静音帧数为 0 | `RECORDER_SYSTEM_SILENT` |
-| 端点没有音频会话 | 采集端点上活跃会话数为 0 且持续 20 s | `RECORDER_SYSTEM_ENDPOINT_UNUSED` |
-| 安静但正常 | 至少出现 1 个非静音帧 | 不告警 |
+| 无数据 | 连续 20 s 包数不增长 | RECORDER_SYSTEM_NO_PACKETS |
+| 只交付静音包 | 包数增长但 20 s 内非静音帧数为 0 | RECORDER_SYSTEM_SILENT |
+| 指定端点无会话 | 仅指定设备模式，端点会话数为 0 且持续 20 s | RECORDER_SYSTEM_ENDPOINT_UNUSED |
+| 安静但正常 | 已出现过非静音帧 | 不告警 |
 
-包流存在 MUST NOT 被视为端点健康的充分条件：只交付静音包的端点（端点选错、被独占/原始模式占用）
-必须告警。会中 SHALL 在电平表旁显示对应徽标；录音 MUST 继续而不中断。
+包流存在 MUST NOT 被视为健康的充分条件；只交付静音包时仍须告警。
 
-#### Scenario: 录错设备被及时发现
-- **WHEN** 系统声音轨因端点选错而 20 s 无包，麦克风轨正常
-- **THEN** 会中横幅 SHALL 出现 `RECORDER_SYSTEM_NO_PACKETS` 指引（切换策略/手动指定/测试），录音 SHALL 继续而不中断
+#### Scenario: 会议静默时提示但不打断
+- **WHEN** 监听全部输出时所有端点连续 20 s 没有输出音频
+- **THEN** 会中 SHALL 显示短句告警，录音 SHALL 继续不中断
 
-#### Scenario: 端点只交付静音包
-- **WHEN** 采集端点持续交付静音包且 20 s 内非静音帧数为 0
-- **THEN** MUST 触发 `RECORDER_SYSTEM_SILENT` 并说明"端点已连上但读不到声音"，
-  MUST NOT 因"包仍在增长"而视为正常
+#### Scenario: 声音恢复后自动解除
+- **WHEN** 系统静音告警存在且系统重新有声音
+- **THEN** 告警 SHALL 自动消失并复位看门狗；MUST NOT 需要手动关闭
 
-#### Scenario: 端点没有被任何程序使用
-- **WHEN** 采集端点上连续 20 s 没有任何活跃音频会话且策略非 process
-- **THEN** MUST 触发 `RECORDER_SYSTEM_ENDPOINT_UNUSED`，并建议切换到会议软件实际使用的输出设备
+#### Scenario: 再次静默可再次提示
+- **WHEN** 告警解除后系统再次连续 20 s 无声
+- **THEN** SHALL 再次显示短句告警
 
-#### Scenario: 进程模式下不因会话数为零误报
-- **WHEN** 策略为 process 且 sysSessionCount=0 但有非静音数据包
-- **THEN** SHALL NOT 触发 `RECORDER_SYSTEM_ENDPOINT_UNUSED`（进程回环不提供会话枚举）
+#### Scenario: 录错设备被及时发现（仅指定设备）
+- **WHEN** 指定的端点 20 s 无包，麦克风轨正常
+- **THEN** 会中 SHALL 显示 RECORDER_SYSTEM_NO_PACKETS，录音 SHALL 继续不中断
 
-#### Scenario: 安静但正常的端点
-- **WHEN** 系统端点持续交付静音包，但 20 s 内出现过非静音帧（房间安静/无人说话）
-- **THEN** SHALL NOT 触发任何系统静音告警
+#### Scenario: 指定设备连续静音
+- **WHEN** 指定端点连续 20 s 只交付静音包
+- **THEN** MUST 触发 RECORDER_SYSTEM_SILENT 并说明端点已连上但读不到声音
+
+#### Scenario: 指定端点无会话
+- **WHEN** 仅指定设备模式下端点连续 20 s 没有活跃音频会话
+- **THEN** SHALL 触发 RECORDER_SYSTEM_ENDPOINT_UNUSED，建议改回「自动」
+
+#### Scenario: 安静但正常
+- **WHEN** 端点曾出现过非静音帧
+- **THEN** SHALL NOT 触发 SILENT 类告警
 
 ### Requirement: 设备配置持久化与校验
 settings SHALL 新增 micDeviceId、systemDeviceId（WASAPI 端点 ID 格式严格校验，空串=跟随默认）与 systemCapturePolicy（default|auto-comm|process）。非法值 SHALL 被拒绝并返回用户可读错误。
@@ -203,7 +209,6 @@ MUST NOT 再提供两轨合测的入口。每个测试按钮 MUST 只呈现所�
 #### Scenario: 端点无会话时给出明确指引
 - **WHEN** 测试结束时采集端点上活跃会话数为 0 且未测到声音
 - **THEN** 结果条 SHALL 提示该端点当前没有程序在播放，并建议改用「跟随通信设备」
-
 ### Requirement: 进程级采集可复盘
 录音元数据 MUST 记录系统轨实际使用的采集模式与目标进程信息。
 

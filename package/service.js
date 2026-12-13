@@ -65,7 +65,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         void store.change(id, r => {
           if (['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(r.status)) {
             r.status = evt.status;
-            if (warnings.length) r.warning = warnings.join(' ');
+            r.warning = warnings.join(' ') || undefined;
           }
         }).then(notifyPin, notifyPin);
       }
@@ -99,7 +99,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
       } else if (health) {
         // A single degraded track still records: surface it without sounding like a failure.
         const warnings = liveWarnings(health);
-        if (warnings.length) { view.warning = warnings.join(' '); view.recordingHealth = 'degraded'; }
+        view.warning = warnings.join(' ') || undefined;
+        view.recordingHealth = warnings.length ? 'degraded' : undefined;
       }
     }
     if (row.status === 'transcribing' && row.asrCheckpoint && Number.isFinite(row.asrCheckpoint.next)) {
