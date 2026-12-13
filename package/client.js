@@ -581,9 +581,10 @@ window.__ModuleLoader__.load({
       const critDisk = hasDisk && freeMb < 150;
       const sysDegraded = tel.sysState && tel.sysState !== 'ok';
       const micDegraded = tel.micState && tel.micState !== 'ok';
-      // The native watchdog raises RECORDER_SYSTEM_SILENT after ~20 s without packets;
-      // the warning banner carries the guidance, here we flag the meter itself.
-      const sysSilent = active && Number.isFinite(Number(tel.sysRms)) && Number(tel.sysRms) < SILENCE_RMS
+      // While following every output a quiet meeting is normal (tel.sysFollow), so the
+      // pinned-device silence chip must not appear there; the native side no longer
+      // warns either. The chip flags the meter itself for a pinned device.
+      const sysSilent = active && tel.sysFollow === false && Number.isFinite(Number(tel.sysRms)) && Number(tel.sysRms) < SILENCE_RMS
         && Number(meeting.recordingElapsedMs) > 25000;
       return h('span', { className: 'mw-telemetry' },
         h(VolMeter, { active, paused, level: tel.micRms, label: '麦', track: 'mic' }),
@@ -592,7 +593,7 @@ window.__ModuleLoader__.load({
           className: 'mw-disk-badge' + (critDisk ? ' is-crit' : ' is-warn'),
           title: '可用磁盘空间',
         }, freeMb >= 1024 ? (freeMb / 1024).toFixed(1) + ' GB' : Math.round(freeMb) + ' MB'),
-        sysSilent && h('span', { className: 'mw-chip warn', title: '系统声音持续静音：可能录不到对方声音，请到设置 → 录音设备排查' }, '系统无声'),
+        sysSilent && h('span', { className: 'mw-chip warn', title: '指定设备持续静音：请确认会议声音正从该设备播出，或改回「自动」' }, '系统无声'),
         (micDegraded || sysDegraded) && h('span', { className: 'mw-chip warn', title: '单轨采集降级' },
           sysDegraded ? '扬声降级' : '麦克降级'));
     }

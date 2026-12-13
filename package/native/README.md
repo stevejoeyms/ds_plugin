@@ -82,7 +82,7 @@ Without a pinned system device the recorder no longer bets on one render endpoin
 - **Hot-swap**: endpoint notifications re-scan the set; a lost endpoint is retried with backoff while the others keep going.
 - **Pinned device**: opens strictly. If it cannot be opened, the recorder switches to following every output and emits `warn RECORDER_DEVICE_FALLBACK` instead of silently recording only the console default.
 - **Process loopback**: kept as a compatibility mode for the stored `process` policy. Where `ActivateAudioInterfaceAsync(PROCESS_LOOPBACK)` is unavailable (verified on Windows 26300: `0x80070057`) the recorder follows every output and emits `warn RECORDER_PROCESS_UNSUPPORTED`; the recording never fails over it.
-- **Silence watchdog**: a single endpoint without audio sessions is normal while following outputs and no longer raises `RECORDER_SYSTEM_ENDPOINT_UNUSED`. Only "every followed endpoint delivered silence for 20 s" warns (`RECORDER_SYSTEM_SILENT`).
+- **Silence watchdog**: a quiet meeting is normal while following outputs, so none of the three system silence warnings may fire — there is no wrong device left to detect. They now apply only to a single pinned device; telemetry carries `sysFollow` so clients can tell the modes apart.
 - **Checkpoint metadata**: the system track carries `"captureMode":"all-outputs"` and `outputs:[{…,"resampled":…}]`. The extra is a bare field list — `Wave.Metadata` adds the surrounding braces.
 - **Probe**: `recorder.ps1 -Probe` follows the same endpoints, and the `probe-open` event reports `sysFollow:true` with `sysFollowedNames`, so a passing test means the recording will hear the same devices.
 

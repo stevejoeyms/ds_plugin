@@ -2262,7 +2262,8 @@ namespace MeetingWorkspace {
                 Console.WriteLine("telemetry {\"ms\":" + Ms(cursor) + ",\"micRms\":" + micRms.ToString("F4", CultureInfo.InvariantCulture) +
                     ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) + ",\"diskFreeMb\":" + freeMb +
                     ",\"riffPct\":" + riffPct.ToString("F2", CultureInfo.InvariantCulture) +
-                    ",\"micState\":\"" + mic.TelemetryState() + "\",\"sysState\":\"" + playback.TelemetryState() + "\"}");
+                    ",\"micState\":\"" + mic.TelemetryState() + "\",\"sysState\":\"" + playback.TelemetryState() +
+                    "\",\"sysFollow\":" + (playback is OutputFollow ? "true" : "false") + "}");
             };
             Action disk = () => {
                 long bytes = Math.Max(micWave.Bytes, playbackWave.Bytes);
@@ -2364,38 +2365,39 @@ namespace MeetingWorkspace {
                     // While paused the committed cursor is unchanged, but the loop is responsive.
                     heartbeat();
                     telemetry();
-                    // The system track must show *some* life within 20 s of continuous recording.
-                    // A loopback endpoint that never delivers a packet means we are listening to
-                    // the wrong device (call audio plays on another endpoint).
+                    // Silence liveness: while following every output a quiet meeting is normal —
+                    // there is no "wrong device" left to detect, so none of the three system
+                    // silence warnings may fire. They exist only for a single pinned endpoint,
+                    // where 20 s without sound really does mean the wrong or dead device.
                     if (running) {
-                        // Four mutually exclusive system-track states. Packet count alone is
-                        // NOT liveness: a wrong/contended endpoint can deliver only silent
-                        // packets forever, which used to look perfectly healthy.
                         long sysPackets = playbackWave.Packets;
                         if (sysPackets != sysLastPackets) { sysLastPackets = sysPackets; sysNoPacketsSince = 0; }
                         else if (sysNoPacketsSince == 0) { sysNoPacketsSince = now; }
                         long silentSystemFrames = playbackWave.SilentFrames;
                         if (silentSystemFrames != sysLastSilentFrames) { sysLastSilentFrames = silentSystemFrames; sysSilentSince = 0; }
                         else if (sysSilentSince == 0) { sysSilentSince = now; }
-                        if (!sysSilentWarned && sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 20 * TicksPerSecond) {
-                            sysSilentWarned = true;
-                            Console.WriteLine("warn RECORDER_SYSTEM_NO_PACKETS system playback track received no data for 20 seconds");
-                            Console.WriteLine("event {\"type\":\"system-no-packets\",\"track\":\"system\"}");
-                        } else if (!sysSilentWarned && sysSilentSince != 0 && now - sysSilentSince >= 20 * TicksPerSecond &&
-                            playback.OnlySilence && sysPackets > 100) {
-                            sysSilentWarned = true;
-                            Console.WriteLine("warn RECORDER_SYSTEM_SILENT system playback endpoint only delivered silent packets for 20 seconds");
-                            Console.WriteLine("event {\"type\":\"system-silent\",\"track\":\"system\"}");
-                        } else if (!sysSilentWarned && !(playback is OutputFollow) && sysNoSessionSince != 0 &&
-                            now - sysNoSessionSince >= 20 * TicksPerSecond && playback.SessionCount == 0 && playback.OnlySilence) {
-                            // Only meaningful for a single pinned endpoint: with every output followed
-                            // there is no "wrong device" left to switch away from.
-                            sysSilentWarned = true;
-                            Console.WriteLine("warn RECORDER_SYSTEM_ENDPOINT_UNUSED no application is playing on the captured system endpoint");
-                            Console.WriteLine("event {\"type\":\"endpoint-unused\",\"track\":\"system\"}");
-                        }
                         if (playback.SessionCount > 0) sysNoSessionSince = 0;
                         else if (sysNoSessionSince == 0 && sysPackets > 0) sysNoSessionSince = now;
+                        if (!(playback is OutputFollow) && !sysSilentWarned) {
+                            // Three mutually exclusive pinned-endpoint states. Packet count alone
+                            // is NOT liveness: a wrong/contended endpoint can deliver only silent
+                            // packets forever, which used to look perfectly healthy.
+                            if (sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 20 * TicksPerSecond) {
+                                sysSilentWarned = true;
+                                Console.WriteLine("warn RECORDER_SYSTEM_NO_PACKETS pinned playback endpoint delivered no data for 20 seconds");
+                                Console.WriteLine("event {\"type\":\"system-no-packets\",\"track\":\"system\"}");
+                            } else if (sysSilentSince != 0 && now - sysSilentSince >= 20 * TicksPerSecond &&
+                                playback.OnlySilence && sysPackets > 100) {
+                                sysSilentWarned = true;
+                                Console.WriteLine("warn RECORDER_SYSTEM_SILENT pinned playback endpoint delivered only silent packets for 20 seconds");
+                                Console.WriteLine("event {\"type\":\"system-silent\",\"track\":\"system\"}");
+                            } else if (sysNoSessionSince != 0 && now - sysNoSessionSince >= 20 * TicksPerSecond &&
+                                playback.SessionCount == 0 && playback.OnlySilence) {
+                                sysSilentWarned = true;
+                                Console.WriteLine("warn RECORDER_SYSTEM_ENDPOINT_UNUSED no application is playing on the pinned system endpoint");
+                                Console.WriteLine("event {\"type\":\"endpoint-unused\",\"track\":\"system\"}");
+                            }
+                        }
                     }
                     // 2.3.2: a large first-packet offset means the endpoint clock is not the host clock.
                     if (running && !skewChecked) {
