@@ -230,7 +230,7 @@ test('generateMinutes rejects promptly when stream iterator ignores AbortSignal'
   assert.ok(Date.now() - started < 1000);
 });
 
-test('buildWorkflow blocks out-of-bounds timestamps, tentative decisions, and bad evidence leaking into executive_summary', async () => {
+test('buildWorkflow blocks out-of-bounds timestamps, model-labelled tentative decisions, and bad evidence leaking into executive_summary', async () => {
   const res = await buildWorkflow({
     meetingId: 'm-rfact',
     transcript: '[00:01] 甲：建议发布，仍在讨论。',
@@ -242,8 +242,8 @@ test('buildWorkflow blocks out-of-bounds timestamps, tentative decisions, and ba
       executive_summary: [],
       decisions: [
         { statement: '决定发布', status: '已确认', evidence_timestamp: '98:00', evidence_quote: '建议发布' },
-        { statement: '确定发布', status: '已确认', evidence_timestamp: '00:01', evidence_quote: '建议发布' },
-        { statement: '正式立项', status: '已确认', evidence_timestamp: '00:01', evidence_quote: '甲：建议发布，仍在讨论。' },
+        { statement: '确定发布', status: '提议', evidence_timestamp: '00:01', evidence_quote: '建议发布' },
+        { statement: '正式立项', status: '未确认', evidence_timestamp: '00:01', evidence_quote: '甲：建议发布，仍在讨论。' },
       ],
       action_items: [
         { task: '同步进展', owner: '待确认', due_date: '待确认', evidence_timestamp: '00:01', evidence_quote: '仍在讨论' },

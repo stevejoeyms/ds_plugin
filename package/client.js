@@ -77,14 +77,7 @@ window.__ModuleLoader__.load({
       pausing: '正在暂停…', paused: '已暂停', resuming: '正在恢复…', stopping: '正在停止并保存…' };
     const SCENES = { 'meeting-minutes': '通用纪要', 'meeting-requirements-review': '需求评审',
       'meeting-client-discovery': '客户访谈', 'meeting-project-sync': '项目同步', 'meeting-tech-design': '技术方案' };
-    const DEFAULT_TEMPLATES = [
-      { id: 'meeting-minutes', name: '通用纪要', builtin: true, isDefaultFallback: true, trigger: '通用会议与无法归类的讨论（默认兜底）', prompt: '按核心摘要、已确认决策、行动项与未决问题结构化输出。' },
-      { id: 'meeting-requirements-review', name: '需求评审', builtin: true, isDefaultFallback: false, trigger: 'PRD/BRD 评审、口径对齐与范围变更', prompt: '重点提取已确认业务口径、BRD 差异候选与 UAT 验证点。' },
-      { id: 'meeting-client-discovery', name: '客户访谈', builtin: true, isDefaultFallback: false, trigger: '客户需求调研、痛点访谈与反馈同步', prompt: '重点区分客户原声诉求、已承诺事项与待内部评估项。' },
-      { id: 'meeting-project-sync', name: '项目同步', builtin: true, isDefaultFallback: false, trigger: '项目周会、里程碑对齐与风险同步', prompt: '重点提取交付节点变更、跨团队阻塞风险与跟进人。' },
-      { id: 'meeting-tech-design', name: '技术方案', builtin: true, isDefaultFallback: false, trigger: '架构评审、接口设计与技术选型', prompt: '重点提取技术选型结论、架构约束与兼容边界。' },
-    ];
-    const resolvedTemplates = (settings) => Array.isArray(settings?.templates) && settings.templates.length ? settings.templates : DEFAULT_TEMPLATES;
+    const resolvedTemplates = settings => Array.isArray(settings?.templates) ? settings.templates : [];
     const resolvedPeople = (settings) => Array.isArray(settings?.keyPeople) ? settings.keyPeople : [];
     const STAMP = /^\s*(?:\[((?:\d+:)?\d+:[0-5]\d)(?:\s*[-–—]\s*(?:\d+:)?\d+:[0-5]\d)?\]|((?:\d+:)?\d+:[0-5]\d)(?=\s))/;
     const processing = (status) => ['queued', 'transcribing', 'summarizing'].includes(status);
@@ -1917,6 +1910,7 @@ window.__ModuleLoader__.load({
                       }, artifact?.template_name || SCENES[artifact?.scene_type] || '通用纪要', h(Icon, { name: 'chevronDown', size: 12 }))),
                     regenOpen && h('div', { ref: regenRef, className: 'mw-pop-menu', role: 'menu', 'aria-label': '切换纪要模板' },
                       h('div', { className: 'mw-pop-title' }, '切换模板重新生成'),
+                      button('自动识别', { role:'menuitem', onClick: () => retry({templateId:'',templateSource:'auto'}) }),
                       templateList.map((tpl) => button(tpl.name + (tpl.isDefaultFallback ? '（默认）' : ''), {
                         key: tpl.id, role: 'menuitem',
                         onClick: () => retry({ templateId: tpl.id, templateName: tpl.name, templateSource: 'manual' }),
@@ -2673,11 +2667,11 @@ window.__ModuleLoader__.load({
       function saveTplForm() {
         if (!tplModal) return;
         const name = tplModal.name.trim(), trigger = tplModal.trigger.trim(), prompt = tplModal.prompt.trim();
-        if (!name || !trigger) return;
+        if (!name || !prompt) return;
         let nextTemplates;
         if (!tplModal.id) {
           nextTemplates = [...templates, { id: 'custom-' + Date.now(), name, builtin: false, isDefaultFallback: false,
-            trigger, prompt: prompt || '按结构化纪要输出，并严格遵守事实防幻觉规则。' }];
+            trigger, prompt }];
         } else {
           nextTemplates = templates.map((t) => t.id === tplModal.id ? { ...t, name, trigger, prompt } : t);
         }
@@ -2686,7 +2680,7 @@ window.__ModuleLoader__.load({
         save({ templates: nextTemplates }, { partial: true });
       }
       function resetTpl(id) {
-        const def = DEFAULT_TEMPLATES.find((t) => t.id === id);
+        const def = config.defaultTemplates?.find((t) => t.id === id);
         if (!def) return;
         const nextTemplates = templates.map((t) => t.id === id ? { ...def } : t);
         update({ templates: nextTemplates });
@@ -2849,6 +2843,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'mw-val-bar ' + (glossaryCheck.ok ? 'ok' : 'err') },
                   h('span', null, glossaryCheck.ok ? (glossaryCheck.count ? `语法校验通过（${glossaryCheck.count} 条映射）` : '当前为空（使用默认 contracts/glossary.txt）') : glossaryCheck.error)))),
             stab === 'templates' && h('div', null,
+              h('p', { className:'mw-muted' }, '模型自动从五种标准场景中选择。自定义或修改后的提示词仅在纪要页手动选择时使用。'),
               templates.map((t) => h('section', { key: t.id, className: 'mw-card mw-row mw-tpl-card' },
                 h('div', null,
                   h('div', { className: 'mw-tpl-head' },
@@ -2893,13 +2888,13 @@ window.__ModuleLoader__.load({
               h('div', { className: 'mw-modal-box' },
                 h('strong', null, tplModal.id ? '编辑纪要模板' : '新建自定义纪要模板'),
                 h('label', null, '模板名称', h('input', { value: tplModal.name, onChange: (e) => setTplModal({ ...tplModal, name: e.currentTarget.value }) })),
-                h('label', null, '适用触发描述', h('input', { value: tplModal.trigger, onChange: (e) => setTplModal({ ...tplModal, trigger: e.currentTarget.value }) })),
-                h('label', null, '总结提示词', h('textarea', { rows: 4, value: tplModal.prompt, onChange: (e) => setTplModal({ ...tplModal, prompt: e.currentTarget.value }) })),
+                h('label', null, '适用场景（方便自己选择）', h('input', { value: tplModal.trigger, onChange: (e) => setTplModal({ ...tplModal, trigger: e.currentTarget.value }) })),
+                h('label', null, '希望纪要重点写什么', h('textarea', { placeholder:'例如，先写客户遇到的问题，再区分已承诺事项和待评估需求。', rows: 4, value: tplModal.prompt, onChange: (e) => setTplModal({ ...tplModal, prompt: e.currentTarget.value }) })),
                 h('div', { className: 'mw-modal-actions' },
                   tplModal.id && tplModal.builtin && button('恢复默认', { onClick: () => resetTpl(tplModal.id) }),
                   tplModal.id && !tplModal.builtin && button('删除', { className: 'mw-danger', onClick: () => deleteTpl(tplModal.id) }),
                   button('取消', { onClick: () => setTplModal(null) }),
-                  button('保存模板', { className: 'mw-accent', disabled: !tplModal.name.trim() || !tplModal.trigger.trim(), onClick: saveTplForm })))))))));
+                  button('保存模板', { className: 'mw-accent', disabled: !tplModal.name.trim() || !tplModal.prompt.trim(), onClick: saveTplForm })))))))));
     }
 
     function escHtml(value) {

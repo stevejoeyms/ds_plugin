@@ -72,10 +72,10 @@ test('legacy minutes keep original objects and business clock times, hide intern
   assert.deepEqual(old, original);
 });
 
-test('negated, tentative, ambiguous and fabricated quotes cannot be promoted by aliases', async () => {
+test('aliases preserve the model’s unconfirmed status and reject ambiguous JSON', async () => {
   for (const line of ['建议最终决定先开放两家门店。', '未决定先开放两家门店。', '决定先开放两家门店？', '建议决定先开放两家门店。决定先开放两家门店。']) {
     const result = await generate({ title: '试点', summary: '讨论范围', decisions: [
-      { statement: '开放门店', status: 'confirmed', evidenceTimestamp: '00:01', evidenceQuote: '决定先开放两家门店' },
+      { statement: '开放门店', status: '未确认', evidenceTimestamp: '00:01', evidenceQuote: '决定先开放两家门店' },
     ] }, '[00:01] ' + line);
     assert.deepEqual(result.decisions, [], line);
   }
@@ -83,43 +83,37 @@ test('negated, tentative, ambiguous and fabricated quotes cannot be promoted by 
   await assert.rejects(generate('# 纪要\n决定上线。'), { code: 'ERR_SCHEMA_VIOLATION' });
 });
 
-test('an assignment must not inherit a neighbouring owner or survive a negated quote', async () => {
+test('model owns decisions and dates, even with cancellation or words like 建议 in evidence', async () => {
+  const quote = '讨论建议后决定取消旧计划。';
+  const task = 'A.J. 接手回归，赶在下一次封板前给结果。';
   const result = await generate({
-    title: '门店试点', summary: '14:30 对齐进展', action_items: [
-      { task: '回归', owner: '林青', evidence_quote: '负责回归', evidence_timestamp: '00:01' },
-      { task: '核对数据', owner: '林青', due_date: '12月18日', evidence_quote: '请核对数据', evidence_timestamp: '00:01' },
+    title:'版本', date:'本月最后一个工作日', summary:'14:30 对齐',
+    decisions:[{statement:'取消旧计划',status:'已确认',evidence_timestamp:'00:01',evidence_quote:quote}],
+    action_items:[
+      {task:'回归',owner:'A.J.',due_date:'下一次封板前',evidence_timestamp:'00:15',evidence_quote:task},
+      {task:'复盘',owner:' ',due_date:null,evidence_timestamp:'00:32',evidence_quote:'安排复盘'},
     ],
-  }, '[00:01] 林青不负责回归。林青负责补丁，最晚12月18日提交。请核对数据。');
-  assert.equal(result.action_items.length, 1);
-  assert.equal(result.action_items[0].owner, '待确认');
-  assert.equal(result.action_items[0].due_date, '待确认');
-  assert.match(buildCleanOutputs(result).plain, /14:30 对齐进展/);
+  }, '[00:01] '+quote+'\n[00:15] '+task+'\n[00:32] 安排复盘。');
+  assert.equal(result.date,'本月最后一个工作日');
+  assert.equal(result.decisions[0].statement,'取消旧计划');
+  assert.deepEqual(result.action_items.map(a=>[a.owner,a.due_date]),[['A.J.','下一次封板前'],['待确认','待确认']]);
+  assert.match(buildCleanOutputs(result).plain,/14:30/);
 });
 
-test('retain explicit self-assignments and verbatim relative deadlines only', async () => {
-  for (const [quote, owner, date, expectedOwner, expectedDate] of [
-    ['我是小王，我负责修复重复退款的问题，周四下午5点之前提交测试结果。','小王','周四下午5点之前','小王','周四下午5点之前'],
-    ['我是小林，周五中午之前，我会把常见问题整理好，发给门店。','小林','周五中午','小林','周五中午'],
-    ['我是小林，下周五之前小王负责提交。','小林','周五','待确认','待确认'],
-    ['我是小林，我争取周五之前提交。','小林','周五之前','待确认','待确认'],
-    ['我是小林，我会整理文档，周五开会。','小林','周五','小林','待确认'],
-  ]) {
-    const result = await generate({title:'试点',summary:'试点',action_items:[{task:'准备',owner,due_date:date,evidence_quote:quote,evidence_timestamp:'00:01'}]},'[00:01] '+quote);
-    assert.equal(result.action_items[0].owner,expectedOwner,quote);
-    assert.equal(result.action_items[0].due_date,expectedDate,quote);
+test('auto follows the model, unknown scene falls back, and long meetings keep the initial focus', async () => {
+  const prompts=[];
+  const model = scene_type => JSON.stringify({scene_type,summary:'确定试点范围'});
+  const result = await buildWorkflow({meetingId:'long',transcript:transcript.repeat(220),generate:async ({prompt})=>{
+    prompts.push(prompt);
+    return model(prompts.length===1?'meeting-client-discovery':'meeting-requirements-review');
+  }});
+  assert.ok(prompts.length>1);
+  assert.match(prompts[0],/meeting-tech-design/);
+  for (const prompt of prompts.slice(1)) {
+    assert.match(prompt,/客户访谈/);
+    assert.doesNotMatch(prompt,/meeting-tech-design/);
   }
-});
-
-test('an unresolved date does not veto the agreed scope or justify a guessed date', async () => {
-  for (const [suffix, statement, accepted] of [
-    ['具体日期还没有定','上海两家门店试点',1],
-    ['具体日期还没有定','周一上海两家门店试点',0],
-    ['具体日期还没有定','12月18日试点',0],
-    ['但被否决','上海两家门店试点',0],
-    ['范围还没有定','上海两家门店试点',0],
-  ]) {
-    const quote='今天决定在上海两家门店试点，全国上线暂缓，'+suffix+'。';
-    const result=await generate({title:'试点',summary:'试点',decisions:[{statement,status:'已确认',evidence_timestamp:'00:30',evidence_quote:quote}]},'[00:30] '+quote);
-    assert.equal(result.decisions.length,accepted,quote);
-  }
+  assert.equal(result.artifact.template_name,'客户访谈');
+  assert.equal(result.artifact.template_source,'auto');
+  assert.equal((await generate({summary:'试点',scene_type:'unknown'})).template_id,'meeting-minutes');
 });

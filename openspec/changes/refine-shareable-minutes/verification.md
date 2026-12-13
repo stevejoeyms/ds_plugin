@@ -24,3 +24,5 @@
 • 周末由谁值班？ — 值班人选尚未确定，留待下次会议讨论。
 
 自动回归：node run-tests.mjs 共 58 项，57 通过，1 个 Windows 设备项跳过。node --test package/native/meeting-minutes.test.js 覆盖上述边界和格式变体。
+
+0.3.3 使用 model-led-minutes 的判定边界。以上 0.3.2 验证仅作基线，语义规则已移除。

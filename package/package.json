@@ -1,6 +1,6 @@
 {
   "name": "dsh-meeting-workspace",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "录制会议或导入录音，在本机转写。允许发送转写后，可用模型整理纪要和待办。",
   "type": "module",
   "engines": {

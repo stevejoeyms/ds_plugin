@@ -9,7 +9,7 @@ import { createRecorder, recoverRecording, listAudioDevices, probeAudioDevices, 
 import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-errors.js';
 import { createTeamsMonitor } from './teams-monitor.js';
 import { transcribeTracks, generateMinutes, listEngineOptions, normalizeExternalAsrUrl, resolveExternalAsrProtocol, testExternalAsr } from './host-engine.js';
-import { buildWorkflow } from './workflow.js';
+import { buildWorkflow, defaultTemplates } from './workflow.js';
 
 const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'', externalAsrProtocol:'auto', micDeviceId:'', systemDeviceId:'', systemCapturePolicy:'default' });
 // WASAPI endpoint ids look like {0.0.0.00000000}.{guid}; keep validation strict but tolerant of case.
@@ -78,6 +78,9 @@ export function createMeetingService(ctx,root,life,deps={}) {
   life.addEventListener('abort', () => teams.dispose?.(), { once:true });
   const readSettings = async () => {
     const s = { ...defaults, ...await store.readSettings() };
+    const saved = Array.isArray(s.templates) ? s.templates : [];
+    s.templates = [...defaultTemplates.map(t => ({...t, ...saved.find(x => x.id === t.id), builtin:true, isDefaultFallback:t.isDefaultFallback})),
+      ...saved.filter(t => !defaultTemplates.some(d => d.id === t.id)).map(t => ({...t,builtin:false,isDefaultFallback:false}))];
     if (!s.externalAsrProtocol) s.externalAsrProtocol = 'auto';
     return s;
   };
@@ -198,6 +201,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
           return { id: t.id.trim(), name: t.name.trim(), builtin: Boolean(t.builtin), isDefaultFallback: Boolean(t.isDefaultFallback), trigger: trigger.trim(), prompt: prompt.trim() };
         });
       }
+      if (new Set(config.templates.map(t => t.id)).size !== config.templates.length) throw userError('模板 ID 重复。');
       if (!['auto','openai-transcriptions','openai-chat-audio'].includes(config.externalAsrProtocol)) {
         throw userError('外部 ASR 协议模式无效。');
       }
@@ -245,7 +249,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
         currentJob?.abort(userError('处理设置已变更，请按新设置重试。'));
       }
     }
-    return {settings:config,...available};
+    return {settings:config,defaultTemplates,...available};
   }
 
   async function run(id) {
@@ -282,20 +286,21 @@ export function createMeetingService(ctx,root,life,deps={}) {
         return;
       }
       row = await store.change(id, r => { r.status = 'summarizing'; r.error = ''; delete r.summaryPendingReason; });
-      const tpl = config.templates.find(t => t.id === row.templateId);
+      const tpl = row.templateId ? config.templates.find(t => t.id === row.templateId) : undefined;
+      if (row.templateId && !tpl) throw userError('已选模板不存在，请切换到自动识别或其他模板。');
       const route = createHash('sha256').update(JSON.stringify([
         config.summaryProvider,
         config.summaryModel,
         row.transcript,
         row.notes ?? [],
-        row.templateId ?? '',
+        'model-led-v1', tpl?.id, tpl?.name,
         tpl?.prompt ?? '',
         config.glossaryText ?? '',
         config.keyPeople ?? [],
       ])).digest('hex');
       const result = await buildWorkflow({
         transcript: row.transcript, meetingId: id, notes: row.notes,
-        userSpeakerMap: row.userSpeakerMap, templateId: row.templateId, templateName: row.templateName, templateSource: row.templateSource,
+        userSpeakerMap: row.userSpeakerMap, templateId: tpl?.id, templateName: tpl?.name, templateSource: tpl ? 'manual' : 'auto',
         templatePrompt: tpl?.prompt,
         keyPeople: config.keyPeople,
         glossaryText: config.glossaryText,
@@ -508,7 +513,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
       if (id===currentId) throw userError('该会议正在处理。');
       await store.change(id,r=>{
         if (!['failed','ready'].includes(r.status) || (!r.transcript && !r.tracks?.length)) throw userError('没有可重试的会议素材。');
-        if (typeof payload.templateId === 'string') r.templateId = payload.templateId.trim() || undefined;
+        if (payload.templateSource === 'auto') delete r.templateId;
+        else if (typeof payload.templateId === 'string') r.templateId = payload.templateId.trim() || undefined;
         if (typeof payload.templateName === 'string') r.templateName = payload.templateName.trim() || undefined;
         if (['auto','manual'].includes(payload.templateSource)) r.templateSource = payload.templateSource;
         if (payload.userSpeakerMap && typeof payload.userSpeakerMap === 'object' && !Array.isArray(payload.userSpeakerMap)) r.userSpeakerMap = payload.userSpeakerMap;
