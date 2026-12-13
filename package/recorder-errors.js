@@ -8,6 +8,7 @@ export const RECORDER_MESSAGES = Object.freeze({
   RECORDER_DEVICE_LOST: '音频设备持续不可用，已安全停止并保存当前已录制内容。',
   RECORDER_DEVICE_DEGRADED: '音频设备暂时不可用，正在用静音填充时间轴；其余音轨仍在正常录制。',
   RECORDER_DISK_LOW: '磁盘剩余空间偏低（不足 150 MiB 时将自动暂停录音以保护已录内容），请尽快释放空间。',
+  RECORDER_DISK_AUTO_PAUSED: '磁盘剩余空间不足 150 MiB，已自动暂停录音以保护已录内容。',
   RECORDER_ENDPOINT_MISMATCH: '当前只录制指定的那台播放设备：对方声音若从别的设备播出，录音里不会有。',
   RECORDER_DEVICE_FALLBACK: '指定的播放设备不可用，已自动改为监听全部播放输出。',
   RECORDER_SYSTEM_SILENT: '系统声音已约 20 秒无声：请确认会议正在播放、系统未静音。',
@@ -20,7 +21,7 @@ export const RECORDER_MESSAGES = Object.freeze({
   RECORDER_TIMESTAMP_DRIFT: '音频时间戳回退比例偏高，个别片段可能有轻微卡顿，录音已继续。',
   RECORDER_SERVICE_UNAVAILABLE: 'Windows 音频服务（Audiosrv）未运行，请重启音频服务后重试。',
   RECORDER_DISK_FULL: '本机磁盘空间不足，已安全停止并保存当前已录制内容。',
-  RECORDER_RIFF_LIMIT: '单场录音接近 WAV 格式 4 GiB 上限，已自动封存当前录音。',
+  RECORDER_RIFF_LIMIT: '单段录音接近 4 GiB 上限，请注意分段或及时结束。',
   RECORDER_CHECKPOINT_LOCKED: '录音检查点文件被其他程序（如同步盘或安全软件）持续锁定，请避开同步目录。',
   RECORDER_HEARTBEAT_STALE: '录音已失去健康确认，可能已中断。请结束并恢复已落盘片段；正式会议请立即使用备用录制。',
   RECORDER_NO_TRACKS: '未采集到有效音频帧，请检查设备权限与磁盘状态。',
@@ -42,6 +43,7 @@ const CODE = /^RECORDER_[A-Z_]+$/;
 export const USER_WARNING_CODES = Object.freeze([
   'RECORDER_DEVICE_DEGRADED',
   'RECORDER_DISK_LOW',
+  'RECORDER_DISK_AUTO_PAUSED',
   'RECORDER_ENDPOINT_MISMATCH',
   'RECORDER_DEVICE_FALLBACK',
   'RECORDER_SYSTEM_SILENT',
@@ -50,8 +52,6 @@ export const USER_WARNING_CODES = Object.freeze([
   'RECORDER_PROCESS_UNSUPPORTED',
   'RECORDER_TONE_ENDPOINT_MISMATCH',
   'RECORDER_RIFF_LIMIT',
-  'RECORDER_TIMESTAMP_SKEW',
-  'RECORDER_TIMESTAMP_DRIFT',
 ]);
 
 export function isRecorderCode(code) {

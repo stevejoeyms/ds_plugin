@@ -261,17 +261,54 @@ async function transcribeExternalChunk(cfg, wavBuffer, signal) {
   return requestExternalAsr(cfg, wavBuffer, signal, 60000);
 }
 
+async function withTimeout(promise, ms, label, signal) {
+  if (!Number.isFinite(ms) || ms <= 0) return promise;
+  let timer, onAbort;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(Error(label + '超时。'), { code: 'ERR_LLM_TIMEOUT', retryable: true })), ms);
+  });
+  const abortPromise = signal
+    ? new Promise((_, reject) => {
+        if (signal.aborted) reject(signal.reason ?? Error('已取消'));
+        else {
+          onAbort = () => reject(signal.reason ?? Error('已取消'));
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      })
+    : null;
+  try {
+    return await Promise.race([promise, timeoutPromise, ...(abortPromise ? [abortPromise] : [])]);
+  } finally {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export async function listEngineOptions(ctx) {
   const speech = ctx.get('speechToText');
   const asrProviders = (speech?.listProviders?.() ?? speech?.snapshot?.()?.providers ?? [])
     .filter(p => nonempty(p.id) && nonempty(p.location))
     .map(p => ({ id: p.id, label: p.name ?? p.label ?? p.id, location: p.location }));
   const llm = ctx.get('llm');
-  const lists = await Promise.all((llm?.listProviders?.() ?? []).filter(p => nonempty(p.id)).map(async p => {
-    const models = await llm.listModels(p.id);
-    return models.filter(m => nonempty(m.id)).map(m => ({ provider: p.id, model: m.id, label: m.name ?? m.label ?? m.id }));
+  const providers = (llm?.listProviders?.() ?? []).filter(p => nonempty(p.id));
+  const settled = await Promise.allSettled(providers.map(async p => {
+    const models = await withTimeout(Promise.resolve(llm.listModels(p.id)), 4000, '读取模型列表');
+    if (!Array.isArray(models)) throw Error('模型目录格式无效。');
+    const pLabel = p.name ?? p.label ?? p.id;
+    return models.filter(m => nonempty(m?.id)).map(m => ({
+      provider: p.id,
+      model: m.id,
+      label: '[' + pLabel + '] ' + (m.name ?? m.label ?? m.id),
+    }));
   }));
-  return { asrProviders, models: lists.flat() };
+  const models = [];
+  const providerErrors = [];
+  settled.forEach((res, idx) => {
+    const p = providers[idx];
+    if (res.status === 'fulfilled') models.push(...res.value);
+    else providerErrors.push({ provider: p.id, label: p.name ?? p.label ?? p.id, message: '无法读取模型列表（请检查网络或授权）。' });
+  });
+  return { asrProviders, models, ...(providerErrors.length ? { providerErrors } : {}) };
 }
 
 function requireSpeechProvider(info, id, allowAudioUpload) {
@@ -449,36 +486,152 @@ export async function transcribeTracks(ctx, { tracks, settings, checkpoint, save
   }
 }
 
-export async function generateMinutes(ctx,{system,prompt},signal,settings) {
-  if (settings?.allowTranscriptUpload !== true) throw Error('未明确允许上传转写文本，无法生成纪要。');
-  const route = { provider: settings.summaryProvider, model: settings.summaryModel };
-  if (!nonempty(route.provider) || !nonempty(route.model)) throw Error('请在会议设置中选择固定纪要模型。');
-  signal.throwIfAborted();
-  const llm = ctx.get('llm');
-  if (!llm) throw Error('DSH 纪要模型服务不可用。');
-  const info = await llm.resolveModelInfo(route.provider, route.model, signal);
-  signal.throwIfAborted();
-  const window = info.context?.contextWindow ?? 16384;
-  // JSON minutes need room for reasoning plus the object; a small cap truncates mid-output.
-  const maxTokens = Math.min(info.defaultMaxTokens ?? 8192, 8192, Math.floor(window/2));
-  if (Buffer.byteLength(system+prompt) + maxTokens + 512 > window) throw Error('选定模型上下文不足，请缩短输入。');
-  const output = new Map(); let finished = false;
-  for await (const chunk of llm.stream({...route,system,messages:[{role:'user',content:[{type:'text',text:prompt}]}],purpose:'meeting-summary',tools:[],maxTokens,signal})) {
-    signal.throwIfAborted();
-    if (chunk.type === 'tool-call-delta' || (chunk.type === 'block-end' && chunk.block.type === 'tool-call')) throw Error('拒绝纪要模型工具调用。');
-    if (chunk.type === 'text-delta') output.set(chunk.index,(output.get(chunk.index) ?? '') + chunk.text);
-    if (chunk.type === 'block-end' && chunk.block.type === 'text') output.set(chunk.index,chunk.block.text);
-    if (chunk.type === 'finish') {
-      const { kind, failure } = chunk.reason;
-      if (kind !== 'stop' || failure) {
-        const tag = failure?.code ?? kind;
-        const safeTag = typeof tag === 'string' && /^[a-z0-9_./-]{1,80}$/i.test(tag) ? tag : 'unknown';
-        throw Error('纪要模型未正常完成（' + safeTag + '）。请检查选定模型的授权、网络和输出额度。');
-      }
-      finished = true;
-    }
+export function estimateTokens(text) {
+  const value = typeof text === 'string' ? text : '';
+  let ascii = 0, nonAscii = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) <= 0x7f) ascii++;
+    else nonAscii++;
   }
-  const text = [...output.entries()].sort(([a],[b])=>a-b).map(([,v])=>v).join('\n').trim();
-  if (!finished || !text) throw Error('纪要模型未返回完整文本。');
-  return text;
+  return Math.ceil(ascii * 0.35 + nonAscii * 1.3) + 16;
+}
+
+function pickLowestReasoningEffort(info) {
+  const efforts = info?.reasoning?.efforts;
+  if (!Array.isArray(efforts) || !efforts.length) return undefined;
+  for (const candidate of ['off', 'minimal', 'low']) {
+    if (efforts.includes(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function mapLlmFailure(rawTag, kind) {
+  const tag = typeof rawTag === 'string' && /^[a-z0-9_./-]{1,80}$/i.test(rawTag) ? rawTag : (kind || 'unknown');
+  const upper = tag.toUpperCase();
+  if (/(AUTH|CREDENTIAL|SIGN_IN|UNAUTHORIZED|401|403)/.test(upper)) {
+    return { message: '纪要模型授权无效或已过期（' + tag + '），请在 DSH 模型设置中重新登录或检查密钥。', code: 'ERR_LLM_AUTH', retryable: false };
+  }
+  if (/(QUOTA|INSUFFICIENT|402)/.test(upper)) {
+    return { message: '纪要模型额度不足（' + tag + '），请检查当前订阅或账户余额。', code: 'ERR_LLM_QUOTA', retryable: false };
+  }
+  if (/(RATE_LIMIT|429|TOO_MANY)/.test(upper)) {
+    return { message: '纪要模型触发限流（' + tag + '），请稍后重试。', code: 'ERR_LLM_RATE_LIMIT', retryable: true };
+  }
+  if (/(UNKNOWN_MODEL|INVALID_CONFIG|MODEL_NOT_FOUND|404)/.test(upper)) {
+    return { message: '选定的纪要模型当前不可用（' + tag + '），请在设置中重新选择模型。', code: 'ERR_LLM_MODEL', retryable: false };
+  }
+  if (kind === 'max-tokens' || /MAX_TOKENS|LENGTH/.test(upper)) {
+    return { message: '纪要模型输出达到长度上限（' + tag + '），将尝试自动缩小分段后重试。', code: 'ERR_LLM_MAX_TOKENS', retryable: false };
+  }
+  if (/(TIMEOUT|TRANSPORT|NETWORK|ECONN|ETIMEDOUT|502|503|504)/.test(upper)) {
+    return { message: '纪要模型连接或响应超时（' + tag + '），请检查网络后重试。', code: 'ERR_LLM_TRANSPORT', retryable: true };
+  }
+  return { message: '纪要模型未正常完成（' + tag + '）。请检查选定模型的授权、网络和输出额度。', code: 'ERR_LLM_FAILED', retryable: false };
+}
+
+export async function generateMinutes(ctx, { system, prompt }, signal, settings, timeouts = {}) {
+  if (settings?.allowTranscriptUpload !== true) throw Object.assign(Error('未明确允许上传转写文本，无法生成纪要。'), { code: 'ERR_UPLOAD_DISABLED' });
+  const route = { provider: settings.summaryProvider, model: settings.summaryModel };
+  if (!nonempty(route.provider) || !nonempty(route.model)) throw Object.assign(Error('请在会议设置中选择固定纪要模型。'), { code: 'ERR_MODEL_UNCONFIGURED' });
+  signal?.throwIfAborted?.();
+  const llm = ctx.get('llm');
+  if (!llm) throw Object.assign(Error('DSH 纪要模型服务不可用。'), { code: 'ERR_LLM_UNAVAILABLE' });
+  const resolveMs = timeouts.resolveMs ?? 15000;
+  const firstTokenMs = timeouts.firstTokenMs ?? 45000;
+  const idleMs = timeouts.idleMs ?? 45000;
+  const totalMs = timeouts.totalMs ?? 180000;
+  const info = await withTimeout(llm.resolveModelInfo(route.provider, route.model, signal), resolveMs, '读取模型信息', signal);
+  signal?.throwIfAborted?.();
+  const window = Number.isFinite(info?.context?.contextWindow) && info.context.contextWindow > 0 ? info.context.contextWindow : 16384;
+  const maxTokens = Math.max(512, Math.min(info?.defaultMaxTokens ?? 16384, 16384, Math.floor(window * 0.45)));
+  const sysTokens = estimateTokens(system);
+  const promptTokens = estimateTokens(prompt);
+  if (sysTokens + promptTokens + maxTokens + 256 > window) {
+    const availablePromptTokens = Math.max(512, window - maxTokens - sysTokens - 256);
+    throw Object.assign(Error('选定模型上下文不足，请缩短输入。'), { code: 'ERR_CONTEXT_OVERFLOW', availablePromptTokens });
+  }
+  const reasoningEffort = pickLowestReasoningEffort(info);
+  const runOnce = async () => {
+    const attemptController = new AbortController();
+    const attemptSignal = signal ? AbortSignal.any([signal, attemptController.signal]) : attemptController.signal;
+    const output = new Map();
+    let finished = false, sawText = false;
+    let totalTimer, idleTimer, abortReject, onAttemptAbort;
+    const abortPromise = new Promise((_, reject) => { abortReject = reject; });
+    onAttemptAbort = () => abortReject(attemptSignal.reason ?? Error('纪要模型响应超时。'));
+    if (attemptSignal.aborted) onAttemptAbort();
+    else attemptSignal.addEventListener('abort', onAttemptAbort, { once: true });
+    const resetIdle = (ms) => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => attemptController.abort(Object.assign(Error('纪要模型响应超时。'), { code: 'ERR_LLM_TIMEOUT', retryable: !sawText })), ms);
+    };
+    totalTimer = setTimeout(() => attemptController.abort(Object.assign(Error('纪要生成总耗时超限。'), { code: 'ERR_LLM_TIMEOUT', retryable: !sawText })), totalMs);
+    resetIdle(firstTokenMs);
+    let iter;
+    try {
+      const req = {
+        ...route,
+        system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        purpose: 'meeting-summary',
+        maxTokens,
+        signal: attemptSignal,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+      };
+      iter = llm.stream(req)[Symbol.asyncIterator]();
+      while (true) {
+        const step = await Promise.race([iter.next(), abortPromise]);
+        if (step.done) break;
+        const chunk = step.value;
+        attemptSignal.throwIfAborted();
+        resetIdle(idleMs);
+        if (chunk.type === 'tool-call-delta' || (chunk.type === 'block-start' && chunk.block?.type === 'tool-call') || (chunk.type === 'block-end' && chunk.block?.type === 'tool-call')) {
+          throw Object.assign(Error('拒绝纪要模型工具调用。'), { code: 'ERR_LLM_TOOL_CALL', retryable: false });
+        }
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+          if (chunk.text.length > 0) sawText = true;
+          output.set(chunk.index ?? 0, (output.get(chunk.index ?? 0) ?? '') + chunk.text);
+        }
+        if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string' && chunk.block.text.length > 0) {
+          sawText = true;
+          output.set(chunk.index ?? 0, chunk.block.text);
+        }
+        if (chunk.type === 'finish') {
+          const { kind, failure } = chunk.reason ?? {};
+          if (kind !== 'stop' || failure) {
+            const mapped = mapLlmFailure(failure?.code ?? kind, kind);
+            throw Object.assign(Error(mapped.message), { code: mapped.code, retryable: mapped.retryable && !sawText });
+          }
+          finished = true;
+        }
+      }
+      const text = [...output.entries()].sort(([a], [b]) => a - b).map(([, v]) => v).join('').trim();
+      if (!finished || !text) {
+        throw Object.assign(Error('纪要模型未返回完整文本。'), { code: 'ERR_LLM_EMPTY', retryable: !sawText });
+      }
+      return text;
+    } catch (err) {
+      if (attemptSignal.aborted && !signal?.aborted && attemptController.signal.reason) {
+        const reason = attemptController.signal.reason;
+        if (typeof reason === 'object' && reason !== null && sawText) reason.retryable = false;
+        throw reason;
+      }
+      throw err;
+    } finally {
+      clearTimeout(totalTimer);
+      clearTimeout(idleTimer);
+      attemptSignal.removeEventListener('abort', onAttemptAbort);
+      try { void iter?.return?.().catch?.(() => {}); } catch {}
+    }
+  };
+  try {
+    return await runOnce();
+  } catch (err) {
+    if (!signal?.aborted && err?.retryable) {
+      await new Promise((r) => setTimeout(r, 600));
+      signal?.throwIfAborted?.();
+      return await runOnce();
+    }
+    throw err;
+  }
 }

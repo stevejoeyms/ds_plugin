@@ -214,7 +214,7 @@ namespace MeetingWorkspace.Native
         private readonly string placeFile;
         private Mode mode = Mode.Capsule;
         private Prompt prompt;
-        private string sessionId, meetingId, draftMeeting, status = "idle", warning = "", lastError = "";
+        private string sessionId, meetingId, draftMeeting, status = "idle", recordingHealth = "idle", warning = "", lastError = "";
         private double seq = -1, elapsed, snapshotAt, micDb, sysDb, diskMb = -1;
         private bool ready, forceClosing, frozen = true, lastRemotePad, editorActive, imeNative, imeRouted;
         private long imeSettlesAt;
@@ -271,6 +271,7 @@ namespace MeetingWorkspace.Native
             if (!ready && IsVisible && hwnd != IntPtr.Zero && Native.IsWindowVisible(hwnd))
             {
                 Clamp(false);
+                Touched();
                 ready = Wire.Send(new { v = 1, type = "ready" });
                 if (!ready) ForceClose();
             }
@@ -310,9 +311,11 @@ namespace MeetingWorkspace.Native
             seq = order;
             meetingId = nextMeeting;
             status = phase;
+            recordingHealth = Wire.Text(frame, "recordingHealth");
+            if (String.IsNullOrEmpty(recordingHealth)) recordingHealth = frozen ? "stale" : "healthy";
             elapsed = Math.Max(0, Math.Min(Wire.Number(Wire.Get(frame, "elapsedMs"), 0), 1e12));
             snapshotAt = clock.ElapsedMilliseconds;
-            frozen = !Object.Equals(Wire.Get(frame, "clockFrozen"), false) || status != "recording";
+            frozen = !Object.Equals(Wire.Get(frame, "clockFrozen"), false) || status != "recording" || recordingHealth == "stale" || recordingHealth == "failed";
             warning = Shorten(Wire.Text(frame, "warning"), 320);
             var telemetry = Wire.Get(frame, "telemetry") as Dictionary<string, object>;
             micDb = Wire.Number(Wire.Get(telemetry, "micDb"), -100);
@@ -330,10 +333,10 @@ namespace MeetingWorkspace.Native
         private static string Shorten(string value, int max)
         { return value == null ? "" : (value.Length <= max ? value : value.Substring(0, max) + "…"); }
         private bool Dirty { get { return editor.Text.Length != 0 || imeNative || imeRouted; } }
-        private bool CanNote { get { return meetingId != null && (status == "recording" || status == "paused" || status == "pausing" || status == "resuming"); } }
+        private bool CanNote { get { return meetingId != null && (status == "recording" || status == "paused" || status == "pausing" || status == "resuming") && (draftMeeting == null || draftMeeting == meetingId); } }
         private bool CanPause { get { return meetingId != null && (status == "recording" || status == "paused") && !(status == "recording" && frozen); } }
         private bool CanStop { get { return meetingId != null && (CanPause || status == "recording" || status == "pausing" || status == "resuming" || IsFault); } }
-        private bool IsFault { get { return status == "error" || status == "failed" || status == "stale"; } }
+        private bool IsFault { get { return status == "error" || status == "failed" || status == "stale" || recordingHealth == "stale" || recordingHealth == "failed"; } }
 
         private static string SanitizeNoteText(string raw)
         {
@@ -497,6 +500,7 @@ namespace MeetingWorkspace.Native
             if (e.Key != Key.Escape || imeNative || imeRouted) return;
             if (prompt != Prompt.None) { CancelPrompt(); e.Handled = true; }
             else if (mode == Mode.Pad) { SetMode(Mode.Capsule); e.Handled = true; }
+            else if (mode == Mode.Capsule) { dismissedNotice = NoticeText(); SetMode(Mode.Orb); e.Handled = true; }
         }
     }
 }

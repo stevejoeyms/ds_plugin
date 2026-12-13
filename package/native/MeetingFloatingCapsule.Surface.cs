@@ -237,7 +237,7 @@ namespace MeetingWorkspace.Native
             SetAccessibleName(capPanel, "录音操作"); root.Children.Add(capPanel);
             // Hovering keeps the bar open, exactly like the in-app overlay.
             capPanel.MouseEnter += delegate { pointerInside = true; };
-            capPanel.MouseLeave += delegate { pointerInside = false; };
+            capPanel.MouseLeave += delegate { pointerInside = false; Touched(); };
         }
 
         private Rectangle[] Meter(Panel parent, string title)
@@ -308,7 +308,7 @@ namespace MeetingWorkspace.Native
             { imeRouted = false; }), true);
             editor.TextChanged += delegate
             {
-                if (editor.Text.Length > 0 && (draftMeeting == null || (draftMeeting != meetingId && pending == null))) draftMeeting = meetingId;
+                if (editor.Text.Length > 0 && draftMeeting == null && pending == null) draftMeeting = meetingId;
                 else if (editor.Text.Length == 0 && pending == null) draftMeeting = null;
                 UpdateEditor();
             };
@@ -406,7 +406,7 @@ namespace MeetingWorkspace.Native
             Visible(capStatus, capStatus.Text.Length != 0); Visible(capClock, active && status != "starting");
             Visible(capDot, active || capStatus.Text.Length != 0);
             Visible(capMeters, active && status != "starting"); Visible(padMeters, active && status != "starting");
-            Visible(diskBadge, diskMb >= 0 && diskMb < 500);
+            Visible(diskBadge, diskMb >= 0 && diskMb < 150);
             diskText.Text = diskMb < 1024 ? Math.Max(0, diskMb).ToString("0", CultureInfo.InvariantCulture) + " MB" : (diskMb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
             diskBadge.Background = diskMb < 150 ? RedTint : diskMb < 500 ? AmberTint : Wash;
             diskBadge.BorderBrush = diskMb < 150 ? RedLine : diskMb < 500 ? AmberLine : Faint;
@@ -432,10 +432,11 @@ namespace MeetingWorkspace.Native
             UpdateClock();
             // A new notice opens the bar once so it is actually seen; folding it by hand keeps
             // that notice from opening it again.
-            if (msg.Length != 0 && msg != seenNotice)
+            string noticeScoped = msg.Length != 0 ? (meetingId ?? "idle") + ":" + msg : "";
+            if (noticeScoped.Length != 0 && noticeScoped != seenNotice)
             {
-                seenNotice = msg;
-                if (mode == Mode.Orb && msg != dismissedNotice) SetMode(Mode.Capsule);
+                seenNotice = noticeScoped;
+                if (mode == Mode.Orb && noticeScoped != dismissedNotice) SetMode(Mode.Capsule);
                 return; // SetMode re-ran this method with the new layout
             }
             QueueClamp();
@@ -446,9 +447,9 @@ namespace MeetingWorkspace.Native
             if (send == null || editorHint == null) return;
             bool old = draftMeeting != null && draftMeeting != meetingId;
             if (editorPlaceholder != null) Visible(editorPlaceholder, editor.Text.Length == 0);
-            send.IsEnabled = CanNote && pending == null && !String.IsNullOrWhiteSpace(editor.Text);
-            editor.IsReadOnly = !CanNote || (pending != null && pending.Action == "note");
-            editorHint.Text = old ? "草稿来自上一场会议 · 可编辑或清空后保存" : pending != null && pending.Action == "note" ? "正在保存 · 等待回执" :
+            send.IsEnabled = !old && CanNote && pending == null && !String.IsNullOrWhiteSpace(editor.Text);
+            editor.IsReadOnly = (!old && !CanNote) || (pending != null && pending.Action == "note");
+            editorHint.Text = old ? "草稿来自上一场会议 · 清空内容后可记新笔记" : pending != null && pending.Action == "note" ? "正在保存 · 等待回执" :
                 !CanNote ? "本场手记暂不可保存" : "Enter 保存 · Shift+Enter 换行";
             if (editorWasActive != editorActive && editorBorder != null)
             {
@@ -467,9 +468,9 @@ namespace MeetingWorkspace.Native
         {
             bool fault = IsFault || lastError.Length != 0;
             bool timing = meetingId != null && status != "starting";
-            // orb → timer pill → error disc. "timer-live" breathes; a paused or transitioning
-            // recording shows the same pill with a still dot.
-            string visual = fault ? "alert" : !timing ? "mic" : status == "recording" ? "timer-live" : "timer";
+            // orb → timer pill → error disc. "timer-live" breathes only when healthy and recording;
+            // a paused, transitioning, or frozen/stale recording shows the still pill or alert.
+            string visual = fault ? "alert" : !timing ? "mic" : (status == "recording" && !frozen) ? "timer-live" : "timer";
             if (orbVisual != visual)
             {
                 orbVisual = visual;

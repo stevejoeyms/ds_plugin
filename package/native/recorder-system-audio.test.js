@@ -115,3 +115,12 @@ test('process mode telemetry with sysSessionCount=0 does not trigger ENDPOINT_UN
   assert.ok(!codes.includes('RECORDER_SYSTEM_ENDPOINT_UNUSED'),
     'process mode with flowing packets must not trigger endpoint-unused warning');
 });
+
+
+test('disk auto-pause has distinct warning code and non-actionable clock skew stays out of user warnings', () => {
+  assert.ok(USER_WARNING_CODES.includes('RECORDER_DISK_AUTO_PAUSED'));
+  assert.ok(!USER_WARNING_CODES.includes('RECORDER_TIMESTAMP_SKEW'));
+  assert.ok(!USER_WARNING_CODES.includes('RECORDER_TIMESTAMP_DRIFT'));
+  assert.ok(RECORDER_MESSAGES.RECORDER_DISK_AUTO_PAUSED.includes('已自动暂停'));
+  assert.ok(!RECORDER_MESSAGES.RECORDER_RIFF_LIMIT.includes('已自动封存'));
+});

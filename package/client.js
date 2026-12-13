@@ -255,6 +255,9 @@ window.__ModuleLoader__.load({
 
     // The shell owns recording state and mutations so opening another main panel cannot stop the poll or abort an action.
     function createRecordingStore(ctx) {
+      let confirmTarget = null;
+      let pendingReadyBubble = null;
+      const dismissedTeamsCalls = new Set();
       let snapshot = { ready: false, live: null, liveDetail: null, lastId: null, busy: '', queuedAction: '',
         confirming: null, pollError: '', detailWarn: '', actionError: '', noteError: '', resultWarning: '', open: null, confirmAction: null,
         padOpen: false, readyBubble: null, teamsPrompt: null };
@@ -325,7 +328,7 @@ window.__ModuleLoader__.load({
             if (processing(item.status)) processingIds.add(item.id);
             else if (processingIds.has(item.id)) {
               processingIds.delete(item.id);
-              if (item.status === 'ready' && !dismissedBubbleIds.has(item.id)) {
+              if (item.status === 'ready' && item.hasArtifact && !dismissedBubbleIds.has(item.id)) {
                 newlyReady = { id: item.id, title: meetingTitle(item) };
               }
             }
@@ -357,7 +360,8 @@ window.__ModuleLoader__.load({
                 pollError = '无法读取录音详情：' + message(error);
               }
               if (live.id === snapshot.live?.id) {
-                live = { ...live, recordingElapsedMs: snapshot.live.recordingElapsedMs, recordingTelemetry: snapshot.live.recordingTelemetry ?? null, receivedAt: snapshot.live.receivedAt };
+                const faulted = recordingFault(snapshot.live);
+                live = { ...live, recordingElapsedMs: snapshot.live.recordingElapsedMs, recordingTelemetry: faulted ? null : (snapshot.live.recordingTelemetry ?? null), receivedAt: snapshot.live.receivedAt };
               }
             }
           } else {
@@ -365,9 +369,15 @@ window.__ModuleLoader__.load({
           }
           if (!read.signal.aborted) {
             const last = list.find((item) => item.id === snapshot.lastId);
-            const resultWarning = !live && last ? last.warning || (last.status === 'failed' ? last.error : '') : '';
+            const resultWarning = !live && last && last.status === 'failed' ? (last.error || last.warning || '') : '';
+            const staleStopConfirm = snapshot.confirmAction === 'stop' && (!live || (confirmTarget?.meetingId && confirmTarget.meetingId !== live.id));
+            if (staleStopConfirm) confirmTarget = null;
+            if (newlyReady) pendingReadyBubble = newlyReady;
+            const nextBubble = !live ? (pendingReadyBubble && !dismissedBubbleIds.has(pendingReadyBubble.id) ? pendingReadyBubble : snapshot.readyBubble) : null;
+            if (!live && nextBubble) pendingReadyBubble = null;
             publish({ ready: true, live, liveDetail, lastId: live?.id ?? snapshot.lastId,
-              pollError, detailWarn, resultWarning, readyBubble: newlyReady ?? snapshot.readyBubble,
+              pollError, detailWarn, resultWarning, readyBubble: nextBubble,
+              ...(staleStopConfirm ? { confirmAction: null } : {}),
               padOpen: live ? snapshot.padOpen : false, ...(live ? {} : { noteError: '' }) });
           }
           // Teams reminder is best-effort: never let the probe affect recording state or pollError.
@@ -375,7 +385,8 @@ window.__ModuleLoader__.load({
             teamsAt = Date.now();
             try {
               const status = await call(ctx, 'teams_status', {}, read.signal);
-              if (!read.signal.aborted) publish({ teamsPrompt: status?.prompt ?? null });
+              const p = status?.prompt ?? null;
+              if (!read.signal.aborted) publish({ teamsPrompt: p && !dismissedTeamsCalls.has(p.callId) ? p : null });
             } catch {
               if (!read.signal.aborted) publish({ teamsPrompt: null });
             }
@@ -485,19 +496,35 @@ window.__ModuleLoader__.load({
         },
         async dismissTeams(mode = 'call') {
           const prompt = snapshot.teamsPrompt;
+          if (prompt?.callId && mode === 'call') dismissedTeamsCalls.add(prompt.callId);
           publish({ teamsPrompt: null });
           if (!prompt) return;
           try { await call(ctx, 'teams_dismiss', { callId: prompt.callId, mode }); } catch { /* reminder is advisory */ }
         },
         startFromTeams() {
-          // Consume the hint first, then require explicit modal confirmation before starting live capture.
+          const callId = snapshot.teamsPrompt?.callId || null;
           publish({ teamsPrompt: null });
-          return this.act('start', { requireConfirm: true });
+          return this.act('start', { requireConfirm: true, teamsCallId: callId });
         },
-        cancelConfirm() { publish({ confirmAction: null }); },
+        cancelConfirm() {
+          const teamsCallId = confirmTarget?.teamsCallId;
+          confirmTarget = null;
+          publish({ confirmAction: null });
+          if (teamsCallId) {
+            dismissedTeamsCalls.add(teamsCallId);
+            void call(ctx, 'teams_dismiss', { callId: teamsCallId, mode: 'call' }).catch(() => {});
+          }
+        },
         confirmPending() {
           const action = snapshot.confirmAction;
+          const target = confirmTarget;
           if (!action) return Promise.resolve({ status: 'ignored', reason: 'no_pending_confirm' });
+          if (action === 'stop' && target?.meetingId && snapshot.live?.id !== target.meetingId) {
+            confirmTarget = null;
+            publish({ confirmAction: null });
+            return Promise.resolve({ status: 'ignored', reason: 'meeting_changed' });
+          }
+          confirmTarget = null;
           return this.act(action, { confirmed: true });
         },
         async saveLiveNote(textValue, noteId) {
@@ -520,6 +547,7 @@ window.__ModuleLoader__.load({
               return Promise.resolve({ status: 'ignored', reason: 'not_recording' });
             }
             if (!options.confirmed) {
+              confirmTarget = { meetingId: live?.id ?? null, status: live?.status ?? null };
               publish({ confirmAction: 'stop' });
               return Promise.resolve({ status: 'confirming', action: 'stop' });
             }
@@ -533,6 +561,7 @@ window.__ModuleLoader__.load({
           if (action === 'start' && !options.confirmed && (options.requireConfirm || !hasSkippedStartConfirm())) {
             if (busy) return Promise.resolve({ status: 'ignored', reason: 'busy' });
             if (!ready || live || pollError) return Promise.resolve({ status: 'ignored', reason: 'not_ready' });
+            confirmTarget = { meetingId: null, status: 'idle', teamsCallId: options.teamsCallId || null };
             publish({ confirmAction: 'start' });
             return Promise.resolve({ status: 'confirming', action: 'start' });
           }
@@ -564,14 +593,14 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'mw-vol-wrap', 'data-track': track || undefined },
         label && h('span', { className: 'mw-vol-label' }, label),
         h('span', {
-          className: 'mw-vol-meter' + (live ? ' is-live' : '') + (metered ? ' is-metered' : ''),
+          className: 'mw-vol-meter' + (metered ? ' is-live is-metered' : ''),
           'aria-hidden': true,
           'data-level': Number.isFinite(level) ? Number(level).toFixed(4) : '',
         }, [0, 1, 2, 3, 4].map((index) => h('i', { key: index, className: index < lit ? 'is-on' : undefined }))));
     }
 
     function DualTelemetry({ meeting, compact = false }) {
-      if (!meeting || !recording(meeting.status)) return null;
+      if (!meeting || !recording(meeting.status) || recordingFault(meeting)) return null;
       const tel = meeting.recordingTelemetry || {};
       const active = meeting.status === 'recording';
       const paused = meeting.status === 'paused';
@@ -634,6 +663,7 @@ window.__ModuleLoader__.load({
       const [pipNotice, setPipNotice] = useState('');
       const [nativeReady, setNativeReady] = useState(false);
       const nativeReadyRef = useRef(false);
+      const nativeSupportedRef = useRef(false);
       const nativeRevision = useRef(0);
       const nativeErrorRef = useRef('');
       const orb = useRef(null);
@@ -656,7 +686,8 @@ window.__ModuleLoader__.load({
       const pipActive = Boolean(pipWin && !pipWin.closed && typeof portal === 'function');
       // Only actionable notices pop the bar open; a transient detail-sync retry is shown
       // inside the bar but never interrupts.
-      const noticeKey = [actionError, pollError, recordingWarning(live), resultWarning].filter(Boolean).join('\n');
+      const rawNotice = [actionError, pollError, recordingWarning(live), resultWarning].filter(Boolean).join('\n');
+      const noticeKey = rawNotice ? (live?.id || 'idle') + ':' + rawNotice : '';
       const closePip = useCallback(() => {
         const win = pipWinRef.current;
         pipWinRef.current = null;
@@ -682,12 +713,14 @@ window.__ModuleLoader__.load({
         clearTimeout(collapseTimer.current);
         collapseTimer.current = setTimeout(() => {
           collapseTimer.current = null;
+          const s = recorder.getSnapshot();
+          if (s.padOpen || s.confirmAction || pipActive) return;
           // Keyboard users keep the bar while focus is inside it.
           const active = dock.current?.ownerDocument?.activeElement;
           if (active && dock.current.contains(active)) { scheduleCollapse(); return; }
           foldRef.current(false);
         }, delay);
-      }, []);
+      }, [pipActive, recorder]);
       useEffect(() => {
         if (!expanded || padOpen || pipActive || confirmAction) return;
         if (!hoveredRef.current) scheduleCollapse();
@@ -722,6 +755,7 @@ window.__ModuleLoader__.load({
       }, [closePip]);
       const updateNative = useCallback((value, { explicit = false } = {}) => {
         const wasReady = nativeReadyRef.current;
+        if (value && typeof value.supported === 'boolean') nativeSupportedRef.current = value.supported;
         nativeReadyRef.current = value?.ready === true;
         setNativeReady(nativeReadyRef.current);
         if (wasReady && !nativeReadyRef.current) setExpanded(true);
@@ -758,16 +792,25 @@ window.__ModuleLoader__.load({
       const openPip = useCallback(async () => {
         setPipNotice('');
         if (nativeReadyRef.current) return;
-        const fallback = async (blocked) => {
+        const tryNative = async () => {
           let nativeErr = '';
           try {
             const value = await call(ctx, 'native_overlay', { action: 'open', ...(padOpen && live?.id ? { padMeetingId: live.id } : {}) });
-            if (unmountedRef.current) return;
+            if (unmountedRef.current) return true;
             updateNative(value, { explicit: true });
-            if (value?.ready) return;
+            if (value?.ready) return true;
             if (typeof value?.error === 'string') nativeErr = value.error;
           } catch {}
-          if (!unmountedRef.current && !nativeErr) setPipNotice(blocked ? '当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。' : '当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
+          return { failed: true, nativeErr };
+        };
+        if (nativeSupportedRef.current) {
+          const nativeRes = await tryNative();
+          if (nativeRes === true) return;
+        }
+        const fallback = async (blocked) => {
+          const nativeRes = await tryNative();
+          if (nativeRes === true) return;
+          if (!unmountedRef.current && !nativeRes.nativeErr) setPipNotice(blocked ? '当前宿主环境拦截了桌面置顶小窗，已保持应用内悬浮控制。' : '当前宿主环境不支持桌面置顶小窗，已保持应用内悬浮控制。');
         };
         if (pipWinRef.current && !pipWinRef.current.closed) {
           try { pipWinRef.current.focus?.(); } catch {}
@@ -832,7 +875,7 @@ window.__ModuleLoader__.load({
       const problem = actionError || pollError || warning;
       // A degraded peer track is a caution, not a failure: keep the orb in its recording
       // state and show the notice inside the bar instead of switching to the red "!".
-      const fatal = Boolean(actionError || pollError || recordingFault(live) || (!live && (recordingWarning(live) || resultWarning)));
+      const fatal = Boolean(actionError || pollError || recordingFault(live));
       const phase = fatal ? 'error' : busy === 'start' || live?.status === 'starting' ? 'starting' : live?.status ?? 'idle';
       const status = phase === 'error' ? '录音异常' : phase === 'starting' ? '正在开始录音…' :
         STATUS[phase] ?? (ready ? '录音待命' : '正在读取录音状态…');
@@ -958,8 +1001,21 @@ window.__ModuleLoader__.load({
           }))));
 
       // One round icon button; its label lives in the tooltip and the accessible name.
-      const iconButton = (name, label, props = {}) => h('button', { type: 'button', className: 'mw-orb-btn', title: label, 'aria-label': label, ...props },
+      const iconButton = (name, label, props = {}) => {
+        const origClick = props.onClick;
+        return h('button', {
+          type: 'button',
+          className: 'mw-orb-btn',
+          title: label,
+          'aria-label': label,
+          ...props,
+          onClick: origClick ? (event) => {
+            if (event.detail > 0 && typeof event.currentTarget?.blur === 'function') event.currentTarget.blur();
+            origClick(event);
+          } : undefined,
+        },
         h(Icon, { name, size: 14 }));
+      };
       const stopWaiting = Boolean(busy === 'stop' || live?.status === 'stopping' || state.queuedAction === 'stop');
       const pauseButton = (key) => iconButton(live?.status === 'paused' ? 'play' : 'pause', live?.status === 'paused' ? '继续录音' : '暂停录音', { key,
         disabled: Boolean(busy || pollError || recordingFault(live)),
@@ -1085,18 +1141,18 @@ window.__ModuleLoader__.load({
       // While a desktop window carries the controls the in-app surface keeps only the dialogs,
       // so the same recording is never shown by two floating controls at once.
       pipActive || nativeReady ? [
-        renderConfirmModal(),
+        !pipActive && renderConfirmModal(),
       ]
         : [
           renderConfirmModal(),
           mode === 'pad' && renderNotepad(false),
           h('div', { key: 'dock', ref: dock, className: 'mw-orb-dock', style: isOrbLeft ? { flexDirection: 'row-reverse', justifyContent: 'flex-start' } : undefined,
             onPointerEnter: () => { hoveredRef.current = true; clearCollapse(); },
-            onPointerLeave: () => { hoveredRef.current = false; if (expanded) scheduleCollapse(); } },
+            onPointerLeave: () => { hoveredRef.current = false; if (expanded && !padOpen && !pipActive && !confirmAction) scheduleCollapse(); } },
             mode === 'orb' && renderBubbles(),
             renderBar(false),
             mode === 'orb' && h('button', { type: 'button', ref: orb,
-              className: 'mw-orb ' + orbKind + (readyBubble || teamsPrompt ? ' is-ping' : ''),
+              className: 'mw-orb ' + orbKind,
               'aria-expanded': expanded, 'aria-controls': panelId,
               'aria-label': status + ' · 展开录音控制', title: problem || status,
               onPointerDown: startOrbDrag,
@@ -1203,16 +1259,23 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const controller = new AbortController();
         let timeout;
+        let pollFailed = false;
         async function poll() {
           if (!active.current) {
-            try { await pass(selected, controller.signal); }
-            catch (error) { if (!controller.signal.aborted) showNotice(message(error), 'error'); }
+            try {
+              await pass(selected, controller.signal);
+              if (pollFailed) pollFailed = false;
+            } catch (error) {
+              if (!controller.signal.aborted && !pollFailed) {
+                pollFailed = true;
+              }
+            }
           }
-          if (!controller.signal.aborted) timeout = setTimeout(poll, 2500);
+          if (!controller.signal.aborted) timeout = setTimeout(poll, pollFailed ? 6000 : 2500);
         }
         poll();
         return () => { controller.abort(); clearTimeout(timeout); };
-      }, [selected, pass, showNotice]);
+      }, [selected, pass, showNotice, clearNotice]);
 
       const listedStatus = history?.find((item) => item.id === selected)?.status;
       useEffect(() => {
@@ -1420,6 +1483,7 @@ window.__ModuleLoader__.load({
           payload.templateSource = opts.templateSource ?? 'manual';
         }
         if (opts && opts.retranscribe === true) payload.retranscribe = true;
+        else if (currentRef.current?.status === 'ready') payload.regenerate = true;
         setRegenOpen(false);
         run('retry', async (signal) => {
           const result = await rpc('retry', payload, signal);
@@ -1478,7 +1542,6 @@ window.__ModuleLoader__.load({
                   ) {
                     setDetail(updated);
                     setOptimisticApproved((prev) => (prev && prev.id === nextTarget.id && prev.version === nextTarget.version ? null : prev));
-                    showNotice('已保存审核结果。', 'success');
                   }
                   if (fallback.current?.id === nextTarget.id) fallback.current = null;
                 }
@@ -1594,7 +1657,6 @@ window.__ModuleLoader__.load({
             savedSettingsRef.current = JSON.stringify({ ...prevSaved, ...overrideSettings });
             return { ...next, settings: draft };
           });
-          showNotice('已保存模板设置。', 'success');
           return;
         }
         const s = overrideSettings ?? config.settings;
@@ -1622,7 +1684,6 @@ window.__ModuleLoader__.load({
         signal.throwIfAborted();
         savedSettingsRef.current = JSON.stringify(next?.settings ?? {});
         setConfig(next);
-        showNotice('已保存设置。', 'success');
         rpc('teams_status', {}, signal).then((st) => {
           if (!signal.aborted) setTeamsStatus(st);
         }).catch(() => {});
@@ -1650,6 +1711,7 @@ window.__ModuleLoader__.load({
           systemCapturePolicy: 'default',
           durationMs: 4000,
           playTestTone: draft?.playTestTone === true,
+          ...(draft?.track ? { track: draft.track } : {}),
         }, scope.signal).finally(() => { if (testAbortRef.current === scope) testAbortRef.current = null; });
       }, [rpc]);
       const cancelAudioTest = useCallback(() => { testAbortRef.current?.abort(); testAbortRef.current = null; }, []);
@@ -1677,16 +1739,13 @@ window.__ModuleLoader__.load({
         signal.throwIfAborted(); setSpeech(value);
         if (['ready', 'standby'].includes(value.phase)) {
           setSpeechError('');
-          showNotice('本机转写已就绪。', 'success');
         } else if (['preparing', 'downloading', 'extracting'].includes(value.phase)
           || (value.started && !['failed', 'cancelled', 'unavailable', 'unprepared'].includes(value.phase))) {
           setSpeechError('');
-          showNotice(value.source === 'plugin' ? '已开始下载本机转写模型，可在下方查看进度。' : '正在准备本机转写模型，请稍后查看状态。', 'info');
         } else {
           const detail = SPEECH_REASON_LABELS[value.reason] || SPEECH_PHASE_LABELS[value.phase] || value.reason || value.phase || '准备未完成';
           if (prepareSeqRef.current === seq) {
             setSpeechError('本机转写模型准备未就绪：' + detail);
-            showNotice('本机转写模型准备未就绪：' + detail, 'error');
           }
         }
       });
@@ -1696,7 +1755,6 @@ window.__ModuleLoader__.load({
           const value = await rpc('cancel_prepare', {});
           setSpeech(value);
           setSpeechError('');
-          showNotice('已取消本机模型下载。', 'info');
         } catch (error) {
           showNotice(message(error), 'error');
         }
@@ -1714,9 +1772,7 @@ window.__ModuleLoader__.load({
             if (!controller.signal.aborted && prepareSeqRef.current === seqAtStart) {
               setSpeech(value);
               if (['ready', 'standby', 'preparing', 'downloading', 'extracting'].includes(value?.phase)) setSpeechError('');
-              if (['downloading', 'extracting'].includes(prevPhase) && value?.phase === 'ready') {
-                showNotice('本机转写模型下载并校验完成。', 'success');
-              } else if (['downloading', 'extracting'].includes(prevPhase) && value?.phase === 'failed') {
+              else if (['downloading', 'extracting'].includes(prevPhase) && value?.phase === 'failed') {
                 const detail = SPEECH_REASON_LABELS[value.reason] || value.reason || '准备失败';
                 setSpeechError('本机转写模型下载失败：' + detail);
               }
@@ -1831,7 +1887,7 @@ window.__ModuleLoader__.load({
                         h('i', { className: 'mw-status-dot', 'aria-hidden': true }),
                         (STATUS[item.status] ?? item.status) + progLabel),
                       item.warning && h('span', { className: 'mw-row-warn', title: item.warning },
-                        h('i', { className: 'mw-warn-dot', 'aria-hidden': true }), '异常')),
+                        h('i', { className: 'mw-warn-dot', 'aria-hidden': true }), '提示')),
                     isProc && h('span', { className: 'mw-row-prog' + (pct == null ? ' is-indet' : ''), 'aria-hidden': true },
                       h('span', { style: pct != null ? { width: Math.max(8, pct) + '%' } : undefined })))));
                 }
@@ -1927,7 +1983,14 @@ window.__ModuleLoader__.load({
                     h('div', { className: 'mw-progress-track' + (Number.isFinite(current.processingProgress?.percent) ? '' : ' is-indet'), 'aria-hidden': true },
                       h('div', { style: Number.isFinite(current.processingProgress?.percent) ? { width: Math.max(8, current.processingProgress.percent) + '%' } : undefined }))),
                   current && tab === 'summary' && (artifact ? minutes() : !processing(current.status) && current.status !== 'failed' &&
-                    h('p', { className: 'mw-muted' }, detail?.id === selected ? '暂无会议纪要。' : '正在读取会议详情…')),
+                    (detail?.id === selected && current.transcript
+                      ? h('div', { className: 'mw-card mw-state-card', role: 'status' },
+                          h('strong', null, '转写已就绪，待生成纪要'),
+                          h('span', { className: 'mw-muted' }, current.summaryPendingReason === 'model_unconfigured'
+                            ? '在「设置 → 转写与模型」中选择固定纪要模型并开启发送转写后即可生成结构化纪要。'
+                            : '已开启本地仅转写；如需生成结构化纪要，请在设置中允许发送转写给固定模型。'),
+                          h('div', { className: 'mw-actions' }, button('生成纪要', { onClick: retry, disabled: !!busy }), button('前往设置', { onClick: showSettings, disabled: !!busy })))
+                      : h('p', { className: 'mw-muted' }, detail?.id === selected ? '暂无会议纪要。' : '正在读取会议详情…'))),
                   current && tab === 'notes' && h(Notes, { key: selected, notes: rows(current.notes), submit: (value, noteId, ts) => saveNote(selected, value, noteId, ts),
                     busy: !!busy || detail?.id !== selected, jump: hasSource ? target : null,
                     dirtySync: hasUnsyncedNotes, editableStamp: true,
@@ -2464,6 +2527,7 @@ window.__ModuleLoader__.load({
             micDeviceId: track === 'mic' ? text(settings.micDeviceId) : '',
             systemDeviceId: track === 'sys' ? text(settings.systemDeviceId) : '',
             playTestTone: track === 'sys',
+            track: track === 'mic' ? 'mic' : 'system',
           });
           if (seq !== seqRef.current) return;
         } catch (error) {

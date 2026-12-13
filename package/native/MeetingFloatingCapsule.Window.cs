@@ -50,8 +50,9 @@ namespace MeetingWorkspace.Native
             if (mode != Mode.Pad || editor == null || !editor.IsVisible) return false;
             Native.Point cursor;
             if (!Native.GetCursorPos(out cursor)) return false;
-            var p = editor.PointFromScreen(new Point(cursor.X, cursor.Y));
-            return p.X >= 0 && p.Y >= 0 && p.X < editor.ActualWidth && p.Y < editor.ActualHeight;
+            FrameworkElement target = (FrameworkElement)editorBorder ?? editor;
+            var p = target.PointFromScreen(new Point(cursor.X, cursor.Y));
+            return p.X >= 0 && p.Y >= 0 && p.X < target.ActualWidth && p.Y < target.ActualHeight;
         }
 
         private IntPtr WindowMessage(IntPtr window, int msg, IntPtr wp, IntPtr lp, ref bool handled)
@@ -60,7 +61,19 @@ namespace MeetingWorkspace.Native
             {
                 case 0x0021: // WM_MOUSEACTIVATE: the deliberate editor click activates from its own routed handler.
                     handled = true; return new IntPtr(3); // MA_NOACTIVATE, but deliver the click
-                case 0x02e0: // WM_DPICHANGED: WPF owns the DPI transform; clamp the resulting HWND later.
+                case 0x02e0: // WM_DPICHANGED: re-anchor drag origin on DPI change or clamp later.
+                    if (dragging)
+                    {
+                        Native.Rect b;
+                        Native.Point c;
+                        if (Native.GetWindowRect(hwnd, out b) && Native.GetCursorPos(out c))
+                        {
+                            dragX = b.Left; dragY = b.Top; dragOrigin = c;
+                            dragScale = Native.Scale(Native.MonitorFromWindow(hwnd, 2));
+                        }
+                    }
+                    else QueueClamp();
+                    break;
                 case 0x007e: // WM_DISPLAYCHANGE
                 case 0x001a: // WM_SETTINGCHANGE (work area, accessibility, etc.)
                     QueueClamp(); break;

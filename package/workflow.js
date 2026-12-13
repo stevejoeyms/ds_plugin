@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const readContract = (name) => {
   try { return readFileSync(new URL('./contracts/' + name, import.meta.url), 'utf8'); }
@@ -61,16 +62,48 @@ const system = [
   'evidence_timestamp 用原文行首 MM:SS / H:MM:SS 或 A-B 升序范围；evidence_quote 必须逐字摘自该范围。若引用独立会中手记(user_notes)，设 evidence_source="user_note" 且 evidence_timestamp 用手记 ts（"会前"/"会后"/MM:SS）；手记疑问不得升格为已确认决策。没明确指派或截止日就填"待确认"。建议、分歧放 open_questions。允许无决策无待办。',
 ].join('\n');
 
+function extractSingleJsonObject(raw) {
+  const candidates = [];
+  let depth = 0, start = -1, inStr = false, escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        const slice = raw.slice(start, i + 1);
+        try {
+          const parsed = JSON.parse(slice);
+          if (isObject(parsed)) candidates.push(parsed);
+        } catch { /* ignore non-JSON braces */ }
+        start = -1;
+      }
+    }
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
 function parseModel(text) {
   if (typeof text !== 'string') fail('ERR_SCHEMA_VIOLATION', 'generate 必须返回模型文本。');
-  const json = text.trim();
-  const fenced = /^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n\x60{3}$/i.exec(json);
+  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = /^\x60{3}(?:json)?[ \t]*\r?\n([\s\S]+?)\r?\n\x60{3}$/i.exec(stripped);
   try {
-    const value = JSON.parse(fenced ? fenced[1] : json);
+    const value = JSON.parse(fenced ? fenced[1] : stripped);
     if (isObject(value)) return value;
   } catch {
-    // Never substitute a fabricated result for a malformed model response.
+    // Try extracting a single balanced JSON object when model wraps it in prose or fences.
   }
+  const single = extractSingleJsonObject(stripped);
+  if (single) return single;
   fail('ERR_SCHEMA_VIOLATION', '模型未返回有效的 JSON 对象。');
 }
 
@@ -91,34 +124,76 @@ function indexTranscript(transcript) {
 }
 
 const normalizeLineEndings = (value) => value.replace(/\r\n?/g, '\n');
+const normalizeLooseText = (value) => normalizeLineEndings(value)
+  .replace(/[“”「」『』]/g, '"')
+  .replace(/[‘’]/g, "'")
+  .replace(/，/g, ',')
+  .replace(/。/g, '.')
+  .replace(/：/g, ':')
+  .replace(/；/g, ';')
+  .replace(/（/g, '(')
+  .replace(/）/g, ')')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+function cleanStampInput(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^\[|\]$/g, '').replace(/\s*[–—~至]\s*/g, '-').replace(/\s*-\s*/g, '-').trim();
+}
 
 function evidenceFor(item, transcript, markers, notes = []) {
-  const { evidence_timestamp: stamp, evidence_quote: rawQuote, evidence_source: rawSource } = item;
+  const { evidence_timestamp: rawStamp, evidence_quote: rawQuote, evidence_source: rawSource } = item;
   const source = rawSource === undefined ? 'transcript' : rawSource;
   if (source !== 'transcript' && source !== 'user_note') {
     fail('ERR_MISSING_EVIDENCE', '未知的证据来源：' + source);
   }
+  const stamp = cleanStampInput(rawStamp);
   if (source === 'user_note') {
-    if (!notes.length || typeof stamp !== 'string' || !userNoteStampPattern.test(stamp) || !isText(rawQuote)) {
+    if (!notes.length || !userNoteStampPattern.test(stamp) || !isText(rawQuote)) {
       fail('ERR_MISSING_EVIDENCE', '手记证据必须存在有效会中手记、合法时间戳及逐字引用。');
     }
     const quote = rawQuote.trim();
     const normalizedQuote = normalizeLineEndings(quote);
-    const found = notes.some((note) => typeof note?.text === 'string' && normalizeLineEndings(note.text).includes(normalizedQuote));
-    if (!found) fail('ERR_MISSING_EVIDENCE', '手记引用无法在会中手记中定位：' + stamp);
-    return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'user_note' };
+    const looseQuote = normalizeLooseText(quote);
+    const matchedNote = notes.find((note) => typeof note?.text === 'string' && note.ts === stamp &&
+      (normalizeLineEndings(note.text).includes(normalizedQuote) || normalizeLooseText(note.text).includes(looseQuote)));
+    if (!matchedNote) fail('ERR_MISSING_EVIDENCE', '手记引用无法在对应时间戳手记中定位：' + stamp);
+    return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'user_note', _matchedNote: matchedNote, _slice: normalizeLineEndings(matchedNote.text) };
   }
-  if (typeof stamp !== 'string' || !rangePattern.test(stamp) || !isText(rawQuote)) {
+  if (!rangePattern.test(stamp) || !isText(rawQuote)) {
     fail('ERR_MISSING_EVIDENCE', '必须提供实际行首时间戳及可定位的逐字原文。');
   }
   const quote = rawQuote.trim();
   const normalizedQuote = normalizeLineEndings(quote);
+  const looseQuote = normalizeLooseText(quote);
   const [start, end = start] = stamp.split('-').map(stampSeconds);
-  const found = start <= end && markers.some((first, i) => first.seconds === start &&
-    markers.some((last, j) => j >= i && last.seconds === end &&
-      transcript.slice(first.offset, markers[j + 1]?.offset ?? transcript.length).includes(normalizedQuote)));
-  if (!found) fail('ERR_MISSING_EVIDENCE', '原文时间戳、范围顺序或引用无法定位：' + stamp);
-  return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'transcript' };
+  if (start <= end && markers.length) {
+    const maxAllowedSeconds = markers[markers.length - 1].seconds + 30;
+    if (start <= maxAllowedSeconds && end <= maxAllowedSeconds) {
+      let startIdx = -1;
+      for (let i = 0; i < markers.length; i++) {
+        if (markers[i].seconds === start) { startIdx = i; break; }
+        if (markers[i].seconds < start) {
+          if (startIdx < 0 || markers[i].seconds > markers[startIdx].seconds) startIdx = i;
+        } else {
+          break;
+        }
+      }
+      if (startIdx >= 0) {
+        let endIdx = startIdx;
+        for (let j = startIdx; j < markers.length; j++) {
+          if (markers[j].seconds <= end) endIdx = j;
+          else break;
+        }
+        const slice = transcript.slice(markers[startIdx].offset, markers[endIdx + 1]?.offset ?? transcript.length);
+        const found = slice.includes(normalizedQuote) || normalizeLooseText(slice).includes(looseQuote);
+        if (found) {
+          return { evidence_timestamp: stamp, evidence_quote: quote, evidence_source: 'transcript', _slice: slice };
+        }
+      }
+    }
+  }
+  fail('ERR_MISSING_EVIDENCE', '原文时间戳、范围顺序或引用无法定位：' + stamp);
 }
 
 const anonymous = /^(?:speaker\b|说话人|发言人|与会者|未知|未确认|待定|我$|我们$|你$|他$|她$)/i;
@@ -154,70 +229,98 @@ function buildArtifact(model, meetingId, transcript, markers, options = {}) {
   const notes = Array.isArray(options.notes) ? options.notes : [];
   const { title, date, scene_type, secondary_scenes } = model;
   const { minItems, maxItems } = schema.properties.executive_summary;
-  // Models routinely omit empty arrays; absence is not a fact claim, so default it before checks.
-  const list = (value) => (Array.isArray(value) ? value : []);
-  const decisions = list(model.decisions);
-  const action_items = list(model.action_items);
-  const open_questions = list(model.open_questions);
-  let summary = list(model.executive_summary).filter(isText).map((line) => line.trim());
+  const list = (value, field, diagnostics) => {
+    if (value == null) return [];
+    if (Array.isArray(value)) return value;
+    diagnostics.push('字段 ' + field + ' 类型异常（期望数组）。');
+    return [];
+  };
+  const diagnostics = [];
+  const rawDecisions = list(model.decisions, 'decisions', diagnostics);
+  const rawActions = list(model.action_items, 'action_items', diagnostics);
+  const rawQuestions = list(model.open_questions, 'open_questions', diagnostics);
+  let summary = list(model.executive_summary, 'executive_summary', diagnostics).filter(isText).map((line) => line.trim());
   if (summary.length > maxItems) summary = summary.slice(0, maxItems);
-  if (!isText(title)) fail('ERR_SCHEMA_VIOLATION', '模型输出缺少标题。');
-  if (summary.length < minItems) {
-    // Derive a summary only from already extracted, evidence-backed lines.
-    summary = [...decisions.map((item) => item?.statement), ...action_items.map((item) => item?.task)]
-      .filter(isText).slice(0, maxItems);
-    if (summary.length < minItems) fail('ERR_SCHEMA_VIOLATION', '模型没有给出可用摘要。');
-  }
+  const resolvedTitle = isText(title) ? title.trim() : (options.fallbackTitle || '');
+  if (!isText(resolvedTitle)) fail('ERR_SCHEMA_VIOLATION', '模型输出缺少标题。');
   const knownScene = scenes.includes(scene_type);
   const scene = knownScene ? scene_type : 'meeting-minutes';
+  const degradedQuestions = [];
+  const decisions = [];
+  for (const item of rawDecisions) {
+    const confirmed = isObject(item) && ['已确认', '确认', 'confirmed'].includes(String(item.status ?? '').trim().toLowerCase());
+    if (!isObject(item) || !isText(item.statement)) continue;
+    if (!confirmed) {
+      degradedQuestions.push({ question: normalize(item.statement.trim()), context: '未明确确认的候选决策，已转入待核问题。' });
+      continue;
+    }
+    try {
+      const { _matchedNote, _slice, ...evidence } = evidenceFor(item, transcript, markers, notes);
+      if (evidence.evidence_source === 'user_note' && uncertainNotePattern.test(normalizeLineEndings(_matchedNote?.text ?? ''))) {
+        degradedQuestions.push({ question: normalize(item.statement.trim()), context: '手记中的疑问或待确认内容不能升格为已确认决策。' });
+        continue;
+      }
+      const checkText = (_slice || evidence.evidence_quote);
+      if (/(?:不拍板|没拍板|未拍板|尚未确认|还没确认|仅(?:仅)?是建议|只是建议|只做讨论|待表决|尚未达成一致|仍在讨论|待讨论|暂定|建议|提议|讨论|探讨|考虑|初步|待定|待确认|或可|怎么看|如何|[？?])/.test(checkText)) {
+        degradedQuestions.push({ question: normalize(item.statement.trim()), context: '原文含未确认或建议性表述，已转入待核问题。' });
+        continue;
+      }
+      decisions.push({ statement: normalize(item.statement.trim()), status: '已确认', ...evidence });
+    } catch (err) {
+      degradedQuestions.push({ question: normalize(item.statement.trim()), context: '决策证据待核：' + (err?.message ?? '无法定位原文') });
+    }
+  }
+  const action_items = [];
+  for (const item of rawActions) {
+    if (!isObject(item) || !isText(item.task)) continue;
+    try {
+      const { _matchedNote, _slice, ...evidence } = evidenceFor(item, transcript, markers, notes);
+      const quoteForField = _slice || evidence.evidence_quote;
+      action_items.push({
+        task: normalize(item.task.trim()),
+        owner: groundedOwner(item.owner, quoteForField),
+        due_date: groundedDate(item.due_date, quoteForField),
+        ...evidence,
+      });
+    } catch (err) {
+      degradedQuestions.push({ question: normalize(item.task.trim()), context: '待办证据待核：' + (err?.message ?? '无法定位原文') });
+    }
+  }
+  const open_questions = [];
+  for (const item of rawQuestions) {
+    const raw = typeof item === 'string' ? { question: item } : item;
+    if (!isObject(raw) || !isText(raw.question)) continue;
+    const context = typeof raw.context === 'string' ? raw.context.trim() : '';
+    let evidence = {};
+    if (isText(raw.evidence_timestamp) && isText(raw.evidence_quote)) {
+      try {
+        const { _matchedNote, _slice, ...resolved } = evidenceFor(raw, transcript, markers, notes);
+        evidence = resolved;
+      } catch { /* optional evidence on open_questions is non-fatal */ }
+    }
+    open_questions.push({ question: normalize(raw.question.trim()), context: normalize(context), ...evidence });
+  }
+  open_questions.push(...degradedQuestions);
+  if (summary.length < minItems) {
+    // Derive a summary ONLY from validated, evidence-backed decisions/action_items.
+    summary = [...decisions.map((item) => item.statement), ...action_items.map((item) => item.task)]
+      .filter(isText).slice(0, maxItems);
+    if (summary.length < minItems && !options.allowEmptySummary) fail('ERR_SCHEMA_VIOLATION', '模型没有给出可用摘要。');
+  }
   const artifact = {
     meeting_id: meetingId,
-    title: normalize(title.trim()),
+    title: normalize(resolvedTitle),
     date: groundedDate(date, transcript, true),
     scene_type: scene,
     secondary_scenes: [...new Set(Array.isArray(secondary_scenes) ? secondary_scenes : [])]
       .filter((candidate) => candidate !== scene && scenes.includes(candidate)),
     executive_summary: summary.map((line) => normalize(line)),
-    decisions: decisions.map((item) => {
-      const confirmed = isObject(item) && ['已确认', '确认', 'confirmed', 'confirmed '].includes(String(item.status ?? '').trim());
-      if (!isObject(item) || !isText(item.statement) || !confirmed) {
-        fail('ERR_SCHEMA_VIOLATION', '只有明确确认的决策才能写入 decisions。');
-      }
-      const evidence = evidenceFor(item, transcript, markers, notes);
-      if (evidence.evidence_source === 'user_note') {
-        const groundedNote = notes.some((note) => typeof note?.text === 'string' &&
-          note.text.includes(evidence.evidence_quote) && !uncertainNotePattern.test(note.text));
-        if (!groundedNote) {
-          fail('ERR_SCHEMA_VIOLATION', '手记中的疑问或待确认内容不能升格为已确认决策。');
-        }
-      }
-      if (/不拍板|没拍板|未拍板|尚未确认|还没确认|仅(?:仅)?是建议|只是建议|只做讨论|待表决|尚未达成一致/.test(evidence.evidence_quote)) {
-        fail('ERR_SCHEMA_VIOLATION', '明确未确认的发言不能作为已确认决策的证据。');
-      }
-      return { statement: normalize(item.statement.trim()), status: '已确认', ...evidence };
-    }),
-    action_items: action_items.map((item) => {
-      if (!isObject(item) || !isText(item.task)) fail('ERR_SCHEMA_VIOLATION', '待办须包含事项。');
-      const evidence = evidenceFor(item, transcript, markers, notes);
-      return {
-        task: normalize(item.task.trim()),
-        owner: groundedOwner(item.owner, evidence.evidence_quote),
-        due_date: groundedDate(item.due_date, evidence.evidence_quote),
-        ...evidence,
-      };
-    }),
-    open_questions: open_questions.map((item) => {
-      // A bare string is still a usable question; only an empty question is a hard failure.
-      const raw = typeof item === 'string' ? { question: item } : item;
-      if (!isObject(raw) || !isText(raw.question)) fail('ERR_SCHEMA_VIOLATION', '未决问题缺少问题本身。');
-      const context = typeof raw.context === 'string' ? raw.context.trim() : '';
-      const evidence = isText(raw.evidence_timestamp) && isText(raw.evidence_quote)
-        ? evidenceFor(raw, transcript, markers, notes)
-        : {};
-      return { question: normalize(raw.question.trim()), context: normalize(context), ...evidence };
-    }),
+    decisions,
+    action_items,
+    open_questions,
     ssot_rule_refs: ruleIds.slice(),
   };
+  if (diagnostics.length) artifact.diagnostics = diagnostics;
   if (isObject(options.userSpeakerMap)) {
     const cleanMap = Object.fromEntries(Object.entries(options.userSpeakerMap).filter(([k, v]) => isText(k) && isText(v)).map(([k, v]) => [k.trim(), v.trim()]));
     if (Object.keys(cleanMap).length) artifact.user_speaker_map = cleanMap;
@@ -232,8 +335,9 @@ function buildArtifact(model, meetingId, transcript, markers, options = {}) {
   return artifact;
 }
 
-function* splitTranscript(transcript) {
-  const size = rules.chunk_size_chars;
+function* splitTranscript(transcript, chunkSize = rules.chunk_size_chars, overlapChars = rules.chunk_overlap_chars ?? 200) {
+  const size = Math.max(800, chunkSize);
+  const overlap = Math.min(Math.floor(size / 4), Math.max(0, overlapChars));
   let start = 0;
   while (start < transcript.length) {
     let end = Math.min(transcript.length, start + size);
@@ -243,7 +347,13 @@ function* splitTranscript(transcript) {
       else if (/[\uD800-\uDBFF]/.test(transcript[end - 1])) end--;
     }
     yield transcript.slice(start, end);
-    start = end;
+    if (end >= transcript.length) break;
+    let nextStart = end - overlap;
+    if (nextStart > start) {
+      const nl = transcript.indexOf('\n', nextStart);
+      if (nl >= 0 && nl < end) nextStart = nl + 1;
+    }
+    start = nextStart > start ? nextStart : end;
   }
 }
 
@@ -277,8 +387,30 @@ const formatNoteTs = (note) => (typeof note?.ts === 'string' && userNoteStampPat
   ? note.ts
   : Number.isFinite(note?.atMs) && note.atMs >= 0 ? new Date(note.atMs).toISOString().slice(11, 19).replace(/^00:/, '') : '会后';
 
+function mergeBalancedSummaries(parts, maxItems) {
+  const seen = new Set();
+  const merged = [];
+  const queues = parts.map((p) => (Array.isArray(p.executive_summary) ? p.executive_summary : []));
+  for (let round = 0; merged.length < maxItems; round++) {
+    let added = false;
+    for (const q of queues) {
+      if (round < q.length) {
+        const line = q[round];
+        if (!seen.has(line)) {
+          seen.add(line);
+          merged.push(line);
+          if (merged.length >= maxItems) break;
+        }
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return merged;
+}
+
 /** Generate a review draft using only the caller's original transcript, isolated notes, and model callback. */
-export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, onProgress, userSpeakerMap, templateId, templateName, templateSource, glossaryText } = {}) {
+export async function buildWorkflow({ transcript, generate, meetingId, notes = [], checkpoint = [], saveCheckpoint = async () => {}, onProgress, userSpeakerMap, templateId, templateName, templateSource, templatePrompt, keyPeople, glossaryText } = {}) {
   const normalizeTerm = typeof glossaryText === 'string' && glossaryText.trim() ? compileGlossary(glossaryText) : defaultNormalize;
   if (transcript == null || (typeof transcript === 'string' && !transcript.trim())) {
     fail('ERR_EMPTY_TRANSCRIPT', rules.error_codes.ERR_EMPTY_TRANSCRIPT);
@@ -306,31 +438,78 @@ export async function buildWorkflow({ transcript, generate, meetingId, notes = [
     ? '\n\n以下为独立会中手记（user_notes，与只读转写隔离；可补充背景/负责人/截止日，疑问不得升格为决策）：\n' +
       formattedNotes.map((n) => `[${n.ts}] ${n.text}`).join('\n')
     : '';
+  const peopleList = Array.isArray(keyPeople) ? keyPeople.filter((p) => isText(p?.name)).slice(0, 30) : [];
+  const peopleBlock = peopleList.length
+    ? '\n\n关键人名单（仅作识别参考，未在转写中明确确认前严禁擅自替换匿名说话人标签）：\n' +
+      peopleList.map((p) => p.role ? `${p.name.trim()}（${p.role.trim()}）` : p.name.trim()).join('、')
+    : '';
+  const templateBlock = isText(templatePrompt)
+    ? '\n\n当前会议模板关注重点（不得违背事实与证据规则）：\n' + templatePrompt.trim()
+    : '';
   const extract = async (source) => parseModel(await generate({
     system,
-    prompt: '以下为只读转写原文；按规则生成待核纪要。\n\n' + source + noteBlock,
+    prompt: '以下为只读转写原文；按规则生成待核纪要。' + templateBlock + peopleBlock + '\n\n' + source + noteBlock,
   }));
-  let model;
-  if (transcript.length > rules.progressive_char_threshold) {
-    const segments = splitTranscript(transcript).filter((seg) => /[\p{L}\p{N}]/u.test(seg));
+  const runChunked = async (chunkSize) => {
+    const segments = [...splitTranscript(transcript, chunkSize)].filter((seg) => /[\p{L}\p{N}]/u.test(seg));
+    const segHashes = segments.map((s) => createHash('sha256').update(s).digest('hex'));
+    const validCp = isObject(checkpoint) && checkpoint.version === 2 && checkpoint.chunkSize === chunkSize && Array.isArray(checkpoint.parts) && Array.isArray(checkpoint.hashes)
+      ? checkpoint
+      : null;
     const parts = [];
-    for (const segment of segments) {
+    const savedHashes = [];
+    for (let idx = 0; idx < segments.length; idx++) {
+      const segment = segments[idx];
       const segmentComparable = normalizeLineEndings(segment);
-      parts.push(checkpoint[parts.length] ?? buildArtifact(await extract(segment), meetingId, segmentComparable, indexTranscript(segmentComparable), { notes: formattedNotes }));
-      if (parts.length > checkpoint.length) await saveCheckpoint(parts);
+      const canReuse = validCp && validCp.hashes[idx] === segHashes[idx] && validCp.parts[idx] && parts.length === idx;
+      if (canReuse) {
+        parts.push(validCp.parts[idx]);
+        savedHashes.push(segHashes[idx]);
+      } else {
+        let rawPart;
+        try {
+          rawPart = await extract(segment);
+        } catch (err) {
+          if ((err?.code === 'ERR_CONTEXT_OVERFLOW' || err?.code === 'ERR_LLM_MAX_TOKENS') && chunkSize > 1200) {
+            return runChunked(Math.max(1000, Math.floor(chunkSize / 2)));
+          }
+          throw err;
+        }
+        parts.push(buildArtifact(rawPart, meetingId, segmentComparable, indexTranscript(segmentComparable), {
+          notes: formattedNotes,
+          fallbackTitle: '会议纪要',
+          allowEmptySummary: segments.length > 1,
+        }));
+        savedHashes.push(segHashes[idx]);
+        await saveCheckpoint({ version: 2, chunkSize, hashes: savedHashes.slice(), parts: parts.slice() });
+      }
       if (typeof onProgress === 'function') await onProgress({ completed: parts.length, total: segments.length });
     }
-    const uniq = (items, key) => [...new Map(items.map(item => [key(item),item])).values()];
-    const primary = parts.find(part => part.scene_type === 'meeting-requirements-review') ?? parts[0];
-    model = { ...primary,
-      secondary_scenes: uniq(parts.flatMap(part=>[part.scene_type, ...part.secondary_scenes]),x=>x),
-      executive_summary: uniq(parts.flatMap(part=>part.executive_summary),x=>x),
-      decisions: uniq(parts.flatMap(part=>part.decisions),x=>x.statement+'\n'+x.evidence_timestamp),
-      action_items: uniq(parts.flatMap(part=>part.action_items),x=>x.task+'\n'+x.evidence_timestamp),
-      open_questions: uniq(parts.flatMap(part=>part.open_questions),x=>x.question),
+    const uniq = (items, key) => [...new Map(items.map((item) => [key(item), item])).values()];
+    const primary = parts.find((part) => part.scene_type === 'meeting-requirements-review') ?? parts[0];
+    return {
+      ...primary,
+      secondary_scenes: uniq(parts.flatMap((part) => [part.scene_type, ...part.secondary_scenes]), (x) => x),
+      executive_summary: mergeBalancedSummaries(parts, schema.properties.executive_summary.maxItems),
+      decisions: uniq(parts.flatMap((part) => part.decisions), (x) => x.statement + '\n' + x.evidence_timestamp),
+      action_items: uniq(parts.flatMap((part) => part.action_items), (x) => x.task + '\n' + x.evidence_timestamp),
+      open_questions: uniq(parts.flatMap((part) => part.open_questions), (x) => x.question),
     };
+  };
+  let model;
+  if (transcript.length > rules.progressive_char_threshold) {
+    model = await runChunked(rules.chunk_size_chars);
   } else {
-    model = await extract(transcript);
+    try {
+      model = await extract(transcript);
+    } catch (err) {
+      if (err?.code === 'ERR_CONTEXT_OVERFLOW' || err?.code === 'ERR_LLM_MAX_TOKENS') {
+        const shrinkSize = err?.availablePromptTokens ? Math.max(1200, Math.min(rules.chunk_size_chars, Math.floor(err.availablePromptTokens * 0.6))) : Math.floor(rules.chunk_size_chars / 2);
+        model = await runChunked(shrinkSize);
+      } else {
+        throw err;
+      }
+    }
   }
   const artifact = buildArtifact(model, meetingId, comparable, markers, {
     notes: formattedNotes,

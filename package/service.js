@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, resolve, join, extname, dirname } from 'node:path';
 import { readFile, rm, stat } from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -90,7 +90,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
   const liveWarnings = health => (health?.warnings ?? [])
     .filter(item => USER_WARNING_CODES.includes(item.code)).map(item => item.message);
   const presented = row => {
-    const view=brief(row);
+    const view = { ...brief(row), hasArtifact: Boolean(row.artifact) };
     if (row.id===activeId && ['recording','pausing','paused','resuming','stopping'].includes(row.status)) {
       const health=recorder.health;
       if (health && ['stale','failed'].includes(health.state)) {
@@ -109,7 +109,7 @@ export function createMeetingService(ctx,root,life,deps={}) {
       view.processingProgress = { stage: 'transcribing', completed, total, ...(total > 0 ? { percent: Math.min(100, Math.round(completed / total * 100)) } : {}) };
     } else if (row.status === 'summarizing') {
       const p = row.summaryProgress;
-      const completed = Number(p?.completed ?? (Array.isArray(row.summaryCheckpoint) ? row.summaryCheckpoint.length : 0)) || 0;
+      const completed = Number(p?.completed ?? (Array.isArray(row.summaryCheckpoint) ? row.summaryCheckpoint.length : row.summaryCheckpoint?.parts?.length ?? 0)) || 0;
       const total = Number(p?.total) || 0;
       if (completed > 0 || total > 0) {
         view.processingProgress = { stage: 'summarizing', completed, total, ...(total > 0 ? { percent: Math.min(100, Math.round(completed / total * 100)) } : {}) };
@@ -120,9 +120,10 @@ export function createMeetingService(ctx,root,life,deps={}) {
   const detail = row => ({ ...presented(row), transcript:row.transcript ?? '', artifact:row.artifact ?? null, version:row.version ?? 0,
     approved:row.review?.approved ?? [], notes:row.notes ?? [],
     userSpeakerMap:row.userSpeakerMap ?? {}, templateId:row.templateId ?? '', templateName:row.templateName ?? '', templateSource:row.templateSource ?? '',
+    ...(row.summaryPendingReason ? { summaryPendingReason: row.summaryPendingReason } : {}),
     tracks:(row.tracks ?? []).map(({id,label,file}) => ({ id,label,mime:mime[extname(file)],url:'/api/meeting-workspace/media?id='+row.id+'&track='+encodeURIComponent(id) })),
     recordingElapsedMs:row.id===activeId ? (['stale','failed'].includes(recorder.health?.state) ? (recorder.health.committedElapsedMs ?? 0) : recorder.elapsedMs()) : (row.recordingElapsedMs ?? 0),
-    recordingTelemetry:row.id===activeId ? (recorder.health?.telemetry ?? null) : null });
+    recordingTelemetry:row.id===activeId && !['stale','failed'].includes(recorder.health?.state) ? (recorder.health?.telemetry ?? null) : null });
   const newRecord = (title,extra = {}) => ({ id:randomUUID(), title, createdAt:new Date().toISOString(), status:'queued', version:0, notes:[], ...extra });
   const startup = (async () => {
     await store.ensure();
@@ -130,16 +131,19 @@ export function createMeetingService(ctx,root,life,deps={}) {
     for (const row of await store.list()) {
       if (['transcribing','summarizing'].includes(row.status)) await store.change(row.id,r=>{r.status='queued';});
       if (row.status === 'importing') await store.change(row.id,r=>{r.status='failed';r.error='导入未完成，请重新导入原文件。';});
-      if (['starting','recording','pausing','paused','resuming','stopping'].includes(row.status)) {
+      if (['starting','recording','pausing','paused','resuming','stopping'].includes(row.status) || (row.status === 'failed' && !row.tracks?.length)) {
         let res;
         try { res = await recover(store.dir(row.id)); } catch {}
-        await store.change(row.id,r=>{
-          r.tracks = recordResult(r.id,res);
-          r.recordingElapsedMs = res?.elapsedMs ?? 0;
-          r.status = r.tracks.length ? 'queued' : 'failed';
-          r.warning = '上次录音被中断；只保留已恢复的音频。';
-          if (!r.tracks.length) r.error='没有可恢复的录音。';
-        });
+        if (res?.tracks?.length || row.status !== 'failed') {
+          await store.change(row.id,r=>{
+            r.tracks = recordResult(r.id,res);
+            r.recordingElapsedMs = res?.elapsedMs ?? 0;
+            r.status = r.tracks.length ? 'queued' : 'failed';
+            const formatWarn = w => typeof w === 'string' ? w : recorderMessage(w?.code, w?.message);
+            r.warning = ['上次录音被中断；只保留已恢复的音频。', ...(res?.warnings ?? []).map(formatWarn)].filter(Boolean).join(' ');
+            if (!r.tracks.length) r.error='没有可恢复的录音。';
+          });
+        }
       }
     }
   })();
@@ -221,7 +225,11 @@ export function createMeetingService(ctx,root,life,deps={}) {
           else throw userError('使用外部 ASR 前必须单独允许音频外发。');
         }
       }
-      if (config.allowTranscriptUpload && !available.models.some(x=>x.provider===config.summaryProvider && x.model===config.summaryModel)) throw userError('请先选择要固定使用的 DSH 纪要模型。');
+      const modelChanged = config.summaryProvider !== prevConfig.summaryProvider || config.summaryModel !== prevConfig.summaryModel || (config.allowTranscriptUpload && !prevConfig.allowTranscriptUpload);
+      const pinnedAvailable = available.models.some(x => x.provider === config.summaryProvider && x.model === config.summaryModel);
+      if (config.allowTranscriptUpload && (!config.summaryProvider || !config.summaryModel || (modelChanged && !pinnedAvailable))) {
+        throw userError('请先选择要固定使用的 DSH 纪要模型。');
+      }
       await store.writeSettings(config);
       // teamsReminder is intentionally outside policyKeys: toggling it must never abort
       // an in-flight transcription or summary (SC-MS-05 AC-14).
@@ -264,24 +272,44 @@ export function createMeetingService(ctx,root,life,deps={}) {
         signal.throwIfAborted();
         row = await store.change(id,r=>{r.transcript=transcript;r.status='summarizing';delete r.asrCheckpoint;delete r.asrRoute;});
       }
-      if (!config.allowTranscriptUpload) throw userError('转写已保存在本机。自动纪要未运行：未在设置允许向固定模型发送转写。');
-      row = await store.change(id,r=>{r.status='summarizing';r.error='';});
-      const route=JSON.stringify([config.summaryProvider,config.summaryModel]);
+      if (!config.allowTranscriptUpload || !config.summaryProvider || !config.summaryModel) {
+        await store.change(id, r => {
+          r.status = 'ready';
+          r.error = '';
+          delete r.summaryProgress;
+          r.summaryPendingReason = !config.allowTranscriptUpload ? 'upload_disabled' : 'model_unconfigured';
+        });
+        return;
+      }
+      row = await store.change(id, r => { r.status = 'summarizing'; r.error = ''; delete r.summaryPendingReason; });
+      const tpl = config.templates.find(t => t.id === row.templateId);
+      const route = createHash('sha256').update(JSON.stringify([
+        config.summaryProvider,
+        config.summaryModel,
+        row.transcript,
+        row.notes ?? [],
+        row.templateId ?? '',
+        tpl?.prompt ?? '',
+        config.glossaryText ?? '',
+        config.keyPeople ?? [],
+      ])).digest('hex');
       const result = await buildWorkflow({
-        transcript:row.transcript, meetingId:id, notes:row.notes,
-        userSpeakerMap:row.userSpeakerMap, templateId:row.templateId, templateName:row.templateName, templateSource:row.templateSource,
-        glossaryText:config.glossaryText,
-        checkpoint:row.summaryRoute===route?row.summaryCheckpoint:undefined,
-        saveCheckpoint:checkpoint=>store.change(id,r=>{r.summaryCheckpoint=checkpoint;r.summaryRoute=route;}),
-        onProgress:progress=>store.change(id,r=>{r.summaryProgress=progress;}),
-        generate:args=>summarize(ctx,args,signal,config),
+        transcript: row.transcript, meetingId: id, notes: row.notes,
+        userSpeakerMap: row.userSpeakerMap, templateId: row.templateId, templateName: row.templateName, templateSource: row.templateSource,
+        templatePrompt: tpl?.prompt,
+        keyPeople: config.keyPeople,
+        glossaryText: config.glossaryText,
+        checkpoint: row.summaryRoute === route ? row.summaryCheckpoint : undefined,
+        saveCheckpoint: checkpoint => store.change(id, r => { r.summaryCheckpoint = checkpoint; r.summaryRoute = route; }),
+        onProgress: progress => store.change(id, r => { r.summaryProgress = progress; }),
+        generate: args => summarize(ctx, args, signal, config),
       });
       signal.throwIfAborted();
-      await store.change(id,r=>{
+      await store.change(id, r => {
         r.version += 1;
-        r.artifact=result.artifact; delete r.summaryCheckpoint; delete r.summaryRoute; delete r.summaryProgress;
-        if (result.artifact.title && result.artifact.title!=='待确认') r.title=result.artifact.title;
-        r.review=null; r.status='ready';
+        r.artifact = result.artifact; delete r.summaryCheckpoint; delete r.summaryRoute; delete r.summaryProgress; delete r.summaryPendingReason;
+        if (result.artifact.title && result.artifact.title !== '待确认') r.title = result.artifact.title;
+        r.review = null; r.status = 'ready';
       });
     } catch (err) {
       if (!life.aborted) await store.change(id,r=>{r.status='failed';delete r.summaryProgress;r.error=safeError(controller.signal.aborted ? controller.signal.reason : err);});
@@ -388,7 +416,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
             if (!tracks.length) throw userError('录音未生成可用音轨。');
             const incident = tracks.length<2 || res.status!=='stopped' ? '录音不完整或发生设备中断，请核对原声。' : '';
             // Device/timestamp warnings must survive the stop so the finished meeting still explains itself.
-            const warnings = liveWarnings(recorder.health);
+            const formatWarn = w => typeof w === 'string' ? w : recorderMessage(w?.code, w?.message);
+            const warnings = [...new Set([...liveWarnings(recorder.health), ...(res.warnings ?? []).map(formatWarn)].filter(Boolean))];
             await store.change(id,r=>{
               r.tracks=tracks; r.recordingElapsedMs=res.elapsedMs; r.status='queued';
               r.warning=[incident,...warnings].filter(Boolean).join(' ') || undefined;
@@ -433,14 +462,15 @@ export function createMeetingService(ctx,root,life,deps={}) {
   async function desktopPinSnapshot() {
     await startup;
     const meetingId = activeId;
-    if (!meetingId) return { meetingId: null, status: 'idle' };
+    if (!meetingId) return { meetingId: null, status: 'idle', recordingHealth: 'idle' };
     const row = await store.get(meetingId);
-    if (meetingId !== activeId) return { meetingId: null, status: 'idle' };
+    if (meetingId !== activeId) return { meetingId: null, status: 'idle', recordingHealth: 'idle' };
     const health = recorder.health;
-    const clockFrozen = ['stale', 'failed'].includes(health?.state);
+    const recordingHealth = health?.state ?? 'healthy';
+    const clockFrozen = ['stale', 'failed'].includes(recordingHealth);
     const telemetry = clockFrozen ? null : health?.telemetry;
     const db = rms => Number.isFinite(rms) && rms >= 0 ? Math.min(0, Math.max(-100, 20 * Math.log10(rms || 0.00001))) : null;
-    return { meetingId, status: row.status, elapsedMs: clockFrozen ? health.committedElapsedMs ?? 0 : recorder.elapsedMs(), clockFrozen,
+    return { meetingId, status: row.status, elapsedMs: clockFrozen ? health.committedElapsedMs ?? 0 : recorder.elapsedMs(), clockFrozen, recordingHealth,
       warning: presented(row).warning, notes: (row.notes ?? []).slice(-24).map(n => ({ id:n.id, tsMs:n.atMs, text:n.text })),
       telemetry: telemetry ? { micDb:db(telemetry.micRms), sysDb:db(telemetry.sysRms), diskFreeMb:telemetry.diskFreeMb } : null };
   }
@@ -482,8 +512,12 @@ export function createMeetingService(ctx,root,life,deps={}) {
         if (typeof payload.templateName === 'string') r.templateName = payload.templateName.trim() || undefined;
         if (['auto','manual'].includes(payload.templateSource)) r.templateSource = payload.templateSource;
         if (payload.userSpeakerMap && typeof payload.userSpeakerMap === 'object' && !Array.isArray(payload.userSpeakerMap)) r.userSpeakerMap = payload.userSpeakerMap;
-        if (payload.retranscribe === true && r.tracks?.length) { delete r.transcript; delete r.asrCheckpoint; delete r.asrRoute; }
-        r.status='queued';r.error='';r.review=null;delete r.summaryCheckpoint;delete r.summaryRoute;
+        if (payload.retranscribe === true && r.tracks?.length) {
+          delete r.transcript; delete r.asrCheckpoint; delete r.asrRoute; delete r.summaryCheckpoint; delete r.summaryRoute;
+          delete r.artifact; delete r.review; r.version += 1;
+        }
+        else if (payload.regenerate === true) { delete r.summaryCheckpoint; delete r.summaryRoute; }
+        r.status='queued';r.error='';r.review=null;delete r.summaryPendingReason;
       });
       kick(); return {id};
     }
@@ -555,7 +589,8 @@ export function createMeetingService(ctx,root,life,deps={}) {
       const probe = systemPolicy === 'process'
         ? (deps.probeProcess ?? probeProcessLoopback)
         : playTone ? (deps.probeWithTone ?? probeWithTestTone) : (deps.probeDevices ?? probeAudioDevices);
-      const result = await probe({ devices: { micDeviceId, systemDeviceId, systemPolicy }, durationMs, signal: life });
+      const probeTrack = ['mic', 'system', 'both'].includes(payload.track) ? payload.track : 'both';
+      const result = await probe({ devices: { micDeviceId, systemDeviceId, systemPolicy }, durationMs, track: probeTrack, signal: life });
       return playTone ? { ...result, testTone: result?.testTone ?? { played: false, durationMs } } : result;
     }
     if (name==='teams_dismiss') {

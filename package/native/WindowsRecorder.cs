@@ -757,6 +757,7 @@ namespace MeetingWorkspace {
             bool IsCommunications { get; }
             int SessionCount { get; }
             bool OnlySilence { get; }
+            long NonSilentPackets { get; }
             bool Lost { get; }
             bool Degraded { get; }
             bool UsedFallback { get; }
@@ -786,6 +787,7 @@ namespace MeetingWorkspace {
             public bool IsCommunications { get { return track.IsCommunications; } }
             public int SessionCount { get { return track.SessionCount; } }
             public bool OnlySilence { get { return track.OnlySilence; } }
+            public long NonSilentPackets { get { return track.NonSilentPackets; } }
             public bool Lost { get { return track.Lost; } }
             public bool Degraded { get { return track.Degraded; } }
             public bool UsedFallback { get { return track.UsedFallback; } }
@@ -868,6 +870,7 @@ namespace MeetingWorkspace {
             internal int SessionCount { get; private set; }
             private long nonSilentPackets, silentPackets;
             internal bool OnlySilence { get { return silentPackets > 0 && nonSilentPackets == 0; } }
+            internal long NonSilentPackets { get { return nonSilentPackets; } }
             internal long TotalPackets { get { return nonSilentPackets + silentPackets; } }
             internal void RefreshSessions() {
                 if (!loopback || audio == null || processPid > 0) return;
@@ -1098,6 +1101,7 @@ namespace MeetingWorkspace {
 
             internal bool Start() {
                 if (lost) return false;
+                if (started) return true;
                 try {
                     Check(audio.Start(), name + ": start");
                     started = true;
@@ -1142,7 +1146,7 @@ namespace MeetingWorkspace {
                                 nonSilentPackets++;
                             } else {
                                 silentPackets++;
-                                if (resampler != null) Array.Clear(packet, 0, count);
+                                Array.Clear(packet, 0, count);
                             }
                             if (resampler == null) {
                                 payload = packet;
@@ -1238,6 +1242,10 @@ namespace MeetingWorkspace {
             public int SessionCount { get { int count = 0; foreach (Output output in outputs) count += output.Track.SessionCount; return count; } }
             public bool OnlySilence {
                 get { foreach (Output output in outputs) if (!output.Track.OnlySilence) return false; return outputs.Count != 0; }
+            }
+            private long totalNonSilentPackets;
+            public long NonSilentPackets {
+                get { return totalNonSilentPackets; }
             }
             public bool Lost { get { return lost; } }
             public bool Degraded { get { return degraded; } }
@@ -1417,13 +1425,19 @@ namespace MeetingWorkspace {
             }
 
             private void Offer(Output output, byte[] data, int count, uint flags, ulong qpc) {
-                long start = Grid((long)qpc);
+                long nowTicks = Now();
+                long safeQpc = (long)qpc;
+                if ((flags & TimestampError) != 0 || safeQpc <= 0 || safeQpc > nowTicks + 5000000L || safeQpc < origin - 3000000L) {
+                    safeQpc = nowTicks;
+                }
+                long start = Grid(safeQpc);
                 // One output stays continuous on the shared grid: consecutive packets snap together
                 // and never step backwards (a packet overlap is trimmed, as Wave would do).
                 if (output.Anchored && Math.Abs(start - output.End) <= SnapFrames) start = output.End;
                 else if (output.Anchored && start < output.End) start = output.End;
                 output.Anchored = true;
                 output.End = start + count;
+                if (output.Pending.Count >= 512) output.Pending.RemoveRange(0, output.Pending.Count - 256);
                 // Track reuses its packet buffer for the next packet, so hold a private copy.
                 byte[] copy = new byte[checked(count * target.Align)];
                 Buffer.BlockCopy(data, 0, copy, 0, copy.Length);
@@ -1479,8 +1493,10 @@ namespace MeetingWorkspace {
                             frames = (int)Math.Min(frames, end - mixed - at);
                             if (frames <= 0) continue;
                             int from = chunk.Offset + (int)(Math.Max(chunk.Start, mixed) - chunk.Start);
-                            Add(chunk.Data, from, at, frames);
-                            if (!chunk.Silent) allSilent = false;
+                            if (!chunk.Silent) {
+                                Add(chunk.Data, from, at, frames);
+                                allSilent = false;
+                            }
                         }
                     long fromFrame = mixed;
                     mixed = end;
@@ -1491,6 +1507,7 @@ namespace MeetingWorkspace {
                             chunk.Offset += used;
                             chunk.Start += used;
                         }
+                    if (!allSilent) totalNonSilentPackets++;
                     append(block, (int)(end - fromFrame), allSilent ? Silent : 0, Stamp(fromFrame));
                 }
             }
@@ -1987,63 +2004,75 @@ namespace MeetingWorkspace {
         // meters for a bounded time and prints telemetry lines. It writes no files and
         // takes no .recorder-lock, but the host still refuses it during a live recording.
         public static void Probe(string micDeviceId, string systemDeviceId, string systemPolicy, int durationMs) {
+            Probe(micDeviceId, systemDeviceId, systemPolicy, durationMs, "both");
+        }
+
+        public static void Probe(string micDeviceId, string systemDeviceId, string systemPolicy, int durationMs, string probeTrack) {
             if (durationMs < 500) durationMs = 500;
             if (durationMs > 15000) durationMs = 15000;
+            string trackMode = string.IsNullOrEmpty(probeTrack) ? "both" : probeTrack.ToLowerInvariant();
+            bool wantMic = trackMode != "system";
+            bool wantSys = trackMode != "mic";
             IDevices enumerator = (IDevices)new DeviceEnumerator();
+            Track mic = null;
+            IStream playback = null;
             try {
                 bool autoComm = systemPolicy == "auto-comm";
                 // The probe opens exactly what a recording opens: every output unless a device is
                 // pinned or process loopback was chosen.
                 bool follow = systemPolicy != "process" && string.IsNullOrEmpty(systemDeviceId);
-                using (var mic = new Track(enumerator, false, micDeviceId, false))
-                using (IStream playback = follow ? (IStream)new OutputFollow(enumerator)
-                    : new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm))) {
-                    playback.RefreshSessions();
-                    var followed = playback as OutputFollow;
-                    var names = new StringBuilder("[");
-                    if (followed != null)
-                        for (int i = 0; i < followed.Count; i++) { if (i != 0) names.Append(','); names.Append(Quote(followed.Names()[i])); }
-                    names.Append(']');
-                    Console.WriteLine("event {\"type\":\"probe-open\",\"micFallback\":" + (mic.UsedFallback ? "true" : "false") +
-                        ",\"sysFallback\":" + (playback.UsedFallback ? "true" : "false") +
-                        ",\"commEndpointDiffers\":" + (playback.CommEndpointDiffers ? "true" : "false") +
-                        ",\"sysEndpointId\":" + Quote(playback.DeviceId ?? string.Empty) +
-                        ",\"sysEndpointName\":" + Quote(followed != null ? "" : playback.DeviceName ?? string.Empty) +
-                        ",\"sysIsComm\":" + (playback.IsCommunications ? "true" : "false") +
-                        ",\"sysSessionCount\":" + playback.SessionCount.ToString(CultureInfo.InvariantCulture) +
-                        (followed != null ? ",\"sysFollow\":true,\"sysFollowedNames\":" + names : "") + "}");
-                    mic.Start();
-                    playback.Start();
-                    long deadline = Now() + durationMs * 10000L;
-                    long lastReport = 0;
-                    while (Now() < deadline) {
-                        mic.Drain((data, count, flags, qpc) => { });
-                        playback.Drain((data, count, flags, qpc) => { });
-                        long now = Now();
-                        if (now - lastReport >= 3000000L) {
-                            lastReport = now;
-                            playback.RefreshSessions();
-                            double micRms = mic.TakeRms(), sysRms = playback.TakeRms();
-                            Console.WriteLine("telemetry {\"ms\":" + ((now - (deadline - durationMs * 10000L)) / 10000m).ToString(CultureInfo.InvariantCulture) +
-                                ",\"micRms\":" + micRms.ToString("F4", CultureInfo.InvariantCulture) +
-                                ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) +
-                                ",\"micState\":\"" + mic.TelemetryState() + "\",\"sysState\":\"" + playback.TelemetryState() + "\"" +
-                                ",\"sysSessionCount\":" + playback.SessionCount.ToString(CultureInfo.InvariantCulture) +
-                                ",\"sysSilentOnly\":" + (playback.OnlySilence ? "true" : "false") + "}");
-                            Console.Out.Flush();
-                        }
-                        Thread.Sleep(5);
+                if (wantMic) mic = new Track(enumerator, false, micDeviceId, false);
+                if (wantSys) playback = follow ? (IStream)new OutputFollow(enumerator)
+                    : new TrackStream(new Track(enumerator, true, systemDeviceId, autoComm));
+                if (playback != null) playback.RefreshSessions();
+                var followed = playback as OutputFollow;
+                var names = new StringBuilder("[");
+                if (followed != null)
+                    for (int i = 0; i < followed.Count; i++) { if (i != 0) names.Append(','); names.Append(Quote(followed.Names()[i])); }
+                names.Append(']');
+                Console.WriteLine("event {\"type\":\"probe-open\",\"micFallback\":" + (mic != null && mic.UsedFallback ? "true" : "false") +
+                    ",\"sysFallback\":" + (playback != null && playback.UsedFallback ? "true" : "false") +
+                    ",\"commEndpointDiffers\":" + (playback != null && playback.CommEndpointDiffers ? "true" : "false") +
+                    ",\"sysEndpointId\":" + Quote(playback != null ? (playback.DeviceId ?? string.Empty) : string.Empty) +
+                    ",\"sysEndpointName\":" + Quote(followed != null ? "" : (playback != null ? (playback.DeviceName ?? string.Empty) : string.Empty)) +
+                    ",\"sysIsComm\":" + (playback != null && playback.IsCommunications ? "true" : "false") +
+                    ",\"sysSessionCount\":" + (playback != null ? playback.SessionCount : 0).ToString(CultureInfo.InvariantCulture) +
+                    (followed != null ? ",\"sysFollow\":true,\"sysFollowedNames\":" + names : "") + "}");
+                if (mic != null) mic.Start();
+                if (playback != null) playback.Start();
+                long deadline = Now() + durationMs * 10000L;
+                long lastReport = 0;
+                while (Now() < deadline) {
+                    if (mic != null) mic.Drain((data, count, flags, qpc) => { });
+                    if (playback != null) playback.Drain((data, count, flags, qpc) => { });
+                    long now = Now();
+                    if (now - lastReport >= 3000000L) {
+                        lastReport = now;
+                        if (playback != null) playback.RefreshSessions();
+                        double micRms = mic != null ? mic.TakeRms() : 0, sysRms = playback != null ? playback.TakeRms() : 0;
+                        Console.WriteLine("telemetry {\"ms\":" + ((now - (deadline - durationMs * 10000L)) / 10000m).ToString(CultureInfo.InvariantCulture) +
+                            ",\"micRms\":" + micRms.ToString("F4", CultureInfo.InvariantCulture) +
+                            ",\"sysRms\":" + sysRms.ToString("F4", CultureInfo.InvariantCulture) +
+                            ",\"micState\":\"" + (mic != null ? mic.TelemetryState() : "skipped") + "\",\"sysState\":\"" + (playback != null ? playback.TelemetryState() : "skipped") + "\"" +
+                            ",\"sysSessionCount\":" + (playback != null ? playback.SessionCount : 0).ToString(CultureInfo.InvariantCulture) +
+                            ",\"sysSilentOnly\":" + (playback != null && playback.OnlySilence ? "true" : "false") + "}");
+                        Console.Out.Flush();
                     }
-                    playback.Stop();
-                    mic.Stop();
-                    Console.WriteLine("probe-done");
-                    Console.Out.Flush();
+                    Thread.Sleep(5);
                 }
+                if (playback != null) playback.Stop();
+                if (mic != null) mic.Stop();
+                Console.WriteLine("probe-done");
+                Console.Out.Flush();
             } catch (RecorderFault fault) {
                 Console.WriteLine("error " + fault.Code + " " + fault.Message);
                 Console.Out.Flush();
                 throw;
-            } finally { Release(enumerator); }
+            } finally {
+                if (playback != null) playback.Dispose();
+                if (mic != null) mic.Dispose();
+                Release(enumerator);
+            }
         }
 
         private static void RunCore(string directory, string micDeviceId, string systemDeviceId, string systemPolicy) {
@@ -2165,7 +2194,7 @@ namespace MeetingWorkspace {
             // packets) proves the endpoint is alive; only a total absence of packets for
             // 20 s of continuous recording raises the user-facing warning.
             long sysNoPacketsSince = 0, sysLastPackets = 0; bool sysSilentWarned = false;
-            long sysSilentSince = 0, sysLastSilentFrames = 0, sysNoSessionSince = 0;
+            long sysSilentSince = 0, sysLastNonSilent = 0, sysSilentWindowPackets = 0, sysWarnedNonSilent = 0, sysNoSessionSince = 0;
             long dualBytesPerSec = (long)mic.Target.Rate * mic.Target.Align + (long)playback.Target.Rate * playback.Target.Align;
             long earlyWarnBytes = Math.Max(512L * 1024 * 1024, MinFreeBytesToContinue + dualBytesPerSec * 300);
             bool skewChecked = false;
@@ -2195,6 +2224,10 @@ namespace MeetingWorkspace {
                     IStream track = pass == 0 ? micStream : playback;
                     if (!track.Lost || now < track.NextAttempt) continue;
                     bool reopened = track.TryReopen();
+                    if (reopened && running) {
+                        reopened = track.Start();
+                        if (!reopened) track.MarkLost(now);
+                    }
                     if (reopened && track.Switches != seenSwitches[pass]) {
                         seenSwitches[pass] = track.Switches;
                         Console.WriteLine("event {\"type\":\"device-switched\",\"track\":\"" + (pass == 0 ? "mic" : "system") +
@@ -2204,9 +2237,7 @@ namespace MeetingWorkspace {
                             Console.WriteLine("event {\"type\":\"endpoint-mismatch\",\"track\":\"system\"}");
                         }
                     }
-                    if (reopened) {
-                        if (running) track.Start();
-                    } else if (now - track.LostSince > ReconnectWindowTicks && !track.Degraded) {
+                    if (!reopened && now - track.LostSince > ReconnectWindowTicks && !track.Degraded) {
                         track.MarkDegraded();
                         Console.WriteLine("warn RECORDER_DEVICE_DEGRADED " + (pass == 0 ? "microphone" : "system-playback") +
                             " device unavailable; timeline padded with silence");
@@ -2279,7 +2310,7 @@ namespace MeetingWorkspace {
                     save("paused", "disk-low", end, true);
                     running = false;
                     heartbeat();
-                    Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB; recording paused");
+                    Console.WriteLine("warn RECORDER_DISK_AUTO_PAUSED free space below 150 MiB; recording paused");
                     Console.WriteLine("paused " + Ms(cursor));
                     Console.Out.Flush();
                 } else if (freeBytes >= 0 && freeBytes < earlyWarnBytes && Now() - lastDiskWarn >= 60 * TicksPerSecond) {
@@ -2328,11 +2359,12 @@ namespace MeetingWorkspace {
                         try { freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).AvailableFreeSpace; }
                         catch (Exception) { }
                         if (freeBytes < MinFreeBytesToContinue) {
-                            Console.WriteLine("warn RECORDER_DISK_LOW free space below 150 MiB; recording paused");
+                            Console.WriteLine("warn RECORDER_DISK_AUTO_PAUSED free space below 150 MiB; recording paused");
                             Console.WriteLine("paused " + Ms(cursor));
                             Console.Out.Flush();
                             continue;
                         }
+                        sysNoPacketsSince = 0; sysSilentSince = 0; sysNoSessionSince = 0; sysLastNonSilent = playback.NonSilentPackets; sysSilentWindowPackets = playbackWave.Packets;
                         Console.WriteLine("resuming " + Ms(cursor));
                         Console.Out.Flush();
                         begin();
@@ -2369,32 +2401,42 @@ namespace MeetingWorkspace {
                     // ENDPOINT_UNUSED remains pinned-device-only; follow mode has no single endpoint.
                     if (running) {
                         long sysPackets = playbackWave.Packets;
-                        long silentSystemFrames = playbackWave.SilentFrames;
-                        bool systemSoundPresent = sysPackets > 100 && !playback.OnlySilence;
-                        bool packetFlowPresent = sysPackets > 100;
-                        if (sysSilentWarned && (systemSoundPresent || packetFlowPresent && playback.SessionCount > 0)) {
+                        long nonSilent = playback.NonSilentPackets;
+                        bool isFollow = playback is OutputFollow;
+                        if (sysSilentWarned && nonSilent > sysWarnedNonSilent) {
                             sysSilentWarned = false;
                             sysNoPacketsSince = 0; sysSilentSince = 0; sysNoSessionSince = 0;
+                            sysLastNonSilent = nonSilent; sysSilentWindowPackets = sysPackets;
                             Console.WriteLine("event {\"type\":\"system-sound-resumed\",\"track\":\"system\"}");
                         }
                         if (sysPackets != sysLastPackets) { sysLastPackets = sysPackets; sysNoPacketsSince = 0; }
                         else if (sysNoPacketsSince == 0) { sysNoPacketsSince = now; }
-                        if (silentSystemFrames != sysLastSilentFrames) { sysLastSilentFrames = silentSystemFrames; sysSilentSince = 0; }
-                        else if (sysSilentSince == 0) { sysSilentSince = now; }
+                        if (nonSilent != sysLastNonSilent) {
+                            sysLastNonSilent = nonSilent;
+                            sysSilentWindowPackets = sysPackets;
+                            sysSilentSince = 0;
+                        } else if (sysPackets > sysSilentWindowPackets && sysNoPacketsSince == 0) {
+                            if (sysSilentSince == 0) sysSilentSince = now;
+                        } else if (sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 2 * TicksPerSecond) {
+                            sysSilentSince = 0;
+                        }
                         if (playback.SessionCount > 0) sysNoSessionSince = 0;
                         else if (sysNoSessionSince == 0 && sysPackets > 0) sysNoSessionSince = now;
-                        if (!sysSilentWarned && sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 20 * TicksPerSecond) {
+                        if (!sysSilentWarned && !isFollow && sysNoPacketsSince != 0 && now - sysNoPacketsSince >= 20 * TicksPerSecond) {
                             sysSilentWarned = true;
+                            sysWarnedNonSilent = nonSilent;
                             Console.WriteLine("warn RECORDER_SYSTEM_NO_PACKETS system playback received no data for 20 seconds");
                             Console.WriteLine("event {\"type\":\"system-no-packets\",\"track\":\"system\"}");
                         } else if (!sysSilentWarned && sysSilentSince != 0 && now - sysSilentSince >= 20 * TicksPerSecond &&
-                            playback.OnlySilence && sysPackets > 100) {
+                            (sysPackets - sysSilentWindowPackets) > 100) {
                             sysSilentWarned = true;
+                            sysWarnedNonSilent = nonSilent;
                             Console.WriteLine("warn RECORDER_SYSTEM_SILENT system playback delivered only silent packets for 20 seconds");
                             Console.WriteLine("event {\"type\":\"system-silent\",\"track\":\"system\"}");
-                        } else if (!sysSilentWarned && !(playback is OutputFollow) && sysNoSessionSince != 0 &&
+                        } else if (!sysSilentWarned && !isFollow && sysNoSessionSince != 0 &&
                             now - sysNoSessionSince >= 20 * TicksPerSecond && playback.SessionCount == 0 && playback.OnlySilence) {
                             sysSilentWarned = true;
+                            sysWarnedNonSilent = nonSilent;
                             Console.WriteLine("warn RECORDER_SYSTEM_ENDPOINT_UNUSED no application is playing on the pinned system endpoint");
                             Console.WriteLine("event {\"type\":\"endpoint-unused\",\"track\":\"system\"}");
                         }

@@ -4,6 +4,7 @@ param(
     [switch]$ListDevices,
     [switch]$Probe,
     [int]$ProbeMs = 4000,
+    [string]$ProbeTrack = 'both',
     # Renders a WAV straight to one render endpoint so the settings-page test tone
     # lands on the same device the probe captures.
     [switch]$PlayTone,
@@ -28,7 +29,7 @@ try {
         exit 0
     }
     if ($Probe) {
-        [MeetingWorkspace.WindowsRecorder]::Probe($micId, $sysId, $sysPolicy, $ProbeMs)
+        [MeetingWorkspace.WindowsRecorder]::Probe($micId, $sysId, $sysPolicy, $ProbeMs, $ProbeTrack)
         exit 0
     }
     if ($PlayTone) {

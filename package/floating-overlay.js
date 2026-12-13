@@ -45,7 +45,7 @@ function stateFrame(raw, session, seq) {
   const state = {
     v: VERSION, type: 'state', sessionId: session.id, seq, meetingId,
     status: boundedText(raw.status, 64) || 'idle', elapsedMs: Math.max(0, finite(raw.elapsedMs) ?? 0),
-    clockFrozen: raw.clockFrozen === true, notes: [],
+    clockFrozen: raw.clockFrozen === true, recordingHealth: boundedText(raw.recordingHealth, 32) || (raw.clockFrozen === true ? 'stale' : 'idle'), notes: [],
     telemetry: {
       micDb: finite(raw.telemetry?.micDb), sysDb: finite(raw.telemetry?.sysDb), diskFreeMb: finite(raw.telemetry?.diskFreeMb),
     },

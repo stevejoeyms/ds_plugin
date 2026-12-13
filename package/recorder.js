@@ -166,6 +166,13 @@ async function finalizeRecording(dir, { sidecarFailure } = {}) {
   if (!tracks.some(track => track.capturedFrames > 0)) {
     throw recorderError('RECORDER_NO_TRACKS', 'Could not publish usable recorder tracks: ' + diagnostics.join('; '));
   }
+  if ((checkpoint.elapsedMs ?? 0) >= 5000) {
+    for (const track of tracks) {
+      if ((track.capturedFrames ?? 0) === 0) {
+        warnings.push('部分音轨未采集到有效音频帧（' + (track.label || track.id) + '）。');
+      }
+    }
+  }
   const complete = checkpoint.status === 'stopped' && checkpoint.reason === 'stop' &&
     !sidecarFailure && tracks.length === descriptors.length;
   if (!complete) diagnostics.push('Salvaged from ' + checkpoint.status + ' checkpoint (' + checkpoint.reason + ')');
@@ -344,7 +351,7 @@ async function playToneFile(file, endpointId, signal, timeoutMs) {
 // endpoint is reported as a warning plus testTone.matchesCapture = false; it is never
 // silently upgraded to a passing test.
 // The chime lasts under two seconds; four is enough to hear it and see the meter settle.
-export async function probeWithTestTone({ devices = {}, durationMs = 4000, signal, onTelemetry } = {}) {
+export async function probeWithTestTone({ devices = {}, durationMs = 4000, track = 'both', signal, onTelemetry } = {}) {
   const ms = Math.max(2000, Math.min(15000, Math.round(durationMs) || 4000));
   const wav = path.join(process.env.TEMP || process.env.TMP || '.', 'dsh-meeting-tone-' + process.pid + '-' + Date.now() + '.wav');
   await fs.writeFile(wav, testToneWave());
@@ -366,7 +373,7 @@ export async function probeWithTestTone({ devices = {}, durationMs = 4000, signa
   })();
   try {
     const result = await probeAudioDevices({
-      devices, durationMs: ms, signal, onTelemetry,
+      devices, durationMs: ms, track, signal, onTelemetry,
       onOpen: value => { openSeen = value; },
     });
     const outcome = await playback;
@@ -396,10 +403,11 @@ export async function probeWithTestTone({ devices = {}, durationMs = 4000, signa
 
 // Settings-page level probe: opens the same endpoints a recording would open and
 // meters them for a bounded window. The caller must refuse it during a live meeting.
-export async function probeAudioDevices({ devices = {}, durationMs = 4000, signal, onTelemetry, onOpen } = {}) {
+export async function probeAudioDevices({ devices = {}, durationMs = 4000, track = 'both', signal, onTelemetry, onOpen } = {}) {
   if (process.platform !== 'win32') throw recorderError('RECORDER_PLATFORM', 'Windows is required for WASAPI recording');
   const ms = Math.max(500, Math.min(15000, Math.round(durationMs) || 4000));
-  const child = spawn(powershellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', script, '-Probe', '-ProbeMs', String(ms)], {
+  const probeTrack = ['mic', 'system', 'both'].includes(track) ? track : 'both';
+  const child = spawn(powershellPath(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', script, '-Probe', '-ProbeMs', String(ms), '-ProbeTrack', probeTrack], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...deviceEnv(devices) },
   });
   return await new Promise((resolve, reject) => {
@@ -537,9 +545,9 @@ function sidecar(child, onHeartbeat, options = {}) {
           const entry = pendingQueue.splice(resumeIdx, 1)[0];
           clearTimeout(entry.ackTimer);
           clearTimeout(entry.completeTimer);
-          const diskWarn = state.warnings.find(w => w.code === 'RECORDER_DISK_LOW');
+          const diskWarn = state.warnings.find(w => w.code === 'RECORDER_DISK_AUTO_PAUSED') ?? state.warnings.find(w => w.code === 'RECORDER_DISK_LOW');
           const err = Object.assign(
-            recorderError(diskWarn ? 'RECORDER_DISK_LOW' : 'RECORDER_EXIT', diskWarn?.message || 'Recorder remained paused'),
+            recorderError(diskWarn ? diskWarn.code : 'RECORDER_EXIT', diskWarn?.message || 'Recorder remained paused'),
             { keepPaused: true }
           );
           entry.acked = true;
