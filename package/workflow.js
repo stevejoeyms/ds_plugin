@@ -60,7 +60,7 @@ const system = [
   '正文用简洁纯文本，不带录音时间、说话人标签、引文或 Markdown 标记。保留业务时间与关键数字。各栏不重复，同一事项以会上最后明确的结论为准。',
   '字段：title、date（原文明确才填，否则"待确认"）、scene_type（' + scenes.join(' | ') + '）、secondary_scenes、executive_summary（1–5 条短句组成的字符串数组）、decisions、action_items、open_questions。',
   'decisions 每项：statement、status="已确认"、evidence_timestamp、evidence_quote，最多 6 条。action_items 每项：task、owner、due_date、evidence_timestamp、evidence_quote，最多 6 条。',
-  'evidence_timestamp 用原文行首 MM:SS / H:MM:SS 或 A-B 升序范围；evidence_quote 直接复制能独立证明该项的连续短句，保留原文助词和错别字，不得润色、拼接或删掉否定词。若引用独立会中手记(user_notes)，设 evidence_source="user_note" 且 evidence_timestamp 用手记 ts（"会前"/"会后"/MM:SS）；手记疑问不得升格为已确认决策。没明确指派或截止日就填"待确认"。open_questions 只列会上仍未解决的业务问题，每项含 question、context。仅提议或已取消的事项不算待办。允许无决策无待办。',
+  'evidence_timestamp 用原文行首 MM:SS / H:MM:SS 或 A-B 升序范围；evidence_quote 直接复制能独立证明该项的连续短句，保留原文助词和错别字，不得润色、拼接或删掉否定词。若引用独立会中手记(user_notes)，设 evidence_source="user_note" 且 evidence_timestamp 用手记 ts（"会前"/"会后"/MM:SS）；手记疑问不得升格为已确认决策。自我介绍后明确认领的任务保留姓名，引用要包含自我介绍及承诺。相对期限照录，不推算日期。没明确指派或截止日就填"待确认"。open_questions 只列会上仍未解决的业务问题，每项含 question、context。仅提议或已取消的事项不算待办。允许无决策无待办。',
 ].join('\n');
 
 function extractSingleJsonObject(raw) {
@@ -240,6 +240,7 @@ function evidenceFor(item, transcript, markers, notes = []) {
 
 const anonymous = /^(?:speaker\b|说话人|发言人|与会者|未知|未确认|待定|我$|我们$|你$|他$|她$)/i;
 const absoluteDate = /^(?:(?:\d{4}[-/.])?\d{1,2}[-/.]\d{1,2}|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号])$/;
+const relativeDay = /(?:今天|明天|后天|(?:本|这|下下?)?(?:周|星期)[一二三四五六日天])(?:早上|上午|中午|下午|傍晚|晚上|下班)?(?:[零一二三四五六七八九十两\d]{1,3}点(?:半|[零一二三四五六七八九十\d]{1,3}分)?|(?:[01]?\d|2[0-3]):[0-5]\d)?/;
 const tentative = /尽量|争取|暂定|大概|可能|希望|预计|建议|待定|待确认|未定|\b(?:maybe|tentative|suggest|hopefully|if possible)\b/i;
 const clauses = (text) => text.split(/[\r\n。！？；;!?]+/);
 
@@ -250,14 +251,22 @@ function groundedOwner(owner, quote) {
   const assignment = new RegExp('(?:由|交给)\\s*' + name + '(?=\\s|[，,。；;]|负责|跟进|完成|处理|提交|确认|更新|执行|整理)|' +
     name + '\\s*(?:来)?(?:负责|跟进|牵头)|负责人\\s*(?:为|是|[:：])\\s*' + name + '|' +
     '\\b' + name + '\\s+(?:owns|will handle|will be responsible for)\\b', 'i');
+  const self = new RegExp('(?:^|[，,])\\s*我是' + name + '\\s*[，,]\\s*(?:' + relativeDay.source +
+    '(?:之?前)?[，,]?\\s*)?我(?:负责|(?:来|会)(?:把|整理|提交|跟进|完成|修复|更新|处理|发出))');
   // A name merely appearing (for example as the speaker or contact) is not an assignment.
   return clauses(quote).some((clause) => clause.includes(value) && !tentative.test(clause) &&
-    !/无需|不用|不由|不负责|不是|\bnot\b/i.test(clause) && assignment.test(clause)) ? value : pending;
+    !/无需|不用|不由|不负责|不是|\bnot\b/i.test(clause) && (assignment.test(clause) || self.test(clause))) ? value : pending;
 }
 
 function groundedDate(date, quote, meetingDate = false) {
   const value = isText(date) ? date.trim() : pending;
-  if (!absoluteDate.test(value)) return pending;
+  if (!absoluteDate.test(value)) {
+    if (meetingDate || !new RegExp('^' + relativeDay.source + '(?:之?前)?$').test(value)) return pending;
+    const day = '(?<![本这下上每])' + escapeRegExp(value.replace(/之?前$/, ''));
+    const deadline = new RegExp(day + '(?:之?前|截止)|(?:最晚|截止到?|不晚于)' + day + '(?![早上中下晚\\d])');
+    return clauses(quote).some(c => c.includes(value) && !tentative.test(c) && !/不是|不必|无需|改到|取消/.test(c) && deadline.test(c))
+      ? value : pending;
+  }
   const literal = '(?<![0-9])' + escapeRegExp(value) + '(?![0-9])';
   const role = meetingDate
     ? new RegExp('(?:会议日期|会议时间|开会日期|今天是|meeting date)[：:\\s为是]*' + literal, 'i')
@@ -312,8 +321,14 @@ function buildArtifact(model, meetingId, transcript, markers, options = {}) {
         degradedQuestions.push({ question: normalize(item.statement.trim()), context: '手记中的疑问或待确认内容不能升格为已确认决策。' });
         continue;
       }
-      const checkText = decisionContext(_slice || evidence.evidence_quote, evidence.evidence_quote);
-      if (/(?:未(?:最终)?决定|不决定|没决定|不确认|未确认(?![:：])|不同意|并未|还没|尚未|并非|撤回决定|取消决定|推翻|不拍板|没拍板|未拍板|尚未确认|还没确认|仅(?:仅)?是建议|只是建议|只做讨论|待表决|尚未达成一致|仍在讨论|待讨论|暂定|建议|提议|讨论|探讨|考虑|初步|待定|待确认|或可|怎么看|如何|[？?])/.test(checkText)) {
+      let checkText = decisionContext(_slice || evidence.evidence_quote, evidence.evidence_quote);
+      // Scope can be settled while its date remains open. Never strip a veto or
+      // accept a dated claim on the strength of an undated decision.
+      if (/(?:今天决定|最终决定|正式决定|已拍板|一致同意)/.test(evidence.evidence_quote) &&
+          !/日期|时间|排期|定于|如期|按期|[年月周日号天季时]|[\d一二三四五六七八九十]点|星期|\d[-/.:]/.test(item.statement)) {
+        checkText = checkText.replace(/[，,。]\s*(?:具体)?日期(?:还没(?:有)?定|尚未确定|待定)[。.]?\s*$/, '');
+      }
+      if (/(?:未(?:最终)?决定|不决定|没决定|不确认|未确认(?![:：])|不同意|并未|还没|尚未|并非|否决|撤销|撤回决定|取消|推翻|不拍板|没拍板|未拍板|尚未确认|还没确认|仅(?:仅)?是建议|只是建议|只做讨论|待表决|尚未达成一致|仍在讨论|待讨论|暂定|建议|提议|讨论|探讨|考虑|初步|待定|待确认|或可|怎么看|如何|[？?])/.test(checkText)) {
         degradedQuestions.push({ question: normalize(item.statement.trim()), context: '原文含未确认或建议性表述，已转入待核问题。' });
         continue;
       }
