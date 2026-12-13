@@ -412,6 +412,9 @@ export async function probeAudioDevices({ devices = {}, durationMs = 4000, track
   });
   return await new Promise((resolve, reject) => {
     let stderr = '', settled = false, lastTelemetry = null, openEvent = null, fault = null;
+    // Each telemetry line covers one short window and TakeRms() resets the host counters on
+    // read, so the last line alone describes only the final 300 ms of the probe.
+    const peak = { micRms: 0, sysRms: 0 };
     const warnings = [];
     const finish = (fn, value) => { if (!settled) { settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); fn(value); } };
     const timer = setTimeout(() => { try { child.kill(); } catch {} finish(reject, recorderError('RECORDER_TIMEOUT', 'Audio level probe timed out')); }, ms + 20000);
@@ -424,7 +427,12 @@ export async function probeAudioDevices({ devices = {}, durationMs = 4000, track
       if (line.startsWith('telemetry ')) {
         try {
           const value = JSON.parse(line.slice(10));
-          if (value && typeof value === 'object') { lastTelemetry = value; onTelemetry?.(value); }
+          if (value && typeof value === 'object') {
+            lastTelemetry = value;
+            peak.micRms = Math.max(peak.micRms, Number(value.micRms) || 0);
+            peak.sysRms = Math.max(peak.sysRms, Number(value.sysRms) || 0);
+            onTelemetry?.(value);
+          }
         } catch { /* diagnostics only */ }
         return;
       }
@@ -441,7 +449,10 @@ export async function probeAudioDevices({ devices = {}, durationMs = 4000, track
     child.on('error', err => finish(reject, recorderError('RECORDER_EXIT', err.message)));
     child.once('close', code => {
       if (code === 0 && !fault) {
-        finish(resolve, { durationMs: ms, telemetry: lastTelemetry, open: openEvent, warnings });
+        // Report the loudest window, not the final one: the built-in chime is 1.8 s inside a
+        // 4 s probe, so judging on the tail said "no sound" right after a chime was heard.
+        const telemetry = lastTelemetry ? { ...lastTelemetry, micRms: peak.micRms, sysRms: peak.sysRms } : null;
+        finish(resolve, { durationMs: ms, telemetry, open: openEvent, warnings });
       } else {
         finish(reject, recorderError(fault?.code || 'RECORDER_EXIT', fault?.message || stderr.trim() || 'Audio level probe failed (' + code + ')'));
       }
