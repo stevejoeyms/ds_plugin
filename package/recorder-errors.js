@@ -34,6 +34,10 @@ export const RECORDER_MESSAGES = Object.freeze({
   RECORDER_DIRECTORY_USED: '录音输出目录已被占用，请更换会议目录后重试。',
   RECORDER_INTERNAL: '录音器遇到内部错误，已保留可恢复的录音分片。',
   RECORDER_TONE_FAILED: '内置测试音没能播放出来：请检查系统音量与静音状态后重试。',
+  RECORDER_VDI_HDX_BYPASS: '检测到 Citrix 音频重定向，系统声音可能被直通到本地耳机；请启动本机录音助手或在本地录制后补录。',
+  RECORDER_BRIDGE_LOST: '本机录音助手连接已中断，已保留本机可恢复片段；麦克风仍在继续录制。',
+  RECORDER_BRIDGE_SYNC_DEGRADED: '本机系统声音与麦克风时钟偏差较大，已按会议时间轴对齐，请核对转写位置。',
+  RECORDER_BRIDGE_UNAVAILABLE: '未检测到可用的本机录音助手，请先在物理机启动伴侣工具或改回默认采集模式。',
 });
 
 const CODE = /^RECORDER_[A-Z_]+$/;
@@ -52,6 +56,9 @@ export const USER_WARNING_CODES = Object.freeze([
   'RECORDER_PROCESS_UNSUPPORTED',
   'RECORDER_TONE_ENDPOINT_MISMATCH',
   'RECORDER_RIFF_LIMIT',
+  'RECORDER_VDI_HDX_BYPASS',
+  'RECORDER_BRIDGE_LOST',
+  'RECORDER_BRIDGE_SYNC_DEGRADED',
 ]);
 
 export function isRecorderCode(code) {

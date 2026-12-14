@@ -10,8 +10,9 @@ import { recorderMessage, isRecorderCode, USER_WARNING_CODES } from './recorder-
 import { createTeamsMonitor } from './teams-monitor.js';
 import { transcribeTracks, generateMinutes, listEngineOptions, normalizeExternalAsrUrl, resolveExternalAsrProtocol, testExternalAsr } from './host-engine.js';
 import { buildWorkflow, defaultTemplates } from './workflow.js';
+import { inspectVdiEnvironment } from './vdi-environment.js';
 
-const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'', externalAsrProtocol:'auto', micDeviceId:'', systemDeviceId:'', systemCapturePolicy:'default' });
+const defaults = Object.freeze({ asrProvider:'sensevoice-local', allowAudioUpload:false, allowTranscriptUpload:false, summaryProvider:'', summaryModel:'', mixTracks:true, keyPeople:[], glossaryText:'', templates:[], teamsReminder:false, externalAsrBaseUrl:'', externalAsrApiKey:'', externalAsrModel:'', externalAsrProtocol:'auto', micDeviceId:'', systemDeviceId:'', systemCapturePolicy:'default', endpointBridge:{ mode:'auto', root:'' } });
 // WASAPI endpoint ids look like {0.0.0.00000000}.{guid}; keep validation strict but tolerant of case.
 const deviceIdOk = value => typeof value === 'string' && (value === '' || /^\{0\.0\.[01]\.0{8}\}\.\{[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/i.test(value));
 const policyKeys = ['asrProvider','allowAudioUpload','allowTranscriptUpload','summaryProvider','summaryModel','mixTracks','glossaryText'];
@@ -207,6 +208,15 @@ export function createMeetingService(ctx,root,life,deps={}) {
       }
       if (!deviceIdOk(config.micDeviceId) || !deviceIdOk(config.systemDeviceId)) throw userError('录音设备标识无效，请重新选择设备。');
       if (!['default','auto-comm','process'].includes(config.systemCapturePolicy)) throw userError('系统声音采集策略无效。');
+      if (Object.hasOwn(input, 'endpointBridge')) {
+        const eb = input.endpointBridge;
+        if (!eb || typeof eb !== 'object' || Array.isArray(eb)) throw userError('伴侣桥接设置无效。');
+        const mode = eb.mode == null ? 'auto' : eb.mode;
+        const ebRoot = eb.root == null ? '' : eb.root;
+        if (!['auto','off','required'].includes(mode)) throw userError('伴侣桥接模式无效。');
+        if (typeof ebRoot !== 'string' || ebRoot.length > 512 || !noCtrl(ebRoot)) throw userError('伴侣桥接目录无效。');
+        config.endpointBridge = { mode, root: ebRoot.trim() };
+      }
       // An explicit system device pin wins over the auto policy; keep both stored but
       // the recorder resolves pin > auto-comm > console default.
       const isExternalApi = config.asrProvider === 'external-api';
@@ -360,6 +370,63 @@ export function createMeetingService(ctx,root,life,deps={}) {
     kick(); return {id:row.id};
   }
 
+  async function attachSystemAudio(request) {
+    await startup;
+    const meetingId = request.headers.get('x-meeting-id') || '';
+    if (!validId(meetingId)) throw userError('会议标识无效。');
+    if (meetingId === activeId || meetingId === currentId) throw userError('会议仍在录音或处理中，请稍后再补录系统声音。');
+    const row = await store.get(meetingId);
+    if (!row) throw userError('会议不存在。');
+    if (['starting','recording','pausing','paused','resuming','stopping','transcribing','summarizing'].includes(row.status)) {
+      throw userError('会议仍在录音或处理中，请稍后再补录系统声音。');
+    }
+    let filename;
+    try { filename = cleanFilename(decodeURIComponent(request.headers.get('x-meeting-name') || '')); } catch {}
+    const ext = extname(filename ?? '').toLowerCase();
+    if (!filename || !mime[ext] || ext === '.txt' || ext === '.md' || !request.body) {
+      throw userError('请选择 WAV、MP3、M4A、MP4 或 WebM 音频文件。');
+    }
+    if (Number(request.headers.get('content-length')) > maxMedia) throw userError('文件超出本地导入上限。');
+    const targetName = `attached-system-${randomUUID()}${ext}`;
+    const targetPath = join(store.dir(row.id), targetName);
+    let bytes = 0;
+    let created = false;
+    try {
+      await pipeline(
+        Readable.fromWeb(request.body),
+        new Transform({ transform(chunk, _, cb) { bytes += chunk.length; cb(bytes > maxMedia ? userError('文件超出本地导入上限。') : null, chunk); } }),
+        createWriteStream(targetPath, { flags: 'wx', mode: 0o600 }),
+        { signal: request.signal }
+      );
+      created = true;
+      if (!bytes) throw userError('不能导入空音频。');
+      if (ext === '.wav') {
+        const hdr = await readFile(targetPath).then(b => b.subarray(0, 12));
+        if (hdr.length < 12 || hdr.toString('ascii', 0, 4) !== 'RIFF' || hdr.toString('ascii', 8, 12) !== 'WAVE') {
+          throw userError('WAV 音频头无效，请检查原文件。');
+        }
+      }
+      await store.change(row.id, r => {
+        if (row.id === currentId || ['transcribing','summarizing'].includes(r.status)) throw userError('会议正在处理中，请稍后再试。');
+        const kept = (r.tracks ?? []).filter(t => t.id !== 'system');
+        r.tracks = [...kept, { id: 'system', label: '系统声音', file: targetName }];
+        r.status = 'queued';
+        delete r.error;
+        delete r.transcript;
+        delete r.asrCheckpoint;
+        delete r.artifact;
+        delete r.summaryCheckpoint;
+        delete r.summaryProgress;
+        delete r.review;
+      });
+    } catch (err) {
+      if (created) await rm(targetPath, { force: true }).catch(() => {});
+      throw err;
+    }
+    kick();
+    return { id: row.id, track: 'system', file: targetName };
+  }
+
   function record(payload) {
     const task=recTail.catch(()=>{}).then(async () => {
       const {action}=payload;
@@ -374,9 +441,19 @@ export function createMeetingService(ctx,root,life,deps={}) {
         const row=await store.create(newRecord('会议录音', extra));
         activeId=row.id;
         const audioSettings = await readSettings();
-        const devices = { micDeviceId: audioSettings.micDeviceId, systemDeviceId: audioSettings.systemDeviceId, systemPolicy: audioSettings.systemCapturePolicy };
+        const devices = { micDeviceId: audioSettings.micDeviceId, systemDeviceId: audioSettings.systemDeviceId, systemPolicy: audioSettings.systemCapturePolicy, endpointBridge: audioSettings.endpointBridge };
         try { await recorder.start(store.dir(row.id), devices); await store.change(row.id,r=>{r.status='recording';}); }
-        catch (err) { activeId=undefined; const safe = safeError(err); await store.change(row.id,r=>{r.status='failed';r.error=safe;}); throw userError(safe); }
+        catch (err) {
+          activeId=undefined;
+          const safe = safeError(err);
+          if (err?.code === 'RECORDER_BRIDGE_UNAVAILABLE') {
+            await rm(store.dir(row.id), { recursive: true, force: true }).catch(() => {});
+            await store.remove?.(row.id).catch(() => {});
+          } else {
+            await store.change(row.id,r=>{r.status='failed';r.error=safe;});
+          }
+          throw userError(safe);
+        }
         teams.setRecording(true);
         return {id:row.id, status:'recording'};
       }
@@ -597,7 +674,11 @@ export function createMeetingService(ctx,root,life,deps={}) {
         : playTone ? (deps.probeWithTone ?? probeWithTestTone) : (deps.probeDevices ?? probeAudioDevices);
       const probeTrack = ['mic', 'system', 'both'].includes(payload.track) ? payload.track : 'both';
       const result = await probe({ devices: { micDeviceId, systemDeviceId, systemPolicy }, durationMs, track: probeTrack, signal: life });
-      return playTone ? { ...result, testTone: result?.testTone ?? { played: false, durationMs } } : result;
+      const inspectEnv = deps.inspectEnvironment ?? inspectVdiEnvironment;
+      const environment = await Promise.resolve(inspectEnv({ signal: life })).catch(() => null);
+      const out = playTone ? { ...result, testTone: result?.testTone ?? { played: false, durationMs } } : { ...result };
+      if (environment) out.environment = environment;
+      return out;
     }
     if (name==='teams_dismiss') {
       if (payload.mode !== 'call' && payload.mode !== 'snooze_30m') throw userError('提醒关闭模式无效。');
@@ -640,5 +721,5 @@ export function createMeetingService(ctx,root,life,deps={}) {
       return new Response(request.method==='HEAD'||size===0?null:Readable.toWeb(createReadStream(path,{start,end,signal:request.signal})),{status,headers});
     } catch { return new Response(null,{status:404}); }
   }
-  return { dispatch, importFile, media, startup, desktopPinSnapshot, subscribeDesktopPin, dispatchDesktopPin };
+  return { dispatch, importFile, attachSystemAudio, media, startup, desktopPinSnapshot, subscribeDesktopPin, dispatchDesktopPin };
 }

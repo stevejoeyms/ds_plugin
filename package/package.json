@@ -1,6 +1,6 @@
 {
   "name": "dsh-meeting-workspace",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "录制会议或导入录音，在本机转写。允许发送转写后，可用模型整理纪要和待办。",
   "type": "module",
   "engines": {
@@ -26,7 +26,11 @@
     "service.js",
     "recorder.js",
     "recorder-errors.js",
+    "vdi-environment.js",
+    "endpoint-bridge.js",
+    "recording-reconcile.js",
     "teams-monitor.js",
+    "companion",
     "native",
     "cordis.patch.yml",
     "contracts",

@@ -5,6 +5,9 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { recorderMessage } from './recorder-errors.js';
+import { assessCaptureEnvironment, shouldWarnVdiHdxBypass, inspectVdiEnvironment } from './vdi-environment.js';
+import { probeBridgeAvailability, createBridgeSession } from './endpoint-bridge.js';
+import { reconcileEndpointTrack } from './recording-reconcile.js';
 
 const script = fileURLToPath(new URL('./native/recorder.ps1', import.meta.url));
 const checkpointName = 'recorder-checkpoint.json';
@@ -181,7 +184,23 @@ async function finalizeRecording(dir, { sidecarFailure } = {}) {
 }
 
 export async function recoverRecording(dir) {
-  return finalizeRecording(dir);
+  const res = await finalizeRecording(dir);
+  try {
+    const manifestPath = path.join(dir, 'bridge-session.json');
+    const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+    if (manifest?.version === 2 && manifest.systemFile) {
+      const epPath = path.join(dir, path.basename(manifest.systemFile));
+      const stat = await fs.lstat(epPath);
+      if (stat.isFile() && stat.size >= 44) {
+        const rest = (res.tracks || []).filter(t => t.id !== 'system');
+        res.tracks = [...rest, { id: 'system', label: '系统声音', path: epPath }];
+        if (manifest.syncQuality === 'degraded') {
+          res.warnings = [...(res.warnings || []), recorderMessage('RECORDER_BRIDGE_SYNC_DEGRADED')];
+        }
+      }
+    }
+  } catch { /* no bridge-session.json */ }
+  return res;
 }
 
 // Device selection travels through the environment, never argv: endpoint ids contain
@@ -709,27 +728,91 @@ function sidecar(child, onHeartbeat, options = {}) {
 
 // Checkpoints arrive about once per second. Allow for bounded rename retries and slow flushes.
 const heartbeatTimeoutMs = 6000;
-export function createRecorder({ signal, spawnSidecar, now = () => performance.now(), onStatus } = {}) {
+export function createRecorder({
+  signal,
+  spawnSidecar,
+  now = () => performance.now(),
+  onStatus,
+  inspectEnvironment = inspectVdiEnvironment,
+  bridgeFactory = createBridgeSession,
+  bridgeProbe = probeBridgeAvailability,
+} = {}) {
   const spawnImpl = spawnSidecar ?? ((directory, devices) => spawnRecorder(directory, devices));
   let status = 'idle', directory, worker, previousMs = 0, startedAt, result, recorderFailure;
   let lastHeartbeatAt, awaitingHeartbeatSince, committedElapsedMs;
   let queue = Promise.resolve();
   let transitionEpoch = 0, inFlightTransition = null;
+  let envAssessment = null, bridgeSession = null, bridgePollTimer = null, bridgeHeartbeat = null;
+  let bridgeWarnings = [], bridgeLostWarned = false, hdxBypassWarned = false, localStartedAtUtc = null, activeBridgeMode = 'auto';
   const active = () => ['starting', 'recording', 'pausing', 'paused', 'resuming', 'stopping'].includes(status);
+
+  function stopBridgePolling() {
+    if (bridgePollTimer) { clearInterval(bridgePollTimer); bridgePollTimer = null; }
+  }
+
+  function pushBridgeWarning(code) {
+    if (!bridgeWarnings.some(w => w.code === code)) {
+      bridgeWarnings.push({ code, message: recorderMessage(code) });
+    }
+  }
+
+  function computeCombinedTelemetry(localTel) {
+    if (!localTel && !bridgeHeartbeat) return null;
+    const base = localTel ? { ...localTel } : { ms: 0, micRms: 0, sysRms: 0 };
+    if (bridgeSession) {
+      if (bridgeHeartbeat && !bridgeHeartbeat.stale) {
+        base.sysRms = bridgeHeartbeat.sysRms;
+        base.sysSilentMs = bridgeHeartbeat.sysSilentMs;
+        if (Number.isFinite(bridgeHeartbeat.diskFreeMb)) {
+          base.diskFreeMb = Number.isFinite(base.diskFreeMb)
+            ? Math.min(base.diskFreeMb, bridgeHeartbeat.diskFreeMb)
+            : bridgeHeartbeat.diskFreeMb;
+        }
+        base.systemCaptureSource = 'endpoint';
+      } else {
+        base.sysRms = 0;
+        base.systemCaptureSource = 'endpoint-lost';
+      }
+    }
+    return base;
+  }
+
+  function evaluateBypassWarning(localTel) {
+    if (bridgeSession || hdxBypassWarned || !envAssessment) return;
+    if (!localTel) return;
+    const runtime = {
+      sysSilentDurationMs: Number(localTel.sysSilentMs) || 0,
+      sysNonSilentPackets: Number(localTel.sysNonSilentPackets ?? (localTel.sysRms > 0.001 ? 1 : 0)),
+      micActive: Number(localTel.micRms) > 0.001,
+      bridgeHealthy: false,
+    };
+    const assessed = assessCaptureEnvironment(envAssessment.hdxEvidence, runtime);
+    if (shouldWarnVdiHdxBypass(assessed, runtime)) {
+      hdxBypassWarned = true;
+      pushBridgeWarning('RECORDER_VDI_HDX_BYPASS');
+    }
+  }
+
   function health(at = now()) {
     const lastHeartbeatAgeMs = lastHeartbeatAt === undefined ? null : Math.max(0, at - lastHeartbeatAt);
     const awaitingAge = at - (awaitingHeartbeatSince ?? at);
     const capturing = status === 'recording' || status === 'paused';
     const stale = capturing && (lastHeartbeatAgeMs ?? awaitingAge) >= heartbeatTimeoutMs;
+    const localTel = worker?.telemetry ?? null;
+    evaluateBypassWarning(localTel);
+    const rawWarnings = [...(worker?.warnings ?? []), ...bridgeWarnings];
+    const warnings = hdxBypassWarned
+      ? rawWarnings.filter(w => w.code !== 'RECORDER_SYSTEM_SILENT' && w.code !== 'RECORDER_SYSTEM_NO_PACKETS')
+      : rawWarnings;
     return {
       state: stale ? 'stale' : capturing ? 'healthy' : status,
       code: stale ? 'RECORDER_HEARTBEAT_STALE' : recorderFailure?.code ?? null,
       message: stale ? recorderMessage('RECORDER_HEARTBEAT_STALE') : recorderFailure?.message ?? null,
       lastHeartbeatAgeMs, committedElapsedMs: committedElapsedMs ?? null,
-      // Optional sidecar telemetry (levels, disk headroom, per-track device state).
-      telemetry: worker?.telemetry ?? null,
-      warnings: worker?.warnings ?? [],
+      telemetry: computeCombinedTelemetry(localTel),
+      warnings,
       events: worker?.events ?? [],
+      ...(envAssessment ? { environment: envAssessment } : {}),
     };
   }
   function elapsedMs() {
@@ -742,7 +825,7 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
     queue = task.catch(() => {});
     return task;
   };
-  const abort = () => worker?.shutdown();
+  const abort = () => { stopBridgePolling(); worker?.shutdown(); };
   function setStatus(next, ms) {
     previousMs = ms;
     startedAt = next === 'recording' ? now() : undefined;
@@ -819,6 +902,24 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       assertNotAborted();
       if (active()) throw new Error('Recorder already active');
       if (!spawnSidecar && process.platform !== 'win32') throw recorderError('RECORDER_PLATFORM', 'Windows is required for WASAPI recording');
+      const bridgeCfg = devices?.endpointBridge;
+      const bridgeMode = bridgeCfg?.mode || 'auto';
+      const bridgeRoot = typeof bridgeCfg?.root === 'string' ? bridgeCfg.root.trim() : '';
+      activeBridgeMode = bridgeMode;
+      let useBridge = false;
+      if (bridgeMode === 'required') {
+        if (!bridgeRoot) throw recorderError('RECORDER_BRIDGE_UNAVAILABLE', recorderMessage('RECORDER_BRIDGE_UNAVAILABLE'));
+        const avail = await bridgeProbe(bridgeRoot).catch(() => ({ available: false }));
+        if (!avail.available) throw recorderError('RECORDER_BRIDGE_UNAVAILABLE', recorderMessage('RECORDER_BRIDGE_UNAVAILABLE'));
+        useBridge = true;
+      }
+      envAssessment = bridgeMode === 'off' ? null : await Promise.resolve(inspectEnvironment({ signal })).catch(() => null);
+      if (bridgeMode === 'auto' && bridgeRoot && !useBridge) {
+        const avail = await bridgeProbe(bridgeRoot).catch(() => ({ available: false }));
+        if (avail.available && (envAssessment?.vdiProvider === 'citrix' || bridgeCfg?.preferBridge)) {
+          useBridge = true;
+        }
+      }
       const requested = path.resolve(dir);
       await fs.mkdir(requested, { recursive: true });
       const target = await fs.realpath(requested);
@@ -831,6 +932,8 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       assertNotAborted();
       directory = target;
       result = lastHeartbeatAt = awaitingHeartbeatSince = committedElapsedMs = recorderFailure = undefined;
+      bridgeSession = null; bridgeHeartbeat = null; bridgeWarnings = []; bridgeLostWarned = false; hdxBypassWarned = false; localStartedAtUtc = null;
+      stopBridgePolling();
       setStatus('starting', 0);
       let current;
       try {
@@ -863,6 +966,7 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       void current.exited.then(exit => {
         signal?.removeEventListener('abort', abort);
         if (worker === current && ['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(status)) {
+          stopBridgePolling();
           recorderFailure = exit.fault ? { ...exit.fault } : { code: 'RECORDER_EXIT', message: exit.stderr || exit.failure?.message ||
             'Windows recorder exited unexpectedly (' + (exit.signal || exit.code) + ')' };
           setStatus('failed', committedElapsedMs ?? 0);
@@ -870,6 +974,36 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       });
       await transition('start', { interim: null, final: 'recording', ackTimeoutMs: 30000, completeTimeoutMs: 30000 });
       awaitingHeartbeatSince = now();
+      localStartedAtUtc = new Date().toISOString();
+      if (useBridge) {
+        const session = bridgeFactory({ root: bridgeRoot, sessionId: path.basename(target) || String(Date.now()), generation: 1 });
+        try {
+          await session.init();
+          await session.sendCommand('start', { signal });
+          bridgeSession = session;
+          bridgePollTimer = setInterval(async () => {
+            if (!bridgeSession || bridgeSession !== session) return;
+            try { await session.renewLease(); } catch {}
+            const hb = await session.readHeartbeat();
+            if (hb?.stale) {
+              bridgeHeartbeat = hb;
+              if (!bridgeLostWarned) { bridgeLostWarned = true; pushBridgeWarning('RECORDER_BRIDGE_LOST'); }
+            } else if (hb) {
+              bridgeHeartbeat = hb;
+            }
+          }, 1000);
+        } catch (err) {
+          stopBridgePolling();
+          if (bridgeMode === 'required') {
+            worker?.shutdown();
+            await worker?.exited;
+            setStatus('failed', 0);
+            throw recorderError('RECORDER_BRIDGE_UNAVAILABLE', err.message || recorderMessage('RECORDER_BRIDGE_UNAVAILABLE'), err);
+          }
+          bridgeLostWarned = true;
+          pushBridgeWarning('RECORDER_BRIDGE_LOST');
+        }
+      }
       return { status, elapsedMs: elapsedMs() };
     }),
     pause: () => serial(async () => {
@@ -879,6 +1013,10 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       if (currentHealth.state === 'stale') throw recorderError(currentHealth.code, currentHealth.message);
       if (status !== 'recording') throw new Error('Recorder is not recording');
       await transition('pause', { interim: 'pausing', final: 'paused', ackTimeoutMs: 5000, completeTimeoutMs: 15000 });
+      if (bridgeSession) {
+        try { await bridgeSession.sendCommand('pause', { signal }); }
+        catch { if (!bridgeLostWarned) { bridgeLostWarned = true; pushBridgeWarning('RECORDER_BRIDGE_LOST'); } }
+      }
       return { status, elapsedMs: elapsedMs() };
     }),
     resume: () => serial(async () => {
@@ -888,11 +1026,16 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       if (currentHealth.state === 'stale') throw recorderError(currentHealth.code, currentHealth.message);
       if (status !== 'paused') throw new Error('Recorder is not paused');
       await transition('resume', { interim: 'resuming', final: 'recording', ackTimeoutMs: 5000, completeTimeoutMs: 15000 });
+      if (bridgeSession) {
+        try { await bridgeSession.sendCommand('resume', { signal }); }
+        catch { if (!bridgeLostWarned) { bridgeLostWarned = true; pushBridgeWarning('RECORDER_BRIDGE_LOST'); } }
+      }
       return { status, elapsedMs: elapsedMs() };
     }),
     stop: (options = {}) => serial(async () => {
       if (result) return result;
       if (!worker) throw new Error('Recorder has not started');
+      stopBridgePolling();
       let failure;
       if (['starting', 'recording', 'pausing', 'paused', 'resuming'].includes(status)) {
         setStatus('stopping', elapsedMs());
@@ -910,7 +1053,41 @@ export function createRecorder({ signal, spawnSidecar, now = () => performance.n
       const exit = await worker.exited;
       const sidecarFailure = exit.stderr || exit.failure?.message || failure?.message || recorderFailure?.message ||
         (exit.code === 0 ? undefined : 'Sidecar exited (' + (exit.signal || exit.code) + ')');
-      try { return saveResult(await finalizeRecording(directory, { sidecarFailure })); }
+      try {
+        const finalized = await finalizeRecording(directory, { sidecarFailure });
+        if (bridgeSession) {
+          const activeSess = bridgeSession;
+          bridgeSession = null;
+          try {
+            await activeSess.sendCommand('stop', { ackTimeoutMs: 8000 });
+            const { result: remoteRes, wavPath } = await activeSess.waitForResult({ timeoutMs: 30000 });
+            const reconciled = await reconcileEndpointTrack({
+              meetingDir: directory,
+              sourceWavPath: wavPath,
+              sessionId: activeSess.sessionId,
+              generation: activeSess.generation,
+              expectedElapsedMs: finalized.elapsedMs,
+              localStartedAtUtc,
+              remoteStartedAtUtc: remoteRes?.startedAtUtc || null,
+              expectedSha256: remoteRes?.sha256 || null,
+            });
+            const sysTrack = { id: 'system', label: '系统声音', path: reconciled.path };
+            const rest = (finalized.tracks || []).filter(t => t.id !== 'system');
+            finalized.tracks = [...rest, sysTrack];
+            for (const code of reconciled.warnings) pushBridgeWarning(code);
+          } catch (err) {
+            pushBridgeWarning('RECORDER_BRIDGE_LOST');
+            finalized.bridgeIncomplete = true;
+            if (activeBridgeMode === 'required') {
+              throw recorderError('RECORDER_BRIDGE_LOST', recorderMessage('RECORDER_BRIDGE_LOST'), err);
+            }
+          }
+        }
+        if (bridgeWarnings.length) {
+          finalized.warnings = [...(finalized.warnings || []), ...bridgeWarnings];
+        }
+        return saveResult(finalized);
+      }
       catch (err) {
         const code = err.code === 'RECORDER_NO_TRACKS' ? err.code
           : recorderFailure?.code && recorderFailure.code !== 'RECORDER_EXIT' ? recorderFailure.code : 'RECORDER_FINALIZE';

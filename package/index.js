@@ -65,5 +65,9 @@ export function apply(ctx,config={}) {
     try { return Response.json(await service.importFile(request),{headers,status:201}); }
     catch(err) { return Response.json({message:msg(err)},{headers,status:400}); }
   }});
+  ctx.connection.fetch.register({path:base+'attach-system-audio',methods:['POST'],requestBody:'streaming',async fetch(request) {
+    try { return Response.json(await service.attachSystemAudio(request),{headers,status:200}); }
+    catch(err) { return Response.json({message:msg(err)},{headers,status:400}); }
+  }});
   ctx.connection.fetch.register({path:base+'media',methods:['GET','HEAD'],requestBody:'buffered',fetch:request=>service.media(request)});
 }
